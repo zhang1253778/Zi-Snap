@@ -78,9 +78,12 @@ else()
 endif()
 
 if(ZISNAP_DEPLOY_RUNTIME)
+    set(zisnap_deploy_options)
     if(APPLE)
         # macdeployqt uses the installed executable's search paths to locate Qt.
         set_property(TARGET ZiSnap PROPERTY INSTALL_RPATH_USE_LINK_PATH TRUE)
+        # Older Qt releases only sign the finished bundle when an identity is specified.
+        set(zisnap_deploy_options DEPLOY_TOOL_OPTIONS "-codesign=-")
     elseif(MSVC)
         # Put the redistributable DLLs beside the executable in the portable ZIP.
         set(CMAKE_INSTALL_SYSTEM_RUNTIME_DESTINATION "${CMAKE_INSTALL_BINDIR}")
@@ -95,6 +98,7 @@ if(ZISNAP_DEPLOY_RUNTIME)
         OUTPUT_SCRIPT zisnap_deploy_script
         NO_TRANSLATIONS
         NO_COMPILER_RUNTIME
+        ${zisnap_deploy_options}
     )
     install(SCRIPT "${zisnap_deploy_script}")
     install(FILES LICENSE NOTICE DESTINATION .)
