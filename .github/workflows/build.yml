@@ -1,0 +1,101 @@
+name: Build and test Zi-Snap
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macOS arm64
+            runner: macos-15
+            preset: macos-release
+            qt-arch: clang_64
+            package: Zi-Snap-macos-arm64
+          - platform: macOS x64
+            runner: macos-15-intel
+            preset: macos-release
+            qt-arch: clang_64
+            package: Zi-Snap-macos-x64
+          - platform: Windows x64
+            runner: windows-2022
+            preset: windows-msvc
+            qt-arch: win64_msvc2022_64
+            package: Zi-Snap-windows-x64
+    env:
+      ZISNAP_PRESET: ${{ matrix.preset }}
+      ZISNAP_PACKAGE: ${{ matrix.package }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          arch: ${{ matrix.qt-arch }}
+
+      - name: Configure
+        run: cmake --preset "$ZISNAP_PRESET"
+        shell: bash
+
+      - name: Build
+        run: cmake --build --preset "$ZISNAP_PRESET" --parallel 4
+        shell: bash
+
+      - name: Test
+        run: ctest --preset "$ZISNAP_PRESET"
+        shell: bash
+
+      - name: Package and check macOS application
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          stage="$RUNNER_TEMP/$ZISNAP_PACKAGE"
+          cmake --install "build/$ZISNAP_PRESET" --prefix "$stage"
+          app="$stage/ZiSnap.app"
+          codesign --verify --deep --strict "$app"
+          env -i PATH=/usr/bin:/bin HOME="$HOME" TMPDIR="$RUNNER_TEMP" \
+            "$app/Contents/MacOS/ZiSnap" --check-runtime
+          mkdir -p build/packages
+          ditto -c -k --sequesterRsrc "$stage" "build/packages/$ZISNAP_PACKAGE.zip"
+
+      - name: Package and check Windows application
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP $env:ZISNAP_PACKAGE
+          cmake --install "build/$env:ZISNAP_PRESET" --config Release --prefix "$stage"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          foreach ($dll in 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll') {
+            if (!(Test-Path -PathType Leaf "$stage\bin\$dll")) { throw "Missing packaged runtime $dll" }
+          }
+          $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
+          Remove-Item Env:QT_PLUGIN_PATH, Env:QT_QPA_PLATFORM_PLUGIN_PATH -ErrorAction SilentlyContinue
+          $start = Start-Process -FilePath "$stage\bin\ZiSnap.exe" -ArgumentList '--check-runtime' `
+            -WorkingDirectory $stage -PassThru -Wait
+          if ($start.ExitCode -ne 0) { throw "ZiSnap runtime check exited with $($start.ExitCode)" }
+
+          New-Item -ItemType Directory -Force build/packages | Out-Null
+          Compress-Archive -Path "$stage/*" -DestinationPath "build/packages/$env:ZISNAP_PACKAGE.zip"
+
+      - name: Upload package
+        uses: actions/upload-artifact@v7
+        with:
+          path: build/packages/${{ matrix.package }}.zip
+          archive: false
+          if-no-files-found: error

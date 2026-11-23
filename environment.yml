@@ -1,0 +1,8 @@
+name: zisnap
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - cmake >=3.25
+  - ninja
+  - qt6-main

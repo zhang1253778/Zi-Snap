@@ -1,0 +1,108 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "macos-conda",
+      "displayName": "macOS · Conda dependencies and Apple Clang",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/macos-conda",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "ZISNAP_SIGN_LOCAL_BUNDLE": true,
+        "CMAKE_CXX_COMPILER": "/usr/bin/clang++",
+        "CMAKE_OBJCXX_COMPILER": "/usr/bin/clang++",
+        "CMAKE_OSX_SYSROOT": "macosx",
+        "CMAKE_PREFIX_PATH": "${sourceDir}/.conda/envs/zisnap",
+        "CMAKE_MAKE_PROGRAM": "${sourceDir}/.conda/envs/zisnap/bin/ninja"
+      }
+    },
+    {
+      "name": "macos-conda-release",
+      "inherits": "macos-conda",
+      "binaryDir": "${sourceDir}/build/macos-conda-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "ZISNAP_DEPLOY_RUNTIME": true
+      }
+    },
+    {
+      "name": "macos-release",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/macos-release",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "14.0",
+        "CMAKE_OSX_SYSROOT": "macosx",
+        "CMAKE_PREFIX_PATH": "$env{QT_ROOT_DIR}",
+        "ZISNAP_DEPLOY_RUNTIME": true
+      }
+    },
+    {
+      "name": "windows-msvc",
+      "generator": "Visual Studio 17 2022",
+      "architecture": "x64",
+      "binaryDir": "${sourceDir}/build/windows-msvc",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "cacheVariables": {
+        "CMAKE_PREFIX_PATH": "$env{QT_ROOT_DIR}",
+        "ZISNAP_DEPLOY_RUNTIME": true
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "macos-conda",
+      "configurePreset": "macos-conda"
+    },
+    {
+      "name": "macos-conda-release",
+      "configurePreset": "macos-conda-release"
+    },
+    {
+      "name": "macos-release",
+      "configurePreset": "macos-release"
+    },
+    {
+      "name": "windows-msvc",
+      "configurePreset": "windows-msvc",
+      "configuration": "Release"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "macos-conda",
+      "configurePreset": "macos-conda",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "macos-conda-release",
+      "configurePreset": "macos-conda-release",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "macos-release",
+      "configurePreset": "macos-release",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "windows-msvc",
+      "configurePreset": "windows-msvc",
+      "configuration": "Release",
+      "output": { "outputOnFailure": true }
+    }
+  ]
+}

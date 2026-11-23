@@ -1,0 +1,28 @@
+# 构建 Zi-Snap
+
+Zi-Snap 的 Qt 入口在 `app/`，用仓库根目录的 `CMakeLists.txt` 构建。
+
+## 在 macOS 上开发
+
+本地预设使用系统 Apple Clang 和 Command Line Tools。CMake、Ninja 和 Qt 放在仓库的 `.conda/envs/zisnap` 下。
+
+```sh
+.conda/envs/zisnap/bin/cmake --preset macos-conda
+.conda/envs/zisnap/bin/cmake --build --preset macos-conda
+.conda/envs/zisnap/bin/ctest --preset macos-conda
+open build/macos-conda/ZiSnap.app
+```
+
+CTest 使用 Qt 的离屏平台和合成截图，覆盖窗口吸附、高分屏裁切、标注、复制和保存、长图拼接及 AVI 输出。系统录屏权限和平台原生截图仍需在桌面会话中手动验证。
+
+## 获取 GitHub Actions 构建
+
+向 `main` 推送、提交面向 `main` 的 PR、推送 `v*` 标签或手动运行 **Build and test Zi-Snap**，均会触发构建。各任务在测试和包内平台插件、JPEG 读写检查通过后上传 ZIP，可以从该次运行的 **Artifacts** 下载。
+
+| ZIP | 解压后的入口 |
+| --- | --- |
+| `Zi-Snap-macos-arm64.zip` | Apple 芯片 Mac 上打开 `ZiSnap.app` |
+| `Zi-Snap-macos-x64.zip` | Intel Mac 上打开 `ZiSnap.app` |
+| `Zi-Snap-windows-x64.zip` | 保留解压后的目录结构，运行 `bin/ZiSnap.exe` |
+
+CI 使用 Qt 6.8.3。macOS 使用 Apple Clang，部署目标为 macOS 14 或更新版本。Windows 使用 Visual Studio 2022 的 MSVC。包内附带 Qt 运行库、平台插件和 JPEG 插件。Windows 包也包含 MSVC 运行库 DLL。macOS 产物使用临时签名，供开发测试。正式的 GitHub Releases 和 macOS Developer ID 签名及公证属于独立发布步骤。
