@@ -1,5 +1,6 @@
 #include "region_overlay.h"
 #include "config/capture_history.h"
+#include "imaging/coordinate_mapper.h"
 #include "imaging/export_service.h"
 #include "imaging/image_io.h"
 #include "theme/snowair_icons.h"
@@ -451,16 +452,7 @@ void RegionOverlay::applyHoverElement()
 
 QRect RegionOverlay::pixelBounds(QRectF selection) const
 {
-    if (selection.isEmpty()) {
-        return {};
-    }
-    const qreal scaleX = qreal(screenImage_.width()) / width();
-    const qreal scaleY = qreal(screenImage_.height()) / height();
-    const int left = qFloor(selection.left() * scaleX);
-    const int top = qFloor(selection.top() * scaleY);
-    const int right = qCeil(selection.right() * scaleX);
-    const int bottom = qCeil(selection.bottom() * scaleY);
-    return QRect(left, top, right - left, bottom - top).intersected(screenImage_.rect());
+    return CoordinateMapper::toImagePixels(selection, rect(), screenImage_.size());
 }
 
 void RegionOverlay::paintEvent(QPaintEvent*)
@@ -820,12 +812,14 @@ QImage RegionOverlay::selectionImage() const
 
     QImage image = screenImage_.copy(crop);
     if (!annotations_.isEmpty()) {
+        image.setDevicePixelRatio(1);
         QPainter painter(&image);
         // Project overlay coordinates into the same native-pixel crop used for export.
         painter.translate(-crop.x(), -crop.y());
         painter.scale(qreal(screenImage_.width()) / width(), qreal(screenImage_.height()) / height());
         paintAnnotations(painter, false);
     }
+    image.setDevicePixelRatio(screenImage_.devicePixelRatio());
     return image;
 }
 

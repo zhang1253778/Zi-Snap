@@ -11,6 +11,19 @@
 #include <cmath>
 #include <cstring>
 
+const QList<RecordingFormatInfo>& supportedRecordingFormats()
+{
+    static const QList<RecordingFormatInfo> formats{
+#ifdef Q_OS_MACOS
+        {RecordingFormat::Mp4, QStringLiteral("MP4 视频")},
+#else
+        {RecordingFormat::Avi, QStringLiteral("AVI 视频")},
+#endif
+        {RecordingFormat::Gif, QStringLiteral("GIF 动图")}
+    };
+    return formats;
+}
+
 namespace {
 
 constexpr quint32 aviHeaderBytes = 224;

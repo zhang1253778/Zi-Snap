@@ -15,6 +15,14 @@ struct st_cgif_rgb;
 
 enum class RecordingFormat { Mp4, Avi, Gif };
 
+struct RecordingFormatInfo
+{
+    RecordingFormat id;
+    QString label;
+};
+
+const QList<RecordingFormatInfo>& supportedRecordingFormats();
+
 class VideoRecording
 {
 public:

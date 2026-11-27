@@ -1,9 +1,9 @@
 #include "text_tools.h"
-#include "text/text_recognition.h"
+#include "config/capture_preferences.h"
+#include "imaging/export_service.h"
+#include "text/ocr_service.h"
 #include "text/translation_service.h"
 
-#include <QApplication>
-#include <QClipboard>
 #include <QComboBox>
 #include <QFormLayout>
 #include <QFutureWatcher>
@@ -46,7 +46,7 @@ public:
         auto* copy = new QPushButton(QStringLiteral("复制原文"));
         actions->addWidget(copy);
         connect(copy, &QPushButton::clicked, this, [this] {
-            QApplication::clipboard()->setText(source_->toPlainText());
+            ExportService::copyText(source_->toPlainText());
         });
         if (!image_.isNull()) {
             retry_ = new QPushButton(QStringLiteral("重新识别"));
@@ -88,7 +88,7 @@ public:
             requestTranslation(language->currentData().toString(), translate);
         });
         connect(copyTranslation, &QPushButton::clicked, this, [this] {
-            QApplication::clipboard()->setText(output_->toPlainText());
+            ExportService::copyText(output_->toPlainText());
         });
         layout->addWidget(translation, 1);
         status_ = new QLabel;
@@ -101,7 +101,8 @@ public:
             if (!result.error.isEmpty()) status_->setText(result.error);
             else {
                 source_->setPlainText(result.text);
-                status_->setText(result.text.isEmpty() ? QStringLiteral("没有识别到文字。") : QString{});
+                const auto engine = QStringLiteral("识别引擎：%1").arg(result.engineName);
+                status_->setText(result.text.isEmpty() ? QStringLiteral("没有识别到文字。\n") + engine : engine);
             }
         });
         resize(800, translating ? 690 : 480);
@@ -114,7 +115,9 @@ private:
         if (ocr_.isRunning()) return;
         retry_->setEnabled(false);
         status_->setText(QStringLiteral("正在识别文字…"));
-        ocr_.setFuture(QtConcurrent::run(recognizeImageText, image_));
+        ocr_.setFuture(QtConcurrent::run([image = image_, preference = CapturePreferences::load().ocrEngine] {
+            return OcrService(nativeOcrBackend()).recognize(image, preference);
+        }));
     }
 
     void requestTranslation(const QString& target, QPushButton* button)

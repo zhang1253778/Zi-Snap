@@ -1,4 +1,4 @@
-#include "text/text_recognition.h"
+#include "platform/ocr_backend.h"
 
 #if defined(Q_OS_WIN) && __has_include(<winrt/Windows.Media.Ocr.h>)
 #include <QScopeGuard>
@@ -10,12 +10,28 @@
 #include <winrt/Windows.Media.Ocr.h>
 #include <winrt/Windows.Storage.Streams.h>
 #include <cstring>
-#endif
 
 namespace {
 
-#if defined(Q_OS_WIN) && __has_include(<winrt/Windows.Media.Ocr.h>)
-TextRecognition recognizeWithWindows(const QImage& image)
+class WindowsOcrBackend final : public OcrBackend
+{
+public:
+    OcrEngine engine() const override { return OcrEngine::Windows; }
+    QString unavailableReason() const override
+    {
+        try {
+            winrt::init_apartment(winrt::apartment_type::multi_threaded);
+            const auto apartment = qScopeGuard([] { winrt::uninit_apartment(); });
+            return winrt::Windows::Media::Ocr::OcrEngine::TryCreateFromUserProfileLanguages()
+                ? QString{} : QStringLiteral("未安装可用的 Windows OCR 语言。");
+        } catch (const winrt::hresult_error&) {
+            return QStringLiteral("此 Windows 环境无法调用系统 OCR。");
+        }
+    }
+    TextRecognition recognize(const QImage& image) const override;
+};
+
+TextRecognition WindowsOcrBackend::recognize(const QImage& image) const
 {
     using namespace winrt::Windows::Graphics::Imaging;
     using winrt::Windows::Media::Ocr::OcrEngine;
@@ -48,19 +64,16 @@ TextRecognition recognizeWithWindows(const QImage& image)
         return {.error = QStringLiteral("此 Windows 环境无法调用系统 OCR。")};
     }
 }
-#endif
 
 } // namespace
+#endif
 
-TextRecognition recognizeImageText(const QImage& image)
+const OcrBackend* nativeOcrBackend()
 {
 #if defined(Q_OS_WIN) && __has_include(<winrt/Windows.Media.Ocr.h>)
-    const auto result = recognizeWithWindows(image);
-    if (result.error.isEmpty()) return result;
-    auto fallback = recognizeWithTesseract(image);
-    if (!fallback.error.isEmpty()) fallback.error.prepend(result.error + u'\n');
-    return fallback;
+    static const WindowsOcrBackend backend;
+    return &backend;
 #else
-    return recognizeWithTesseract(image);
+    return nullptr;
 #endif
 }

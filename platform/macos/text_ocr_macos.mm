@@ -1,4 +1,4 @@
-#include "text/text_recognition.h"
+#include "platform/ocr_backend.h"
 
 #import <Vision/Vision.h>
 
@@ -6,9 +6,26 @@
 
 namespace {
 
-TextRecognition recognizeWithVision(const QImage& image)
+class VisionBackend final : public OcrBackend
+{
+public:
+    OcrEngine engine() const override { return OcrEngine::Vision; }
+    QString unavailableReason() const override
+    {
+        @autoreleasepool {
+            VNRecognizeTextRequest* request = [VNRecognizeTextRequest new];
+            return [request supportedRecognitionLanguagesAndReturnError:nullptr].count
+                ? QString{} : QStringLiteral("Vision 没有可用的识别语言。");
+        }
+    }
+    TextRecognition recognize(const QImage& image) const override;
+};
+
+TextRecognition VisionBackend::recognize(const QImage& image) const
 {
     @autoreleasepool {
+        const auto reason = unavailableReason();
+        if (!reason.isEmpty()) return {.error = reason};
         CGImageRef pixels = image.toCGImage();
         if (!pixels) return {.error = QStringLiteral("无法转换 OCR 图片。")};
         VNRecognizeTextRequest* request = [VNRecognizeTextRequest new];
@@ -35,11 +52,8 @@ TextRecognition recognizeWithVision(const QImage& image)
 
 } // namespace
 
-TextRecognition recognizeImageText(const QImage& image)
+const OcrBackend* nativeOcrBackend()
 {
-    const auto result = recognizeWithVision(image);
-    if (result.error.isEmpty()) return result;
-    auto fallback = recognizeWithTesseract(image);
-    if (!fallback.error.isEmpty()) fallback.error.prepend(result.error + u'\n');
-    return fallback;
+    static const VisionBackend backend;
+    return &backend;
 }

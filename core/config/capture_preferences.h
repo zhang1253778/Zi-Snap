@@ -1,5 +1,7 @@
 #pragma once
 
+#include "platform/ocr_backend.h"
+
 #include <QKeySequence>
 #include <QVariantMap>
 
@@ -20,6 +22,7 @@ struct CapturePreferences
     int recordFramesPerSecond = 6;
     int screenshotCornerRadius = 0;
     bool whiteboard = false;
+    OcrEngine ocrEngine = OcrEngine::Automatic;
     ToolbarAlignment toolbarAlignment = ToolbarAlignment::Left;
     std::array<QKeySequence, captureModeCount> shortcuts{defaultShortcut()};
     Qt::ColorScheme theme = Qt::ColorScheme::Unknown;

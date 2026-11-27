@@ -2,6 +2,7 @@
 
 #include "config/capture_history.h"
 #include "capture/capture_media.h"
+#include "imaging/coordinate_mapper.h"
 #include "image_workspace.h"
 #include "platform/screen_capture.h"
 
@@ -50,12 +51,13 @@ public:
         layout->addWidget(status_);
         if (recording_) {
             format_ = new QComboBox;
+            for (const auto& format : supportedRecordingFormats()) {
+                format_->addItem(format.label, int(format.id));
+            }
+            layout->addWidget(format_);
 #ifdef Q_OS_MACOS
-            format_->addItem(QStringLiteral("MP4 视频"), int(RecordingFormat::Mp4));
-            format_->addItem(QStringLiteral("GIF 动图"), int(RecordingFormat::Gif));
             systemAudio_ = new QCheckBox(QStringLiteral("系统声音"));
             microphone_ = new QCheckBox(QStringLiteral("麦克风"));
-            layout->addWidget(format_);
             auto* audioOptions = new QHBoxLayout;
             audioOptions->addWidget(systemAudio_);
             audioOptions->addWidget(microphone_);
@@ -63,10 +65,6 @@ public:
             layout->addLayout(audioOptions);
             connect(format_, &QComboBox::currentIndexChanged, this, [this] { updateAudioOptions(); });
             updateAudioOptions();
-#else
-            format_->addItem(QStringLiteral("AVI 视频"), int(RecordingFormat::Avi));
-            format_->addItem(QStringLiteral("GIF 动图"), int(RecordingFormat::Gif));
-            layout->addWidget(format_);
 #endif
         } else {
             autoScroll_ = new QCheckBox(QStringLiteral("自动滚动"));
@@ -277,16 +275,13 @@ private:
                 status_->setText(capture.error.isEmpty() ? QStringLiteral("无法获取画面。") : capture.error);
                 return;
             }
-            const qreal sx = qreal(capture.image.width()) / originalDisplay_.width();
-            const qreal sy = qreal(capture.image.height()) / originalDisplay_.height();
-            const QRectF local = region_.translated(-originalDisplay_.topLeft());
-            const auto pixels = QRectF(local.x()*sx, local.y()*sy, local.width()*sx, local.height()*sy)
-                .toAlignedRect().intersected(capture.image.rect());
+            const auto pixels = CoordinateMapper::toImagePixels(region_, originalDisplay_, capture.image.size());
             if (pixels.isEmpty()) {
                 displayChanged();
                 return;
             }
-            const auto frame = capture.image.copy(pixels);
+            auto frame = capture.image.copy(pixels);
+            frame.setDevicePixelRatio(1);
             if (recording_) recordFrame(frame);
             else stitchFrame(frame);
         });

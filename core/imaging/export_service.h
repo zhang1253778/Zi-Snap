@@ -17,6 +17,7 @@ namespace ExportService {
 
 bool savePng(const QString& path, QImage image, const CapturePreferences& preferences, const ExportContext& context);
 bool copyImage(QImage image, const ExportContext& context = {});
+void copyText(const QString& text);
 void rememberSelection(const ExportContext& context);
 
 } // namespace ExportService

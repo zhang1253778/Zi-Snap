@@ -2,6 +2,7 @@
 
 #include "config/capture_history.h"
 #include "config/capture_preferences.h"
+#include "imaging/coordinate_mapper.h"
 #include "imaging/export_service.h"
 #include "imaging/image_io.h"
 
@@ -150,9 +151,7 @@ protected:
             if (mouse->button() != Qt::LeftButton) return false;
             const QRect crop = QRect(cropStart_, mouse->position().toPoint()).normalized().intersected(picture_->rect());
             if (crop.width() >= 3 && crop.height() >= 3) {
-                const qreal sx = qreal(image_.width()) / picture_->width();
-                const qreal sy = qreal(image_.height()) / picture_->height();
-                replace(image_.copy(QRectF(crop.x()*sx, crop.y()*sy, crop.width()*sx, crop.height()*sy).toAlignedRect()));
+                replace(image_.copy(CoordinateMapper::toImagePixels(crop, picture_->rect(), image_.size())));
             }
             setCropping(false);
             return true;
@@ -178,7 +177,9 @@ private:
             QSize size = pin_ ? baseSize_ * zoom_ : image_.size();
             if (!pin_ && (size.width() > 1300 || size.height() > 900)) size.scale(1300, 900, Qt::KeepAspectRatio);
             const QSize display(qMax(size.width(), 1), qMax(size.height(), 1));
-            picture_->setPixmap(QPixmap::fromImage(image_.scaled(display, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)));
+            auto preview = image_.scaled(display, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+            preview.setDevicePixelRatio(1);
+            picture_->setPixmap(QPixmap::fromImage(std::move(preview)));
             picture_->setFixedSize(display);
         }
         if (pin_) adjustSize();
@@ -191,6 +192,7 @@ private:
 
     void replace(QImage image)
     {
+        image.setDevicePixelRatio(image_.devicePixelRatio());
         if (!image_.isNull()) {
             if (history_.size() >= 12) history_.removeFirst();
             history_.append(image_);

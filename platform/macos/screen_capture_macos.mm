@@ -248,6 +248,7 @@ void captureScreen(QScreen& screen, QObject& context, bool findWindows,
                             deliver({.error = QStringLiteral("无法读取截图图像。")});
                             return;
                         }
+                        image.setDevicePixelRatio(filter.pointPixelScale);
                         deliver({.image = std::move(image), .windows = windows.bounds, .findElement = findElement});
                     }];
             }];

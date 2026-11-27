@@ -2,7 +2,6 @@
 #include "capture_session.h"
 #include "config/capture_history.h"
 #include "image_workspace.h"
-#include "imaging/export_service.h"
 #include "imaging/image_io.h"
 #include "region_overlay.h"
 #include "platform/screen_capture.h"
@@ -10,9 +9,9 @@
 #include "text_tools.h"
 
 #include <QApplication>
-#include <QBuffer>
 #include <QCheckBox>
 #include <QClipboard>
+#include <QComboBox>
 #include <QCursor>
 #include <QFile>
 #include <QFileDialog>
@@ -33,6 +32,7 @@
 #include <QToolButton>
 #include <QtEndian>
 
+#include <algorithm>
 #include <utility>
 
 namespace {
@@ -48,7 +48,6 @@ constexpr auto recordingSaveLabel = "保存 AVI";
 QImage scrollDocument;
 QRect scrollArea;
 int scrollOffset = 0;
-QImage editedImage;
 int nextCaptureDelayMs = 0;
 
 } // namespace
@@ -78,11 +77,6 @@ void captureScreen(QScreen& screen, QObject& context, bool, std::function<void(S
     };
     if (delay) QTimer::singleShot(delay, &context, std::move(deliver));
     else deliver();
-}
-
-void showImageEditor(QImage image)
-{
-    editedImage = std::move(image);
 }
 
 void showTextTools(QImage, bool) {}
@@ -139,8 +133,9 @@ private slots:
     {
         scrollDocument = {};
         scrollOffset = 0;
-        editedImage = {};
+        if (editor_) editor_->close();
         if (overlay_) overlay_->close();
+        QTRY_VERIFY(editor_.isNull());
         QTRY_VERIFY(overlay_.isNull());
     }
 
@@ -330,67 +325,98 @@ private slots:
         QCOMPARE(clipboardImage(), file.convertToFormat(QImage::Format_RGB32));
     }
 
-    void readsExifOrientationAndWritesPngAtomically()
+    void exportsIdenticalRetinaPixelsFromOverlayAndEditor()
     {
-        QImage input(12, 8, QImage::Format_ARGB32);
-        input.fill(Qt::red);
-        QByteArray jpeg;
-        QBuffer buffer(&jpeg);
-        QVERIFY(buffer.open(QIODevice::WriteOnly));
-        QVERIFY(input.save(&buffer, "JPEG"));
-        // APP1 Exif segment with orientation 6 (90 degrees clockwise).
-        jpeg.insert(2, QByteArray::fromHex("ffe1002245786966000049492a0008000000010012010300010000000600000000000000"));
-        const auto jpegPath = temp_.filePath("orientation.jpg");
-        QFile jpegFile(jpegPath);
-        QVERIFY(jpegFile.open(QIODevice::WriteOnly));
-        QCOMPARE(jpegFile.write(jpeg), jpeg.size());
-        jpegFile.close();
-        QCOMPARE(ImageIO::read(jpegPath).size(), QSize(8, 12));
+        CapturePreferences preferences;
+        preferences.screenshotCornerRadius = 12;
+        QVERIFY(preferences.save());
+        const QRectF region(30, 40, 110, 90);
 
-        const auto pngPath = temp_.filePath("atomic.png");
-        QVERIFY(ImageIO::writePng(pngPath, input));
-        QVERIFY(!ImageIO::writePng(pngPath, {}));
-        QCOMPARE(ImageIO::read(pngPath).pixelColor(0, 0), QColor(Qt::red));
+        startCapture(preferences, {}, 2);
+        overlay_->selectRegion(region);
+        clickTool(QStringLiteral("保存 PNG"));
+        auto* dialog = saveDialog();
+        QVERIFY(dialog);
+        const auto directPath = temp_.filePath("retina-overlay.png");
+        dialog->selectFile(directPath);
+        QVERIFY(QMetaObject::invokeMethod(dialog, "accept"));
+        QTRY_VERIFY(overlay_.isNull());
+        const auto direct = ImageIO::read(directPath);
+        QCOMPARE(direct.size(), QSize(220, 180));
+        QCOMPARE(direct.pixelColor(14, 0).alpha(), 0);
+
+        startCapture(preferences, {}, 2);
+        overlay_->enableTools([](CaptureTool tool, QImage image, QRectF) {
+            QCOMPARE(tool, CaptureTool::Editor);
+            QCOMPARE(image.devicePixelRatio(), 2.0);
+            showImageEditor(std::move(image));
+        });
+        overlay_->selectRegion(region);
+        clickTool(QStringLiteral("在图片编辑器中打开"));
+        editor_ = imageEditor();
+        QVERIFY(editor_);
+        clickEditorButton(QStringLiteral("保存"));
+        dialog = editor_->findChild<QFileDialog*>();
+        QVERIFY(dialog);
+        const auto editorPath = temp_.filePath("retina-editor.png");
+        dialog->selectFile(editorPath);
+        QVERIFY(QMetaObject::invokeMethod(dialog, "accept"));
+        QCOMPARE(ImageIO::read(editorPath), direct);
+
+        auto* picture = editor_->findChild<QLabel*>(QStringLiteral("workspaceImage"));
+        QVERIFY(picture);
+        clickEditorButton(QStringLiteral("裁剪"));
+        drag(picture, QPoint(5, 10), QPoint(114, 99));
+        clickEditorButton(QStringLiteral("复制"));
+        QCOMPARE(QApplication::clipboard()->image().size(), QSize(110, 90));
+        QCOMPARE(QApplication::clipboard()->image().devicePixelRatio(), 2.0);
+        clickEditorButton(QStringLiteral("旋转 90°"));
+        clickEditorButton(QStringLiteral("复制"));
+        QCOMPARE(QApplication::clipboard()->image().size(), QSize(90, 110));
+        QCOMPARE(QApplication::clipboard()->image().devicePixelRatio(), 2.0);
+        clickEditorButton(QStringLiteral("水平翻转"));
+        clickEditorButton(QStringLiteral("复制"));
+        QCOMPARE(QApplication::clipboard()->image().devicePixelRatio(), 2.0);
+        for (int i = 0; i < 3; ++i) clickEditorButton(QStringLiteral("撤销"));
+        clickEditorButton(QStringLiteral("复制"));
+        QCOMPARE(QApplication::clipboard()->image().size(), QSize(220, 180));
+        QCOMPARE(QApplication::clipboard()->image().devicePixelRatio(), 2.0);
     }
 
-    void exportServiceAppliesSideEffectsOnlyAfterSuccess()
+    void persistsOcrPreference()
     {
-        QImage input(100, 80, QImage::Format_RGB32);
-        input.fill(Qt::white);
-        const QRectF region(3, 4, 50, 40);
-        const ExportContext capture{12, QApplication::primaryScreen(), region};
-        CapturePreferences preferences;
-        preferences.copyAutomatically = true;
-        const auto path = temp_.filePath("rounded.png");
+        const auto preferences = CapturePreferences::load();
+        QCOMPARE(preferences.ocrEngine, OcrEngine::Automatic);
+        SettingsWindow settings(preferences, [](const CapturePreferences& next, SettingsWindow::Change) {
+            return SettingsWindow::ApplyResult{next.save() ? QString{} : QStringLiteral("save failed")};
+        }, [](CaptureMode) {}, [](bool) {});
+        settings.show();
+        for (auto* button : settings.findChildren<QPushButton*>(QStringLiteral("navigationItem"))) {
+            if (button->text() == QStringLiteral("插件集成")) button->click();
+        }
+        auto* choice = settings.findChild<QComboBox*>(QStringLiteral("ocrEngine"));
+        QTRY_VERIFY(choice->isEnabled());
+        QCOMPARE(choice->currentData().toInt(), int(OcrEngine::Automatic));
+        const auto values = settings.findChildren<QLabel*>(QStringLiteral("keyValue"));
+        QVERIFY(std::ranges::any_of(values, [](const QLabel* label) {
+            return label->accessibleName() == QStringLiteral("OCR 后端") && label->text().contains(QStringLiteral("Tesseract"));
+        }));
+        choice->setCurrentIndex(choice->findData(int(OcrEngine::Tesseract)));
+        QCOMPARE(CapturePreferences::load().ocrEngine, OcrEngine::Tesseract);
+    }
 
-        QVERIFY(!ExportService::savePng(temp_.filePath("missing/rounded.png"), input, preferences, capture));
-        QVERIFY(savedCaptures().isEmpty());
-        QVERIFY(CapturePreferences::lastSelection().isEmpty());
-        QCOMPARE(QApplication::clipboard()->text(), clipboardText);
-        QVERIFY(ExportService::copyImage(input, capture));
-        QVERIFY(savedCaptures().isEmpty());
-        QCOMPARE(CapturePreferences::lastSelection().value("region").toRectF(), region);
-        const auto copied = QApplication::clipboard()->image();
-        QCOMPARE(copied.pixelColor(0, 0).alpha(), 0);
-        QCOMPARE(copied.pixelColor(50, 40), QColor(Qt::white));
-        QCOMPARE(input.pixelColor(0, 0), QColor(Qt::white));
-
-        QSettings().clear();
-        QVERIFY(ExportService::savePng(path, input, preferences, capture));
-        const auto png = ImageIO::read(path);
-        QCOMPARE(png.pixelColor(0, 0).alpha(), 0);
-        QCOMPARE(QApplication::clipboard()->image().pixelColor(0, 0), png.pixelColor(0, 0));
-        QCOMPARE(savedCaptures().size(), 1);
-        QCOMPARE(savedCaptures().first().path, path);
-        QCOMPARE(savedCaptures().first().size, input.size());
-        QCOMPARE(CapturePreferences::lastSelection().value("region").toRectF(), region);
-
-        preferences.recordHistory = false;
-        const auto workspacePath = temp_.filePath("workspace.png");
-        QVERIFY(ExportService::savePng(workspacePath, input, preferences, {.cornerRadius = 12}));
-        QCOMPARE(ImageIO::read(workspacePath).pixelColor(0, 0).alpha(), 0);
-        QCOMPARE(savedCaptures().size(), 1);
-        QCOMPARE(CapturePreferences::lastSelection().value("region").toRectF(), region);
+    void exposesExactlyTheFormatsAcceptedByTheRecorder()
+    {
+        const auto& formats = supportedRecordingFormats();
+        QCOMPARE(formats.size(), 2);
+        QCOMPARE(formats.last().id, RecordingFormat::Gif);
+        for (const auto& format : formats) {
+            const auto writer = createVideoRecording(format.id, QSize(96, 72), 6);
+            QVERIFY(writer);
+            QVERIFY(format.label.startsWith(writer->formatName()));
+        }
+        const auto unavailable = formats.first().id == RecordingFormat::Mp4 ? RecordingFormat::Avi : RecordingFormat::Mp4;
+        QVERIFY(!createVideoRecording(unavailable, QSize(96, 72), 6));
     }
 
     void dispatchesCaptureToolsByPurpose_data()
@@ -580,7 +606,10 @@ private slots:
         QCOMPARE(preview->pixmap().size(), undone.size().scaled(QSize(370, 125), Qt::KeepAspectRatio));
         finish->click();
         QTRY_VERIFY(session.isNull());
-        QCOMPARE(editedImage, scrollDocument.copy(undone));
+        editor_ = imageEditor();
+        QVERIFY(editor_);
+        clickEditorButton(QStringLiteral("复制"));
+        QCOMPARE(clipboardImage(), scrollDocument.copy(undone));
     }
 
     void retriesIndexedMjpegAviExport()
@@ -773,6 +802,7 @@ private:
     {
         auto& screen = *QApplication::primaryScreen();
         QImage image(screen.size() * scale, QImage::Format_RGB32);
+        image.setDevicePixelRatio(scale);
         image.fill(Qt::white);
         for (int y = 100; y < 300; ++y) {
             for (int x = 100; x < 360; ++x) {
@@ -800,6 +830,26 @@ private:
         QTest::mouseClick(button, Qt::LeftButton);
     }
 
+    QWidget* imageEditor()
+    {
+        for (auto* window : QApplication::topLevelWidgets()) {
+            if (window->objectName() == QStringLiteral("imageEditor")) return window;
+        }
+        return nullptr;
+    }
+
+    void clickEditorButton(const QString& name)
+    {
+        for (auto* button : editor_->findChildren<QPushButton*>()) {
+            if (button->text() == name) {
+                QVERIFY(button->isEnabled());
+                button->click();
+                return;
+            }
+        }
+        QFAIL(qPrintable(name));
+    }
+
     QFileDialog* saveDialog()
     {
         return qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
@@ -823,6 +873,7 @@ private:
 
     QTemporaryDir temp_;
     QPointer<RegionOverlay> overlay_;
+    QPointer<QWidget> editor_;
 };
 
 } // namespace

@@ -13,9 +13,9 @@ namespace {
 void applyCorners(QImage& image, const ExportContext& context)
 {
     if (context.cornerRadius <= 0 || image.isNull()) return;
-    const QSizeF logicalSize = context.screen ? context.region.size() : image.deviceIndependentSize();
-    const qreal radiusX = qMin(image.width() / 2.0, context.cornerRadius * (image.width() / logicalSize.width()));
-    const qreal radiusY = qMin(image.height() / 2.0, context.cornerRadius * (image.height() / logicalSize.height()));
+    const qreal pixelRadius = context.cornerRadius * image.devicePixelRatio();
+    const qreal radiusX = qMin(image.width() / 2.0, pixelRadius);
+    const qreal radiusY = qMin(image.height() / 2.0, pixelRadius);
     QImage mask(image.size(), QImage::Format_ARGB32_Premultiplied);
     mask.fill(Qt::transparent);
     {
@@ -51,6 +51,11 @@ bool ExportService::copyImage(QImage image, const ExportContext& context)
     QGuiApplication::clipboard()->setImage(image);
     rememberSelection(context);
     return true;
+}
+
+void ExportService::copyText(const QString& text)
+{
+    QGuiApplication::clipboard()->setText(text);
 }
 
 void ExportService::rememberSelection(const ExportContext& context)

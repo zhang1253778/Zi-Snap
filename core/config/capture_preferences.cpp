@@ -11,6 +11,7 @@ const std::array<QString, captureModeCount> shortcutKeys{
     QStringLiteral("record/shortcut"), QStringLiteral("demo/shortcut")
 };
 const auto lastSelectionKey = QStringLiteral("capture/lastSelection");
+const auto ocrEngineKey = QStringLiteral("ocr/engine");
 
 } // namespace
 
@@ -49,6 +50,10 @@ CapturePreferences CapturePreferences::load()
     state.recordFramesPerSecond = qBound(2, settings.value(QStringLiteral("record/fps"), state.recordFramesPerSecond).toInt(), 12);
     state.screenshotCornerRadius = qBound(0, settings.value(QStringLiteral("capture/cornerRadius"), state.screenshotCornerRadius).toInt(), 32);
     state.whiteboard = settings.value(QStringLiteral("demo/whiteboard"), state.whiteboard).toBool();
+    const int engine = settings.value(ocrEngineKey, int(state.ocrEngine)).toInt();
+    if (engine >= int(OcrEngine::Automatic) && engine <= int(OcrEngine::Tesseract)) {
+        state.ocrEngine = OcrEngine(engine);
+    }
     const int alignment = settings.value(QStringLiteral("capture/toolbarAlignment"), int(state.toolbarAlignment)).toInt();
     if (alignment == int(ToolbarAlignment::Right) || alignment == int(ToolbarAlignment::Center)) {
         state.toolbarAlignment = static_cast<ToolbarAlignment>(alignment);
@@ -74,6 +79,7 @@ bool CapturePreferences::save() const
     settings.setValue(QStringLiteral("record/fps"), recordFramesPerSecond);
     settings.setValue(QStringLiteral("capture/cornerRadius"), screenshotCornerRadius);
     settings.setValue(QStringLiteral("demo/whiteboard"), whiteboard);
+    settings.setValue(ocrEngineKey, int(ocrEngine));
     settings.setValue(QStringLiteral("capture/toolbarAlignment"), int(toolbarAlignment));
     for (int i = 0; i < captureModeCount; ++i) {
         settings.setValue(shortcutKeys[i], shortcuts[i].toString(QKeySequence::PortableText));

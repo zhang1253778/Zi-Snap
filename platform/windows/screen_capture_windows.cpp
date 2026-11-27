@@ -205,7 +205,6 @@ void captureScreen(QScreen& screen, QObject&, bool findWindows,
         finished({.error = QStringLiteral("无法读取当前显示器，请重试。")});
         return;
     }
-    image.setDevicePixelRatio(1);
     ElementLookup findElement;
     if (findElements && !scan.handles.isEmpty()) {
         const qreal sx = qreal(scan.logicalSize.width()) / scan.monitor.width();

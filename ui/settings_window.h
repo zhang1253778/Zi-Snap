@@ -1,7 +1,9 @@
 #pragma once
 
 #include "config/capture_preferences.h"
+#include "text/ocr_service.h"
 
+#include <QFutureWatcher>
 #include <QWidget>
 
 #include <functional>
@@ -55,6 +57,7 @@ private:
     void refreshControls();
     void refreshTheme();
     void refreshHistory();
+    void refreshOcrEngines();
     void openSavedCapture(bool directory);
 
     CapturePreferences preferences_;
@@ -78,4 +81,8 @@ private:
     QListWidget* historyList_;
     QLabel* historyStatus_;
     int historyPage_ = 0;
+    int pluginsPage_ = 0;
+    QComboBox* ocrEngine_;
+    QLabel* ocrStatus_;
+    QFutureWatcher<QList<OcrEngineStatus>> ocrEngines_;
 };

@@ -23,8 +23,10 @@ add_library(zisnap_core STATIC
     core/capture/capture_media.cpp
     core/config/capture_history.cpp
     core/config/capture_preferences.cpp
+    core/imaging/coordinate_mapper.cpp
     core/imaging/export_service.cpp
     core/imaging/image_io.cpp
+    core/text/ocr_service.cpp
     core/text/text_ocr_tesseract.cpp
     core/text/translation_service.cpp
 )
@@ -66,7 +68,8 @@ endforeach()
 
 if(APPLE)
     enable_language(OBJCXX)
-    option(ZISNAP_SIGN_LOCAL_BUNDLE "Ad-hoc sign the local macOS application bundle" OFF)
+    option(ZISNAP_SIGN_LOCAL_BUNDLE "Sign the local macOS application bundle" OFF)
+    set(ZISNAP_CODESIGN_IDENTITY "-" CACHE STRING "macOS code-signing identity (- for ad-hoc signing)")
     find_library(APPKIT_FRAMEWORK AppKit REQUIRED)
     find_library(APPLICATIONSERVICES_FRAMEWORK ApplicationServices REQUIRED)
     find_library(AVFOUNDATION_FRAMEWORK AVFoundation REQUIRED)
@@ -112,7 +115,7 @@ if(APPLE)
     if(ZISNAP_SIGN_LOCAL_BUNDLE)
         find_program(CODESIGN_EXECUTABLE codesign REQUIRED)
         add_custom_command(TARGET ZiSnap POST_BUILD
-            COMMAND "${CODESIGN_EXECUTABLE}" --force --sign - --timestamp=none "$<TARGET_BUNDLE_DIR:ZiSnap>"
+            COMMAND "${CODESIGN_EXECUTABLE}" --force --sign "${ZISNAP_CODESIGN_IDENTITY}" --timestamp=none "$<TARGET_BUNDLE_DIR:ZiSnap>"
             VERBATIM
         )
     endif()

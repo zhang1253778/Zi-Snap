@@ -25,10 +25,12 @@
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStackedWidget>
+#include <QStringList>
 #include <QStyleHints>
 #include <QToolButton>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <QtConcurrentRun>
 
 #include <array>
 #include <utility>
@@ -356,13 +358,37 @@ SettingsWindow::SettingsWindow(CapturePreferences preferences, ApplySettings app
     connect(openImage, &QPushButton::clicked, this, [this] { openSavedCapture(false); });
     connect(openDirectory, &QPushButton::clicked, this, [this] { openSavedCapture(true); });
     auto* plugins = addPage(*pages_, QStringLiteral("插件集成"));
-#ifdef Q_OS_MACOS
-    addRow(*plugins, QStringLiteral("OCR 后端"), label(QStringLiteral("系统 Vision / Tesseract"), "keyValue"));
-#elif defined(Q_OS_WIN) && __has_include(<winrt/Windows.Media.Ocr.h>)
-    addRow(*plugins, QStringLiteral("OCR 后端"), label(QStringLiteral("系统 OCR / Tesseract"), "keyValue"));
-#else
-    addRow(*plugins, QStringLiteral("OCR 后端"), label(QStringLiteral("本机 Tesseract"), "keyValue"));
-#endif
+    pluginsPage_ = pages_->count() - 1;
+    ocrStatus_ = label({}, "keyValue");
+    addRow(*plugins, QStringLiteral("OCR 后端"), ocrStatus_);
+    ocrEngine_ = new QComboBox;
+    ocrEngine_->setObjectName(QStringLiteral("ocrEngine"));
+    ocrEngine_->setEnabled(false);
+    addRow(*plugins, QStringLiteral("首选 OCR 引擎"), ocrEngine_);
+    connect(&ocrEngines_, &QFutureWatcher<QList<OcrEngineStatus>>::finished, this, [this] {
+        const QSignalBlocker guard(ocrEngine_);
+        ocrEngine_->clear();
+        ocrEngine_->addItem(OcrService::engineName(OcrEngine::Automatic), int(OcrEngine::Automatic));
+        QStringList statuses;
+        QStringList unavailable;
+        for (const auto& status : ocrEngines_.result()) {
+            const auto name = OcrService::engineName(status.engine);
+            ocrEngine_->addItem(name, int(status.engine));
+            statuses.append(QStringLiteral("%1 %2").arg(name, status.available ? QStringLiteral("可用") : QStringLiteral("不可用")));
+            if (!status.available) unavailable.append(status.reason);
+        }
+        const int preference = int(preferences_.ocrEngine);
+        if (ocrEngine_->findData(preference) < 0) ocrEngine_->addItem(OcrService::engineName(preferences_.ocrEngine), preference);
+        ocrEngine_->setCurrentIndex(ocrEngine_->findData(preference));
+        ocrEngine_->setEnabled(true);
+        ocrStatus_->setText(statuses.join(QStringLiteral(" · ")));
+        ocrStatus_->setToolTip(unavailable.join(u'\n'));
+    });
+    connect(ocrEngine_, &QComboBox::currentIndexChanged, this, [this] {
+        auto next = preferences_;
+        next.ocrEngine = OcrEngine(ocrEngine_->currentData().toInt());
+        apply(next);
+    });
     auto* imageOcr = new QPushButton(QStringLiteral("打开图片"));
     addRow(*plugins, QStringLiteral("图片文字识别"), imageOcr);
     connect(imageOcr, &QPushButton::clicked, this, [this] {
@@ -388,6 +414,7 @@ SettingsWindow::SettingsWindow(CapturePreferences preferences, ApplySettings app
         endShortcutRecording();
         pages_->setCurrentIndex(page);
         if (page == historyPage_) refreshHistory();
+        if (page == pluginsPage_) refreshOcrEngines();
     });
     connect(resetHotkey, &QPushButton::clicked, this, [this] {
         endShortcutRecording();
@@ -450,6 +477,14 @@ void SettingsWindow::showEvent(QShowEvent* event)
 {
     QWidget::showEvent(event);
     if (pages_->currentIndex() == historyPage_) refreshHistory();
+    if (pages_->currentIndex() == pluginsPage_) refreshOcrEngines();
+}
+
+void SettingsWindow::refreshOcrEngines()
+{
+    if (ocrEngines_.isRunning()) return;
+    ocrStatus_->setText(QStringLiteral("正在检测…"));
+    ocrEngines_.setFuture(QtConcurrent::run([] { return OcrService(nativeOcrBackend()).engines(); }));
 }
 
 void SettingsWindow::refreshHistory()
@@ -615,6 +650,7 @@ void SettingsWindow::refreshControls()
     const QSignalBlocker radiusGuard(screenshotRadius_);
     const QSignalBlocker whiteboardGuard(whiteboard_);
     const QSignalBlocker alignmentGuard(toolbarAlignment_);
+    const QSignalBlocker ocrEngineGuard(ocrEngine_);
     theme_->setCurrentIndex(theme_->findData(int(preferences_.theme)));
     snap_->setChecked(preferences_.snapToWindows);
     snapToElements_->setChecked(preferences_.snapToElements);
@@ -625,6 +661,7 @@ void SettingsWindow::refreshControls()
     screenshotRadius_->setValue(preferences_.screenshotCornerRadius);
     whiteboard_->setChecked(preferences_.whiteboard);
     toolbarAlignment_->setCurrentIndex(toolbarAlignment_->findData(int(preferences_.toolbarAlignment)));
+    ocrEngine_->setCurrentIndex(ocrEngine_->findData(int(preferences_.ocrEngine)));
 }
 
 void SettingsWindow::refreshTheme()
