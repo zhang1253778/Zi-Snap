@@ -41,6 +41,7 @@
       },
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_OSX_ARCHITECTURES": "arm64",
         "CMAKE_OSX_DEPLOYMENT_TARGET": "14.0",
         "CMAKE_OSX_SYSROOT": "macosx",
         "CMAKE_PREFIX_PATH": "$env{QT_ROOT_DIR}",
