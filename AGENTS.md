@@ -9,30 +9,30 @@
 
 在动手写任何新功能或修 Bug 之前，必须完成以下三步：
 1. **必读地图**：先阅读 `docs/CAPABILITY_MAP.md`，确认该能力是否已有权威实现（SSOT）。
-2. **全局检索**：使用搜索工具检查 `core/`、`platform/` 和 `ui/widgets/` 中是否已有相似函数或组件。
+2. **全局检索**：使用搜索工具检查 `src/core/`、`src/platform/` 和 `src/ui/widgets/` 中是否已有相似函数或组件。
 3. **复用优先**：
    - 若能力已存在，**必须直接复用**，禁止复制粘贴或在当前窗口写第二套实现。
-   - 若能力已存在但耦合在某个具体窗口（如 `RegionOverlay`）中，**必须先将其抽离**到 `core/` 或 `ui/widgets/`，再让新旧两处调用方共同调用。
-   - 若属于 SnowAir 原版能力（二维码、PDF/PPTX、拼图、离线模型管理等），在重写前必须先通过 `git log -- Native/` 检查历史原生实现是否可直接抽离纯 C++ 核心复用。
+   - 若能力已存在但耦合在某个具体窗口（如 `RegionOverlay`）中，**必须先将其抽离**到 `src/core/` 或 `src/ui/widgets/`，再让新旧两处调用方共同调用。
+   - 若属于 SnowAir 原版能力（二维码、PDF/PPTX、拼图、离线模型管理等），在重写前必须先通过 `git log snowair-native-ref -- Native/` 检查历史原生实现是否可直接抽离纯 C++ 核心复用。
 
 ---
 
 ## 2. 架构分层红线（严格单向依赖）
 
-依赖方向仅允许：`app` → `ui` → (`core`, `platform`)，`platform` → `core`。
+依赖方向仅允许：`src/app` → `src/ui` → (`src/core`, `src/platform`)，`src/platform` → `src/core`。
 
-### `core/` 规则（`zisnap_core`）
+### `src/core/` 规则（`zisnap_core`）
 - **严禁依赖 `Qt6::Widgets`**，严禁包含任何 `<QWidget>`、`<QDialog>`、`<QMessageBox>`、`<QFileDialog>`。
 - 所有业务状态机、图像编解码、导出管线、坐标换算、标注模型、OCR/翻译调度、配置历史必须位于此层。
 - 所有纯逻辑修改必须补充或更新 `tests/` 下的单元测试。
 
-### `platform/` 规则（`zisnap_platform`）
-- 仅实现 `core/platform/` 定义的纯虚接口（屏幕采集、系统 OCR、原生音视频编码、全局热键、菜单栏适配）。
-- 禁止在平台实现文件中重复编写跨平台通用业务（例如：Tesseract 回退与错误拼接必须在 `core/text/ocr_service.*` 统一处理）。
+### `src/platform/` 规则（`zisnap_platform`）
+- 仅实现 `src/core/platform/` 定义的纯虚接口（屏幕采集、系统 OCR、原生音视频编码、全局热键、菜单栏适配）。
+- 禁止在平台实现文件中重复编写跨平台通用业务（例如：Tesseract 回退与错误拼接必须在 `src/core/text/ocr_service.*` 统一处理）。
 
-### `ui/` 规则（`zisnap_ui`）
+### `src/ui/` 规则（`zisnap_ui`）
 - **仅允许**负责窗口布局、交互事件、信号槽转发和轻量视图状态。
-- **明令禁止在 `ui/` 中直接出现以下实现**：
+- **明令禁止在 `src/ui/` 中直接出现以下实现**：
   1. 禁止直接调用 `QSaveFile`、`QImageWriter`、`QImageReader` 或编写图片保存/解码代码（必须走 `ImageIO` / `ExportService`）。
   2. 禁止直接发起 HTTP 请求或持有 `QNetworkAccessManager`（必须走 `TranslationService`）。
   3. 禁止直接实例化 `QSettings` 读写配置（必须走 `CapturePreferences` / `CaptureHistory`）。

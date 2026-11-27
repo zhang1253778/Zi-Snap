@@ -16,44 +16,44 @@ add_library(zisnap_cgif STATIC
 )
 target_include_directories(zisnap_cgif PUBLIC third_party/cgif)
 
-set(ZISNAP_RESOURCES "${CMAKE_CURRENT_SOURCE_DIR}/app/resources")
+set(ZISNAP_RESOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/app/resources")
 
 add_library(zisnap_core STATIC
-    core/actions/action_registry.cpp
-    core/annotation/capture_annotation.cpp
-    core/capture/capture_media.cpp
-    core/config/capture_history.cpp
-    core/config/capture_preferences.cpp
-    core/imaging/coordinate_mapper.cpp
-    core/imaging/export_service.cpp
-    core/imaging/image_io.cpp
-    core/text/ocr_service.cpp
-    core/text/text_ocr_tesseract.cpp
-    core/text/translation_service.cpp
+    src/core/actions/action_registry.cpp
+    src/core/annotation/capture_annotation.cpp
+    src/core/capture/capture_media.cpp
+    src/core/config/capture_history.cpp
+    src/core/config/capture_preferences.cpp
+    src/core/imaging/coordinate_mapper.cpp
+    src/core/imaging/export_service.cpp
+    src/core/imaging/image_io.cpp
+    src/core/text/ocr_service.cpp
+    src/core/text/text_ocr_tesseract.cpp
+    src/core/text/translation_service.cpp
 )
-target_include_directories(zisnap_core PUBLIC core)
+target_include_directories(zisnap_core PUBLIC src/core)
 target_link_libraries(zisnap_core PUBLIC Qt6::Core Qt6::Gui PRIVATE Qt6::Network zisnap_cgif)
 
 add_library(zisnap_platform STATIC
-    platform/capture_recording.cpp
-    platform/global_shortcut.cpp
+    src/platform/capture_recording.cpp
+    src/platform/global_shortcut.cpp
 )
-target_include_directories(zisnap_platform PUBLIC platform)
+target_include_directories(zisnap_platform PUBLIC src/platform)
 target_link_libraries(zisnap_platform PUBLIC zisnap_core)
 
 add_library(zisnap_ui STATIC
-    ui/capture_session.cpp
-    ui/image_workspace.cpp
-    ui/region_overlay.cpp
-    ui/settings_window.cpp
-    ui/text_tools.cpp
-    ui/theme/theme_manager.cpp
+    src/ui/capture_session.cpp
+    src/ui/image_workspace.cpp
+    src/ui/region_overlay.cpp
+    src/ui/settings_window.cpp
+    src/ui/text_tools.cpp
+    src/ui/theme/theme_manager.cpp
 )
 set_target_properties(zisnap_ui PROPERTIES AUTOMOC ON)
-target_include_directories(zisnap_ui PUBLIC ui)
+target_include_directories(zisnap_ui PUBLIC src/ui)
 target_link_libraries(zisnap_ui PUBLIC Qt6::Widgets zisnap_core PRIVATE Qt6::Concurrent zisnap_platform)
 
-qt_add_executable(ZiSnap WIN32 MACOSX_BUNDLE app/main.cpp)
+qt_add_executable(ZiSnap WIN32 MACOSX_BUNDLE src/app/main.cpp)
 qt_add_resources(ZiSnap "snowair_design"
     PREFIX "/snowair"
     BASE "${ZISNAP_RESOURCES}"
@@ -83,17 +83,17 @@ if(APPLE)
     find_library(SCREENCAPTUREKIT_FRAMEWORK ScreenCaptureKit REQUIRED)
     find_library(VISION_FRAMEWORK Vision REQUIRED)
 
-    configure_file(app/Info.plist.in "${CMAKE_CURRENT_BINARY_DIR}/ZiSnap-Info.plist" @ONLY)
+    configure_file(src/app/Info.plist.in "${CMAKE_CURRENT_BINARY_DIR}/ZiSnap-Info.plist" @ONLY)
 
     set(ZISNAP_MACOS_ICON "${ZISNAP_RESOURCES}/ZiSnap.icns")
     set_source_files_properties("${ZISNAP_MACOS_ICON}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
     target_sources(ZiSnap PRIVATE "${ZISNAP_MACOS_ICON}")
     set_property(TARGET ZiSnap APPEND PROPERTY LINK_DEPENDS "${ZISNAP_MACOS_ICON}")
     set(zisnap_macos_sources
-        platform/macos/capture_media_macos.mm
-        platform/macos/menu_bar_macos.mm
-        platform/macos/screen_capture_macos.mm
-        platform/macos/text_ocr_macos.mm
+        src/platform/macos/capture_media_macos.mm
+        src/platform/macos/menu_bar_macos.mm
+        src/platform/macos/screen_capture_macos.mm
+        src/platform/macos/text_ocr_macos.mm
     )
     target_sources(zisnap_platform PRIVATE ${zisnap_macos_sources})
     set_source_files_properties(${zisnap_macos_sources} PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
@@ -123,13 +123,13 @@ if(APPLE)
         )
     endif()
 elseif(WIN32)
-    target_sources(zisnap_platform PRIVATE platform/windows/screen_capture_windows.cpp platform/text_ocr.cpp)
+    target_sources(zisnap_platform PRIVATE src/platform/windows/screen_capture_windows.cpp src/platform/text_ocr.cpp)
     target_link_libraries(zisnap_platform PRIVATE Qt6::Widgets dwmapi user32 ole32 uiautomationcore)
     if(MSVC)
         target_link_libraries(zisnap_platform PRIVATE windowsapp)
     endif()
 else()
-    target_sources(zisnap_platform PRIVATE platform/screen_capture_unsupported.cpp platform/text_ocr.cpp)
+    target_sources(zisnap_platform PRIVATE src/platform/screen_capture_unsupported.cpp src/platform/text_ocr.cpp)
 endif()
 
 if(ZISNAP_DEPLOY_RUNTIME)

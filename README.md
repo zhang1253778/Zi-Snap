@@ -2,7 +2,7 @@
 
 Zi-Snap 是基于 Qt 的截图、标注和录屏工具，支持 macOS 14 及以上的 Apple 芯片 Mac 和 Windows x64。
 
-[English](README.en.md) · [构建与打包](BUILDING.md)
+[English](README.en.md) · [构建与打包](docs/BUILDING.md)
 
 ## 功能
 

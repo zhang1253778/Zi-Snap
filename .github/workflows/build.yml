@@ -44,7 +44,7 @@ jobs:
           arch: ${{ matrix.qt-arch }}
 
       - name: Configure
-        run: cmake --preset "$ZISNAP_PRESET"
+        run: cmake --preset "$ZISNAP_PRESET" -S "$GITHUB_WORKSPACE"
         shell: bash
 
       - name: Build

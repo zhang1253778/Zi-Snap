@@ -1,6 +1,6 @@
 # 构建 Zi-Snap
 
-Zi-Snap 支持 Apple 芯片 Mac（macOS 14 或更新版本）和 Windows x64。源码分布在 `core/`、`platform/`、`ui/` 和 `app/`，应用资源位于 `app/resources/`，GIF 编码器位于 `third_party/cgif/`。从仓库根目录使用 CMake 构建。启用测试时需要 Python 3 运行架构检查。
+Zi-Snap 支持 Apple 芯片 Mac（macOS 14 或更新版本）和 Windows x64。源码分布在 `src/core/`、`src/platform/`、`src/ui/` 和 `src/app/`，应用资源位于 `src/app/resources/`，GIF 编码器位于 `third_party/cgif/`。从仓库根目录使用 CMake 构建。启用测试时需要 Python 3 运行架构检查。
 
 ## 在 macOS 上开发
 

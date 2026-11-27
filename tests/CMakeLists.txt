@@ -30,6 +30,6 @@ set_tests_properties(zisnap.capture zisnap.core PROPERTIES ENVIRONMENT "QT_QPA_P
 get_target_property(qt_widgets_includes Qt6::Widgets INTERFACE_INCLUDE_DIRECTORIES)
 get_target_property(qt_network_includes Qt6::Network INTERFACE_INCLUDE_DIRECTORIES)
 add_test(NAME arch_guard_test
-    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/arch_guard_test.py" "${PROJECT_SOURCE_DIR}"
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/arch_guard_test.py" "${PROJECT_SOURCE_DIR}/src"
         --widgets ${qt_widgets_includes} --network ${qt_network_includes}
 )

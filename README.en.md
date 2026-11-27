@@ -2,7 +2,7 @@
 
 Zi-Snap is a Qt app for screenshots, annotations, and screen recording. It supports Apple silicon Macs running macOS 14 or later and Windows x64.
 
-[简体中文](README.md) · [Build and packaging instructions](BUILDING.md)
+[简体中文](README.md) · [Build and packaging instructions](docs/BUILDING.md)
 
 ## Features
 

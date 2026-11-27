@@ -205,7 +205,7 @@ def check_samples(rules):
 
 
 parser = argparse.ArgumentParser()
-parser.add_argument("root", type=Path)
+parser.add_argument("source_root", type=Path)
 parser.add_argument("--widgets", nargs="+", type=Path, required=True)
 parser.add_argument("--network", nargs="+", type=Path, required=True)
 args = parser.parse_args()
@@ -217,11 +217,11 @@ check_samples(rules)
 
 findings = []
 for layer, rule in rules.items():
-    for path in sorted((args.root / layer).rglob("*")):
+    for path in sorted((args.source_root / layer).rglob("*")):
         if path.suffix in SOURCE_SUFFIXES:
             source = path.read_text(encoding="utf-8")
-            relative = path.relative_to(args.root)
-            theme_manager = relative.parent == Path("ui/theme") and relative.stem == "theme_manager"
+            relative = path.relative_to(args.source_root.parent)
+            theme_manager = path.parent == args.source_root / "ui/theme" and path.stem == "theme_manager"
             for line, usage in violations(source, *rule, theme_manager=theme_manager):
                 findings.append(f"{relative}:{line}: {usage}")
 if findings:
