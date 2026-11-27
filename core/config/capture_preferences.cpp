@@ -5,11 +5,6 @@
 
 namespace {
 
-const std::array<QString, captureModeCount> shortcutKeys{
-    QStringLiteral("capture/shortcut"), QStringLiteral("capture/fullScreenShortcut"),
-    QStringLiteral("capture/repeatShortcut"), QStringLiteral("capture/focusedWindowShortcut"),
-    QStringLiteral("record/shortcut"), QStringLiteral("demo/shortcut")
-};
 const auto lastSelectionKey = QStringLiteral("capture/lastSelection");
 const auto ocrEngineKey = QStringLiteral("ocr/engine");
 
@@ -28,15 +23,6 @@ void CapturePreferences::setLastSelection(const QScreen& screen, const QRectF& r
         {QStringLiteral("origin"), screen.geometry().topLeft()},
         {QStringLiteral("region"), region}
     });
-}
-
-QKeySequence CapturePreferences::defaultShortcut()
-{
-#ifdef Q_OS_MACOS
-    return QKeySequence(Qt::META | Qt::ALT | Qt::Key_A);
-#else
-    return QKeySequence(Qt::CTRL | Qt::Key_1);
-#endif
 }
 
 CapturePreferences CapturePreferences::load()
@@ -58,9 +44,10 @@ CapturePreferences CapturePreferences::load()
     if (alignment == int(ToolbarAlignment::Right) || alignment == int(ToolbarAlignment::Center)) {
         state.toolbarAlignment = static_cast<ToolbarAlignment>(alignment);
     }
-    for (int i = 0; i < captureModeCount; ++i) {
-        const auto stored = settings.value(shortcutKeys[i], state.shortcuts[i].toString(QKeySequence::PortableText));
-        state.shortcuts[i] = QKeySequence::fromString(stored.toString(), QKeySequence::PortableText);
+    for (const auto& action : ActionRegistry::actions()) {
+        if (!action.supportsGlobalShortcut()) continue;
+        const auto stored = settings.value(action.shortcutKey, action.defaultShortcut.toString(QKeySequence::PortableText));
+        state.shortcuts[int(action.id)] = QKeySequence::fromString(stored.toString(), QKeySequence::PortableText);
     }
     const int theme = settings.value(QStringLiteral("appearance/theme"), int(state.theme)).toInt();
     if (theme == int(Qt::ColorScheme::Light) || theme == int(Qt::ColorScheme::Dark)) {
@@ -81,8 +68,9 @@ bool CapturePreferences::save() const
     settings.setValue(QStringLiteral("demo/whiteboard"), whiteboard);
     settings.setValue(ocrEngineKey, int(ocrEngine));
     settings.setValue(QStringLiteral("capture/toolbarAlignment"), int(toolbarAlignment));
-    for (int i = 0; i < captureModeCount; ++i) {
-        settings.setValue(shortcutKeys[i], shortcuts[i].toString(QKeySequence::PortableText));
+    for (const auto& action : ActionRegistry::actions()) {
+        if (!action.supportsGlobalShortcut()) continue;
+        settings.setValue(action.shortcutKey, shortcuts[int(action.id)].toString(QKeySequence::PortableText));
     }
     settings.setValue(QStringLiteral("appearance/theme"), int(theme));
     settings.sync();

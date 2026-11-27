@@ -7,6 +7,7 @@
 #include "platform/screen_capture.h"
 #include "settings_window.h"
 #include "theme/snowair_icons.h"
+#include "theme/theme_manager.h"
 #include "text_tools.h"
 
 #include <QApplication>
@@ -43,17 +44,12 @@ namespace {
 class ZiSnapApplication final : public QObject
 {
 public:
-    ZiSnapApplication()
-        : shortcuts_{GlobalShortcut([this] { startCapture(CaptureMode::Region); }),
-                     GlobalShortcut([this] { startCapture(CaptureMode::FullScreen); }),
-                     GlobalShortcut([this] { startCapture(CaptureMode::Repeat); }),
-                     GlobalShortcut([this] { startCapture(CaptureMode::FocusedWindow); }),
-                     GlobalShortcut([this] { startCapture(CaptureMode::Recording); }),
-                     GlobalShortcut([this] { startCapture(CaptureMode::Demo); })},
-          settings_(preferences_, [this](const CapturePreferences& next, SettingsWindow::Change change) {
+    explicit ZiSnapApplication(QApplication& app)
+        : themes_(app, preferences_.theme),
+          settings_(themes_, preferences_, [this](const CapturePreferences& next, SettingsWindow::Change change) {
                         return apply(next, change);
                     },
-                    [this](CaptureMode mode) { startCapture(mode); },
+                    [this](ActionId action) { runAction(action); },
                     [this](bool suspended) { suspendShortcuts(suspended); })
     {
         const auto icon = snowAirIcon(L'\ue636', 24, QColor("#34c759"));
@@ -86,7 +82,12 @@ public:
             showCaptureError(QStringLiteral("等待屏幕采集超时。请处理系统授权提示后再试。"));
         });
 
-        for (int i = 0; i < captureModeCount; ++i) shortcuts_[i].setSequence(preferences_.shortcuts[i]);
+        for (const auto& action : ActionRegistry::actions()) {
+            if (!action.supportsGlobalShortcut()) continue;
+            const int index = int(action.id);
+            shortcuts_[index].emplace([this, id = action.id] { runAction(id); });
+            shortcuts_[index]->setSequence(preferences_.shortcuts[index]);
+        }
         refreshShortcutStatus();
 
 #ifdef Q_OS_MACOS
@@ -114,28 +115,41 @@ public:
 private:
     void populateMenu(QMenu& menu)
     {
-        menu.addAction(QStringLiteral("区域截图"), this, [this] { startCapture(); });
-        menu.addAction(QStringLiteral("截取全屏"), this, [this] { startCapture(CaptureMode::FullScreen); });
-        menu.addAction(QStringLiteral("重复截图"), this, [this] { startCapture(CaptureMode::Repeat); });
-        menu.addAction(QStringLiteral("截取焦点窗口"), this, [this] {
-            QTimer::singleShot(0, this, [this] { startCapture(CaptureMode::FocusedWindow); });
-        });
-        menu.addAction(QStringLiteral("滚动长截图"), this, [this] { startCapture(CaptureMode::Region, CaptureTool::Long); });
-        menu.addAction(QStringLiteral("屏幕录制"), this, [this] { startCapture(CaptureMode::Recording); });
-        menu.addAction(QStringLiteral("演示画布"), this, [this] { startCapture(CaptureMode::Demo); });
-        menu.addSeparator();
-        menu.addAction(QStringLiteral("图片编辑"), this, [] { showImageEditor(); });
-        menu.addAction(QStringLiteral("快捷翻译"), this, [] { showTextTools(); });
-        menu.addAction(QStringLiteral("截图历史"), this, [this] {
+        auto group = ActionRegistry::actions().front().menuGroup;
+        for (const auto& action : ActionRegistry::actions()) {
+            if (action.menuGroup != group) menu.addSeparator();
+            group = action.menuGroup;
+            menu.addAction(action.name, this, [this, id = action.id] { runAction(id); });
+        }
+    }
+
+    void runAction(ActionId id)
+    {
+        switch (id) {
+        case ActionId::Region:
+        case ActionId::FullScreen:
+        case ActionId::Repeat:
+        case ActionId::Recording:
+        case ActionId::Demo:
+        case ActionId::LongCapture:
+            startCapture(id);
+            break;
+        case ActionId::FocusedWindow:
+            QTimer::singleShot(0, this, [this] { startCapture(ActionId::FocusedWindow); });
+            break;
+        case ActionId::ImageEditor: showImageEditor(); break;
+        case ActionId::QuickTranslate: showTextTools(); break;
+        case ActionId::History:
             showSettings();
             settings_.selectHistoryPage();
-        });
-        menu.addAction(QStringLiteral("打开截图目录"), this, [] {
+            break;
+        case ActionId::OpenDirectory:
             QDesktopServices::openUrl(QUrl::fromLocalFile(screenshotDirectory()));
-        });
-        menu.addSeparator();
-        menu.addAction(QStringLiteral("设置中心"), this, &ZiSnapApplication::showSettings);
-        menu.addAction(QStringLiteral("退出"), qApp, &QApplication::quit);
+            break;
+        case ActionId::Settings: showSettings(); break;
+        case ActionId::Quit: QApplication::quit(); break;
+        case ActionId::Count: Q_UNREACHABLE();
+        }
     }
 
 #ifdef Q_OS_MACOS
@@ -152,19 +166,19 @@ private:
     SettingsWindow::ApplyResult apply(const CapturePreferences& next, SettingsWindow::Change change)
     {
         const bool updateShortcut = change == SettingsWindow::Change::Shortcut;
-        std::array<QKeySequence, captureModeCount> previous;
-        for (int i = 0; i < captureModeCount; ++i) previous[i] = shortcuts_[i].sequence();
+        GlobalShortcutSequences previous;
+        for (int i = 0; i < globalShortcutCount; ++i) previous[i] = shortcuts_[i]->sequence();
 
         if (updateShortcut) {
             const bool retry = next.shortcuts == preferences_.shortcuts;
-            for (int i = 0; i < captureModeCount; ++i) {
+            for (int i = 0; i < globalShortcutCount; ++i) {
                 if (next.shortcuts[i].isEmpty() && next.shortcuts[i] != preferences_.shortcuts[i]) {
-                    shortcuts_[i].setSequence({});
+                    shortcuts_[i]->setSequence({});
                 }
             }
-            for (int i = 0; i < captureModeCount; ++i) {
+            for (int i = 0; i < globalShortcutCount; ++i) {
                 if (!retry && next.shortcuts[i] == preferences_.shortcuts[i]) continue;
-                const auto result = shortcuts_[i].setSequence(next.shortcuts[i]);
+                const auto result = shortcuts_[i]->setSequence(next.shortcuts[i]);
                 if (result == GlobalShortcut::Result::Applied) continue;
 
                 restoreShortcuts(previous);
@@ -180,30 +194,31 @@ private:
             return {QStringLiteral("无法写入设置，请检查本机权限。")};
         }
         preferences_ = next;
+        themes_.setPreference(preferences_.theme);
         if (updateShortcut) refreshShortcutStatus();
         return {};
     }
 
-    void restoreShortcuts(const std::array<QKeySequence, captureModeCount>& previous)
+    void restoreShortcuts(const GlobalShortcutSequences& previous)
     {
-        for (int i = 0; i < captureModeCount; ++i) {
-            if (shortcuts_[i].sequence() != previous[i]) shortcuts_[i].setSequence({});
+        for (int i = 0; i < globalShortcutCount; ++i) {
+            if (shortcuts_[i]->sequence() != previous[i]) shortcuts_[i]->setSequence({});
         }
-        for (int i = 0; i < captureModeCount; ++i) shortcuts_[i].setSequence(previous[i]);
+        for (int i = 0; i < globalShortcutCount; ++i) shortcuts_[i]->setSequence(previous[i]);
         refreshShortcutStatus();
     }
 
     void refreshShortcutStatus()
     {
-        for (int i = 0; i < captureModeCount; ++i) {
-            settings_.setShortcutAvailable(i, shortcuts_[i].sequence() == preferences_.shortcuts[i]);
+        for (int i = 0; i < globalShortcutCount; ++i) {
+            settings_.setShortcutAvailable(i, shortcuts_[i]->sequence() == preferences_.shortcuts[i]);
         }
     }
 
     void suspendShortcuts(bool suspended)
     {
-        for (int i = 0; i < captureModeCount; ++i) {
-            shortcuts_[i].setSequence(suspended ? QKeySequence{} : preferences_.shortcuts[i]);
+        for (int i = 0; i < globalShortcutCount; ++i) {
+            shortcuts_[i]->setSequence(suspended ? QKeySequence{} : preferences_.shortcuts[i]);
         }
         if (!suspended) refreshShortcutStatus();
     }
@@ -222,23 +237,25 @@ private:
         settings_.activateWindow();
     }
 
-    void startCapture(CaptureMode mode = CaptureMode::Region, std::optional<CaptureTool> nextTool = {})
+    void startCapture(ActionId mode = ActionId::Region)
     {
         if (capturing_ || QApplication::activeModalWidget()) return;
-        if (mode == CaptureMode::Recording && showRecordingControls()) return;
-        if (mode == CaptureMode::Demo) {
+        if (mode == ActionId::Recording && showRecordingControls()) return;
+        if (mode == ActionId::Demo) {
             showDemo();
             return;
         }
-        if (mode == CaptureMode::Recording) nextTool = CaptureTool::Record;
+        std::optional<CaptureTool> nextTool;
+        if (mode == ActionId::Recording) nextTool = CaptureTool::Record;
+        if (mode == ActionId::LongCapture) nextTool = CaptureTool::Long;
         CaptureTarget target;
-        if (mode == CaptureMode::FocusedWindow) {
+        if (mode == ActionId::FocusedWindow) {
             target = focusedCaptureTarget();
             if (!target.screen) {
                 showCaptureError(QStringLiteral("未找到可截图的前台窗口。请切换到目标应用后再试。"));
                 return;
             }
-        } else if (mode == CaptureMode::Repeat) {
+        } else if (mode == ActionId::Repeat) {
             const auto stored = CapturePreferences::lastSelection();
             const auto region = stored.value(QStringLiteral("region")).toRectF();
             if (region.isEmpty()) {
@@ -269,7 +286,7 @@ private:
             }
         } else {
             target.screen = QApplication::screenAt(QCursor::pos());
-            if (target.screen && mode == CaptureMode::FullScreen) {
+            if (target.screen && mode == ActionId::FullScreen) {
                 target.region = QRectF(QPointF(), target.screen->size());
             }
         }
@@ -305,7 +322,7 @@ private:
                     }
 
                     const QPointer<ZiSnapApplication> owner(this);
-                    auto* overlay = new RegionOverlay(*screen, std::move(capture.image),
+                    auto* overlay = new RegionOverlay(themes_, *screen, std::move(capture.image),
                         std::move(capture.windows), preferences_, [owner] {
                             if (!owner) return;
                             owner->overlay_.clear();
@@ -334,7 +351,7 @@ private:
         capturing_ = true;
         if (trayAvailable_) settings_.hide();
         const QPointer<ZiSnapApplication> owner(this);
-        auto* demo = new RegionOverlay(*screen, std::move(image), {}, preferences_, [owner] {
+        auto* demo = new RegionOverlay(themes_, *screen, std::move(image), {}, preferences_, [owner] {
             if (owner) {
                 owner->overlay_.clear();
                 owner->capturing_ = false;
@@ -388,7 +405,8 @@ private:
     QPointer<RegionOverlay> overlay_;
     QPointer<QWidget> recordingControls_;
     CapturePreferences preferences_ = CapturePreferences::load();
-    std::array<GlobalShortcut, captureModeCount> shortcuts_;
+    ThemeManager themes_;
+    std::array<std::optional<GlobalShortcut>, globalShortcutCount> shortcuts_;
     SettingsWindow settings_;
     QMenu menu_;
 #ifdef Q_OS_MACOS
@@ -462,6 +480,6 @@ int main(int argc, char* argv[])
     app.setApplicationName(QStringLiteral("ZiSnap"));
     app.setApplicationVersion(QStringLiteral(ZISNAP_VERSION));
     app.setWindowIcon(snowAirIcon(L'\ue636', 48, QColor("#34c759")));
-    ZiSnapApplication controller;
+    ZiSnapApplication controller(app);
     return app.exec();
 }

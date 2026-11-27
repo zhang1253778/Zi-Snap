@@ -3,7 +3,7 @@
 > 本文件是 Zi-Snap 的**单一事实来源（Single Source of Truth）**。
 > 任何能力只允许存在一个权威实现。新增、重构或迁移模块时，必须同步更新本表。
 
-核心层私有链接 Qt Network，原生菜单和窗口适配在平台层私有使用 Qt Widgets。`zisnap.core` 在不链接 Qt Widgets 的情况下装载整个核心静态库。架构测试处理 C++ 续行后再检查 `core/` 对 Qt Widgets、Qt OpenGL Widgets 和 `ui/` 对 Qt Network 的引用，并检查 UI 中直接读写图片、配置和剪贴板的调用。表中标为「待抽离」的条目保留后续阶段的目标路径。
+核心层私有链接 Qt Network，原生菜单和窗口适配在平台层私有使用 Qt Widgets。`zisnap.core` 在不链接 Qt Widgets 的情况下装载整个核心静态库。架构测试处理 C++ 续行后检查头文件与 API。`core/` 的 Qt 模块前缀仅允许 `QtCore/`、`QtGui/`、`QtNetwork/` 和 `QtConcurrent/`。`ui/` 禁止直接使用 Qt Network、图片编解码、配置和剪贴板，并在主题管理器之外仅允许明确标注的动态局部样式。表中标为「待抽离」的条目保留后续阶段的目标路径。
 
 ## 1. 核心能力唯一归属表
 
@@ -14,8 +14,8 @@
 | **像素坐标换算与裁切** | `core/imaging/coordinate_mapper.{h,cpp}` | 整数预览坐标用精确整除映射，浮点选区按原始坐标量级修正像素边界的舍入误差。边界统一向外取整并裁到原图 | `ui/region_overlay`、`ui/capture_session`、`ui/image_workspace` | 禁止各窗口重复编写缩放和像素边界取整公式 |
 | **标注数据与渲染引擎** | `core/annotation/capture_annotation.{h,cpp}`<br>`core/annotation/annotation_document.{h,cpp}`（待抽离） | 标注图元模型、编号、独立橡皮擦宽度、马赛克取样、撤销栈、成品合成 | 当前为 `ui/region_overlay`，后续为 `ui/widgets/annotation_canvas` | 禁止将标注状态与合成逻辑写死在 `RegionOverlay` 中 |
 | **可复用标注画布控件** | `ui/widgets/annotation_canvas.{h,cpp}`（待抽离） | 标注交互事件、属性栏联动、渲染呈现 | `ui/region_overlay`, `ui/image_workspace` | 禁止为截图浮层、白板、编辑器分别实现标注绘制 |
-| **主题与全局样式** | `ui/theme/theme_manager.{h,cpp}`（待抽离） | 读取 `appearance/theme`、监听系统深浅色变化、统一向 `qApp` 下发样式表与图标着色 | `app/main`, 所有 `ui/` 窗口 | 禁止各窗口独立读取主题配置或各自编写整窗 `setStyleSheet` |
-| **动作、菜单与热键注册** | `core/actions/action_registry.{h,cpp}`（待抽离） | 维护全部 `ActionId` 元数据（名称、默认热键、是否支持全局热键、能力开关） | `app/main`, `ui/settings_window`, `ui/region_overlay` | 禁止在菜单、热键注册、设置页分别硬编码功能清单 |
+| **主题与全局样式** | `ui/theme/theme_manager.{h,cpp}` | 使用 `CapturePreferences` 持久化的 `appearance/theme`，监听系统配色，向应用下发调色板和样式表，通过主题信号刷新图标 | `app/main`、所有 `ui/` 窗口 | 禁止各窗口独立解析主题或设置整窗样式。动态标注色板与文字对比背景使用 `// arch-guard: allow-dynamic-style` |
+| **动作、菜单与热键注册** | `core/actions/action_registry.{h,cpp}` | 维护 `ActionId` 的菜单分组、显示名称、配置键和默认热键。八项全局热键包含默认留空的长截图和快捷翻译 | `app/main`、`core/config/capture_preferences`、`ui/settings_window`、`ui/region_overlay` | 禁止在托盘、Dock、热键注册和设置页分别硬编码功能清单 |
 | **OCR 调度与回退** | `core/text/ocr_service.{h,cpp}`<br>`core/platform/ocr_backend.h` | 自动模式依次尝试原生 OCR 和 Tesseract，指定模式只调用所选引擎。Tesseract 枚举语言并限时验证所选模型的初始化。服务报告引擎状态、命中名称和失败原因，`CapturePreferences` 持久化偏好 | `ui/text_tools`、`ui/settings_window` | 禁止在原生后端或窗口中实现引擎选择和回退 |
 | **翻译协议客户端** | `core/text/translation_service.{h,cpp}` | 持有 `QNetworkAccessManager`，负责 LibreTranslate URL 校验/持久化、JSON 构造、超时重定向、响应解析 | `ui/text_tools` | 禁止在 `ui/` 中发起任何 HTTP 请求或直接持有 `QNetworkAccessManager` |
 | **采集与录制状态机** | 当前为 `ui/capture_session.cpp`<br>`core/capture/capture_session_controller.{h,cpp}`（待抽离） | 采样定时器、逐帧裁切、音轨同步、自动滚动、长图拼接调用、导出重试状态机 | `ui/capture_session` | 禁止新增与控制窗布局混写的定时采样和编码重试逻辑 |

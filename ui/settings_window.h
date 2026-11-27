@@ -18,6 +18,7 @@ class QListWidget;
 class QPushButton;
 class QSpinBox;
 class QStackedWidget;
+class ThemeManager;
 
 class SettingsWindow final : public QWidget
 {
@@ -29,8 +30,8 @@ public:
     };
     using ApplySettings = std::function<ApplyResult(const CapturePreferences&, Change)>;
 
-    SettingsWindow(CapturePreferences preferences, ApplySettings applySettings,
-                   std::function<void(CaptureMode)> startCapture, std::function<void(bool)> suspendShortcuts);
+    SettingsWindow(ThemeManager& themes, CapturePreferences preferences, ApplySettings applySettings,
+                   std::function<void(ActionId)> runAction, std::function<void(bool)> suspendShortcuts);
     void setShortcutAvailable(int row, bool available);
     void selectHistoryPage();
 
@@ -55,7 +56,6 @@ private:
     void apply(CapturePreferences preferences, Change change = Change::Preferences, int shortcutRow = -1);
     void showMessage(const QString& error = {});
     void refreshControls();
-    void refreshTheme();
     void refreshHistory();
     void refreshOcrEngines();
     void openSavedCapture(bool directory);
@@ -65,7 +65,7 @@ private:
     std::function<void(bool)> suspendShortcuts_;
     QStackedWidget* pages_;
     QButtonGroup* navigation_;
-    std::array<ShortcutRow, captureModeCount> shortcutRows_;
+    std::array<ShortcutRow, globalShortcutCount> shortcutRows_;
     int recordingRow_ = -1;
     QCheckBox* snap_;
     QCheckBox* snapToElements_;

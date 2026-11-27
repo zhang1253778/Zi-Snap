@@ -25,6 +25,7 @@ class QLabel;
 class QLineEdit;
 class QSpinBox;
 class QFileDialog;
+class ThemeManager;
 struct ExportContext;
 
 enum class CaptureTool { Pin, Long, Record, Ocr, Translate, Editor };
@@ -32,7 +33,7 @@ enum class CaptureTool { Pin, Long, Record, Ocr, Translate, Editor };
 class RegionOverlay final : public QWidget
 {
 public:
-    RegionOverlay(QScreen& screen, QImage image, QList<QRectF> windows,
+    RegionOverlay(ThemeManager& themes, QScreen& screen, QImage image, QList<QRectF> windows,
                   const CapturePreferences& preferences, std::function<void()> finished,
                   ElementLookup findElement = {}, bool demo = false);
     void selectRegion(QRectF region);
@@ -62,7 +63,7 @@ private:
     void adjustSelection(QPointF position);
     void confirmSelection();
     QToolButton* makeToolbarButton(const QString& name);
-    void buildAnnotationControls(const QColor& color);
+    void buildAnnotationControls();
     void showAnnotationStyles();
     void arrangeToolbar(int availableWidth);
     void placeToolbar();
@@ -84,6 +85,7 @@ private:
     void saveSelection();
     void writeSelection(const QString& path);
 
+    ThemeManager& themes_;
     QImage screenImage_;
     QList<QRectF> windows_;
     ElementLookup findElement_;
@@ -99,7 +101,6 @@ private:
     QFrame* toolbar_;
     QHBoxLayout* toolbarLayout_;
     QFrame* toolbarDivider_;
-    QColor toolbarIconColor_;
     QFrame* annotationOptions_;
     QBoxLayout* annotationOptionsLayout_;
     QWidget* annotationColors_;
@@ -124,6 +125,7 @@ private:
     std::optional<EraseGesture> eraseGesture_;
     QColor annotationColor_ = QColor(255, 61, 65);
     int lineWidth_ = 4;
+    int eraserWidth_ = 10;
     int textSize_ = 24;
     int numberSize_ = 32;
     int mosaicSize_ = 16;

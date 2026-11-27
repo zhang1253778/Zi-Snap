@@ -4,6 +4,7 @@
 #include "imaging/image_io.h"
 #include "platform/screen_capture.h"
 #include "theme/snowair_icons.h"
+#include "theme/theme_manager.h"
 #include "text_tools.h"
 
 #include <QApplication>
@@ -26,7 +27,6 @@
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QStringList>
-#include <QStyleHints>
 #include <QToolButton>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -125,8 +125,8 @@ constexpr std::array<PageInfo, 8> pageInfo{{
 
 } // namespace
 
-SettingsWindow::SettingsWindow(CapturePreferences preferences, ApplySettings applySettings,
-                               std::function<void(CaptureMode)> startCapture, std::function<void(bool)> suspendShortcuts)
+SettingsWindow::SettingsWindow(ThemeManager& themes, CapturePreferences preferences, ApplySettings applySettings,
+                               std::function<void(ActionId)> runAction, std::function<void(bool)> suspendShortcuts)
     : preferences_(std::move(preferences)), applySettings_(std::move(applySettings)),
       suspendShortcuts_(std::move(suspendShortcuts))
 {
@@ -169,7 +169,7 @@ SettingsWindow::SettingsWindow(CapturePreferences preferences, ApplySettings app
         item->setFixedHeight(navigationHeight);
         const auto name = QString::fromUtf8(pageInfo[i].title);
         item->setAccessibleName(name);
-        item->setProperty("glyph", int(pageInfo[i].icon));
+        themes.bindIcon(item, pageInfo[i].icon, 18, ThemeManager::IconRole::Secondary);
         item->setText(name);
         item->setIconSize(QSize(18, 18));
         navigation->addWidget(item);
@@ -202,8 +202,10 @@ SettingsWindow::SettingsWindow(CapturePreferences preferences, ApplySettings app
     auto* hotkeys = addPage(*pages_, QStringLiteral("全局热键"),
                             QStringLiteral("点击录制热键，Esc 取消，退格或 Delete 清空。"), resetHotkey);
     hotkeys->addWidget(label(QStringLiteral("截图"), "secondary"));
-    const auto addShortcut = [this, hotkeys](CaptureMode mode, const QString& name) {
-        const int index = int(mode);
+    for (const auto& action : ActionRegistry::actions()) {
+        if (!action.supportsGlobalShortcut()) continue;
+        const int index = int(action.id);
+        const auto& name = action.name;
         auto* control = new QWidget;
         auto* buttons = new QHBoxLayout(control);
         buttons->setContentsMargins(0, 0, 0, 0);
@@ -249,19 +251,13 @@ SettingsWindow::SettingsWindow(CapturePreferences preferences, ApplySettings app
             endShortcutRecording();
             applyShortcut(index, {});
         });
-    };
-    addShortcut(CaptureMode::Region, QStringLiteral("区域截图"));
-    addShortcut(CaptureMode::Recording, QStringLiteral("屏幕录制"));
-    addShortcut(CaptureMode::Demo, QStringLiteral("演示画布"));
-    addShortcut(CaptureMode::FullScreen, QStringLiteral("截取全屏"));
-    addShortcut(CaptureMode::Repeat, QStringLiteral("重复截图"));
-    addShortcut(CaptureMode::FocusedWindow, QStringLiteral("截取焦点窗口"));
+    }
     hotkeys->addStretch();
 
     auto* translate = addPage(*pages_, QStringLiteral("快捷翻译"));
     auto* openTranslation = new QPushButton(QStringLiteral("打开翻译窗口"));
     addRow(*translate, QStringLiteral("文字翻译"), openTranslation);
-    connect(openTranslation, &QPushButton::clicked, this, [] { showTextTools(); });
+    connect(openTranslation, &QPushButton::clicked, this, [runAction] { runAction(ActionId::QuickTranslate); });
     translate->addStretch();
 
     auto* keys = addPage(*pages_, QStringLiteral("系统按键"), QStringLiteral("截图工具内可用的快捷键"));
@@ -273,6 +269,7 @@ SettingsWindow::SettingsWindow(CapturePreferences preferences, ApplySettings app
 
     auto* appearance = addPage(*pages_, QStringLiteral("外观设置"));
     theme_ = new QComboBox;
+    theme_->setObjectName(QStringLiteral("appearanceTheme"));
     theme_->addItem(QStringLiteral("跟随系统"), int(Qt::ColorScheme::Unknown));
     theme_->addItem(QStringLiteral("浅色"), int(Qt::ColorScheme::Light));
     theme_->addItem(QStringLiteral("深色"), int(Qt::ColorScheme::Dark));
@@ -307,8 +304,8 @@ SettingsWindow::SettingsWindow(CapturePreferences preferences, ApplySettings app
     toolbarAlignment_->addItem(QStringLiteral("居中"), int(ToolbarAlignment::Center));
     addRow(*features, QStringLiteral("工具栏对齐"), toolbarAlignment_);
     auto* tryCapture = new QPushButton(QStringLiteral("开始截图"));
-    connect(tryCapture, &QPushButton::clicked, this, [startCapture = std::move(startCapture)] {
-        startCapture(CaptureMode::Region);
+    connect(tryCapture, &QPushButton::clicked, this, [runAction = std::move(runAction)] {
+        runAction(ActionId::Region);
     });
     addRow(*features, QStringLiteral("区域截图"), tryCapture);
     features->addWidget(label(QStringLiteral("文件输出"), "secondary"));
@@ -419,7 +416,7 @@ SettingsWindow::SettingsWindow(CapturePreferences preferences, ApplySettings app
     connect(resetHotkey, &QPushButton::clicked, this, [this] {
         endShortcutRecording();
         auto next = preferences_;
-        next.shortcuts = CapturePreferences{}.shortcuts;
+        next.shortcuts = ActionRegistry::defaultShortcuts();
         apply(next, Change::Shortcut);
     });
     connect(theme_, &QComboBox::currentIndexChanged, this, [this] {
@@ -460,10 +457,7 @@ SettingsWindow::SettingsWindow(CapturePreferences preferences, ApplySettings app
         next.toolbarAlignment = defaults.toolbarAlignment;
         apply(next);
     });
-    connect(QApplication::styleHints(), &QStyleHints::colorSchemeChanged,
-            this, &SettingsWindow::refreshTheme);
     refreshControls();
-    refreshTheme();
 }
 
 void SettingsWindow::selectHistoryPage()
@@ -584,9 +578,9 @@ void SettingsWindow::applyShortcut(int row, const QKeySequence& sequence)
 {
     if (preferences_.shortcuts[row] == sequence) return;
     if (!sequence.isEmpty()) {
-        for (int i = 0; i < captureModeCount; ++i) {
-            if (i == row || preferences_.shortcuts[i] != sequence) continue;
-            showShortcutMessage(row, QStringLiteral("热键已分配给「%1」。").arg(shortcutRows_[i].record->accessibleName()));
+        for (const auto& action : ActionRegistry::actions()) {
+            if (!action.supportsGlobalShortcut() || int(action.id) == row || preferences_.shortcuts[int(action.id)] != sequence) continue;
+            showShortcutMessage(row, QStringLiteral("热键已分配给「%1」。").arg(action.name));
             return;
         }
     }
@@ -628,7 +622,6 @@ void SettingsWindow::apply(CapturePreferences preferences, Change change, int sh
         preferences_ = std::move(preferences);
     }
     refreshControls();
-    if (change == Change::Preferences) refreshTheme();
     const int row = result.shortcutRow < 0 ? shortcutRow : result.shortcutRow;
     if (row >= 0 && !result.error.isEmpty()) {
         showShortcutMessage(row, result.error);
@@ -640,7 +633,7 @@ void SettingsWindow::apply(CapturePreferences preferences, Change change, int sh
 
 void SettingsWindow::refreshControls()
 {
-    for (int i = 0; i < captureModeCount; ++i) updateShortcutRow(i);
+    for (int i = 0; i < globalShortcutCount; ++i) updateShortcutRow(i);
     const QSignalBlocker themeGuard(theme_);
     const QSignalBlocker snapGuard(snap_);
     const QSignalBlocker snapToElementsGuard(snapToElements_);
@@ -662,53 +655,4 @@ void SettingsWindow::refreshControls()
     whiteboard_->setChecked(preferences_.whiteboard);
     toolbarAlignment_->setCurrentIndex(toolbarAlignment_->findData(int(preferences_.toolbarAlignment)));
     ocrEngine_->setCurrentIndex(ocrEngine_->findData(int(preferences_.ocrEngine)));
-}
-
-void SettingsWindow::refreshTheme()
-{
-    const auto scheme = preferences_.theme == Qt::ColorScheme::Unknown
-        ? QApplication::styleHints()->colorScheme() : preferences_.theme;
-    const bool dark = scheme == Qt::ColorScheme::Dark;
-    const QString foreground = dark ? QStringLiteral("#fafafa") : QStringLiteral("#18181b");
-    const QString secondary = dark ? QStringLiteral("#a1a1aa") : QStringLiteral("#52525b");
-    const QString card = dark ? QStringLiteral("#171717") : QStringLiteral("#ffffff");
-    const QString border = dark ? QStringLiteral("#404040") : QStringLiteral("#e4e4e7");
-    const QString selected = dark ? QStringLiteral("#424242") : QStringLiteral("#e5e5e5");
-    const QString canvas = dark ? QStringLiteral("#262626") : QStringLiteral("#f3f3f3");
-    setStyleSheet(QStringLiteral(R"QSS(
-        QWidget#settingsWindow { background: %1; }
-        QFrame#settingsCard { background: %2; border-radius: 16px; }
-        QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }
-        QFrame#settingRow { border: 1px solid %3; border-radius: 14px; background: %2; }
-        QListWidget#captureHistory {
-            color: %4; background: %2; alternate-background-color: %1;
-            selection-color: %4; selection-background-color: %6;
-            border: 1px solid %3; border-radius: 8px;
-        }
-        QLabel, QPushButton, QComboBox, QCheckBox, QLineEdit { color: %4; font-size: 13px; }
-        QLabel#secondary, QLabel#version { color: %5; font-size: 12px; }
-        QLabel#version { font-size: 11px; }
-        QLabel#brandMark { color: #34c759; }
-        QLabel#brandText { font-size: 16px; }
-        QLabel#pageTitle { font-size: 18px; }
-        QLabel#keyValue { color: %5; }
-        QLabel#message, QLabel#shortcutMessage { color: %7; }
-        QLabel#message { padding: 6px 20px 12px; }
-        QPushButton, QComboBox, QKeySequenceEdit QLineEdit, QLineEdit#historyFilter {
-            border: 1px solid %3; border-radius: 8px; padding: 0 10px; background: %2;
-        }
-        QComboBox, QKeySequenceEdit QLineEdit, QLineEdit#historyFilter { min-height: 30px; }
-        QPushButton#shortcutClear { padding: 0; }
-        QPushButton#shortcutRecord:focus { border-color: %5; }
-        QPushButton:hover, QComboBox:hover { background: %6; }
-        QPushButton:disabled { color: %5; background: %2; }
-        QPushButton#navigationItem {
-            border: 0; border-radius: 10px; text-align: left; background: transparent; color: %5;
-        }
-        QPushButton#navigationItem:hover, QPushButton#navigationItem:checked { background: %6; color: %4; }
-    )QSS").arg(canvas, card, border, foreground, secondary, selected,
-                dark ? QStringLiteral("#f39a64") : QStringLiteral("#a94b18")));
-    for (auto* item : findChildren<QPushButton*>(QStringLiteral("navigationItem"))) {
-        item->setIcon(snowAirIcon(wchar_t(item->property("glyph").toInt()), 18, QColor(secondary)));
-    }
 }

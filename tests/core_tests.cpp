@@ -11,6 +11,7 @@
 #include <QFile>
 #include <QGuiApplication>
 #include <QScopeGuard>
+#include <QSet>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QTest>
@@ -57,6 +58,52 @@ private slots:
     {
         QSettings().clear();
         QGuiApplication::clipboard()->setText(clipboardText);
+    }
+
+    void registersEightGlobalActionsWithStableKeysAndDefaults()
+    {
+        const std::array expectedKeys{
+            QStringLiteral("capture/shortcut"), QStringLiteral("capture/fullScreenShortcut"),
+            QStringLiteral("capture/repeatShortcut"), QStringLiteral("capture/focusedWindowShortcut"),
+            QStringLiteral("record/shortcut"), QStringLiteral("demo/shortcut"),
+            QStringLiteral("capture/longShortcut"), QStringLiteral("translation/shortcut")
+        };
+#ifdef Q_OS_MACOS
+        const QKeySequence defaultRegion(Qt::META | Qt::ALT | Qt::Key_A);
+#else
+        const QKeySequence defaultRegion(Qt::CTRL | Qt::Key_1);
+#endif
+        QSet<QString> keys;
+        QSet<int> ids;
+        const auto defaults = ActionRegistry::defaultShortcuts();
+        for (const auto& action : ActionRegistry::actions()) {
+            const int id = int(action.id);
+            QCOMPARE(&ActionRegistry::info(action.id), &action);
+            QVERIFY(!ids.contains(id));
+            ids.insert(id);
+            QVERIFY(!action.name.isEmpty());
+            if (!action.supportsGlobalShortcut()) {
+                QVERIFY(action.defaultShortcut.isEmpty());
+                continue;
+            }
+            QVERIFY(id < int(expectedKeys.size()));
+            QCOMPARE(action.shortcutKey, expectedKeys[id]);
+            QVERIFY(!keys.contains(action.shortcutKey));
+            keys.insert(action.shortcutKey);
+            QCOMPARE(action.defaultShortcut, action.id == ActionId::Region ? defaultRegion : QKeySequence());
+            QCOMPARE(defaults[id], action.defaultShortcut);
+        }
+        QCOMPARE(keys.size(), 8);
+        QCOMPARE(CapturePreferences::load().shortcuts, defaults);
+
+        auto preferences = CapturePreferences::load();
+        preferences.shortcuts[int(ActionId::LongCapture)] = QKeySequence(Qt::AltModifier | Qt::Key_L);
+        preferences.shortcuts[int(ActionId::QuickTranslate)] = QKeySequence(Qt::AltModifier | Qt::Key_T);
+        QVERIFY(preferences.save());
+        QCOMPARE(CapturePreferences::load().shortcuts, preferences.shortcuts);
+        const QSettings settings;
+        QCOMPARE(settings.value(expectedKeys[int(ActionId::LongCapture)]).toString(), QStringLiteral("Alt+L"));
+        QCOMPARE(settings.value(expectedKeys[int(ActionId::QuickTranslate)]).toString(), QStringLiteral("Alt+T"));
     }
 
     void readsExifOrientationAndWritesPngAtomically()

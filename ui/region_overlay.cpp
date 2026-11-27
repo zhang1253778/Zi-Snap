@@ -3,7 +3,7 @@
 #include "imaging/coordinate_mapper.h"
 #include "imaging/export_service.h"
 #include "imaging/image_io.h"
-#include "theme/snowair_icons.h"
+#include "theme/theme_manager.h"
 
 #include <QActionGroup>
 #include <QApplication>
@@ -27,7 +27,6 @@
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QSpinBox>
-#include <QStyleHints>
 #include <QToolButton>
 #include <QtConcurrentRun>
 #include <QtMath>
@@ -40,7 +39,6 @@ namespace {
 
 constexpr qreal minimumDrag = 3;
 constexpr qreal edgeGrip = 6;
-constexpr qreal eraserWidth = 10;
 constexpr int toolbarGap = 4;
 constexpr int toolbarInset = 15;
 constexpr int toolbarButtonSize = 34;
@@ -49,11 +47,11 @@ constexpr int toolbarSpacing = 8;
 
 } // namespace
 
-RegionOverlay::RegionOverlay(QScreen& screen, QImage image, QList<QRectF> windows,
+RegionOverlay::RegionOverlay(ThemeManager& themes, QScreen& screen, QImage image, QList<QRectF> windows,
                              const CapturePreferences& preferences, std::function<void()> finished,
                              ElementLookup findElement, bool demo)
     : QWidget(nullptr, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint),
-      screenImage_(std::move(image)), windows_(std::move(windows)), findElement_(std::move(findElement)),
+      themes_(themes), screenImage_(std::move(image)), windows_(std::move(windows)), findElement_(std::move(findElement)),
       finished_(std::move(finished)),
       toolbar_(new QFrame(this)), annotationOptions_(new QFrame(this)),
       toolbarAlignment_(preferences.toolbarAlignment),
@@ -81,45 +79,31 @@ RegionOverlay::RegionOverlay(QScreen& screen, QImage image, QList<QRectF> window
 
     toolbar_->setObjectName(QStringLiteral("captureToolbar"));
     toolbar_->setAccessibleName(QStringLiteral("截图工具条"));
-    const auto theme = preferences.theme == Qt::ColorScheme::Unknown
-        ? QApplication::styleHints()->colorScheme() : preferences.theme;
-    const bool dark = theme == Qt::ColorScheme::Dark;
     annotationOptions_->setObjectName(QStringLiteral("annotationOptions"));
-    const auto toolStyle = QStringLiteral(R"QSS(
-        QFrame#captureToolbar, QFrame#annotationOptions { background: %1; border: 1px solid %2; border-radius: 10px; }
-        QToolButton { border: 0; border-radius: 8px; background: transparent; }
-        QToolButton:hover, QToolButton:focus, QToolButton:checked { background: %3; }
-        QLabel, QSpinBox { color: %4; }
-        QSpinBox { border: 1px solid %2; border-radius: 6px; padding: 2px 3px; background: %1; }
-    )QSS").arg(dark ? "#262626" : "#ffffff", dark ? "#4b4b4b" : "#e0e0e0",
-               dark ? "#424242" : "#f2f2f2", dark ? "#e5e5e5" : "#515151");
-    toolbar_->setStyleSheet(toolStyle);
-    annotationOptions_->setStyleSheet(toolStyle);
     toolbarLayout_ = new QHBoxLayout(toolbar_);
     toolbarLayout_->setContentsMargins(8, 5, 8, 5);
     toolbarLayout_->setSpacing(toolbarSpacing);
-    toolbarIconColor_ = dark ? QColor("#e5e5e5") : QColor("#515151");
-    buildAnnotationControls(toolbarIconColor_);
+    buildAnnotationControls();
     toolbarDivider_ = new QFrame(toolbar_);
     toolbarDivider_->setFixedSize(1, 20);
-    toolbarDivider_->setStyleSheet(dark ? QStringLiteral("background: #4b4b4b;")
-                                        : QStringLiteral("background: #e0e0e0;"));
+    toolbarDivider_->setObjectName(QStringLiteral("captureToolbarDivider"));
     toolbarLayout_->addWidget(toolbarDivider_, 0, Qt::AlignVCenter);
-    const auto addTool = [&](QString name, wchar_t glyph, QColor color, auto action) {
+    using Role = ThemeManager::IconRole;
+    const auto addTool = [&](QString name, wchar_t glyph, Role role, auto action) {
         auto* button = makeToolbarButton(name);
-        button->setIcon(snowAirIcon(glyph, toolbarIconSize, color));
+        themes_.bindIcon(button, glyph, toolbarIconSize, role);
         button->setToolTip(name);
         toolbarLayout_->addWidget(button);
         connect(button, &QToolButton::clicked, this, action);
     };
     if (demo_) {
-        addTool(QStringLiteral("清空画布"), L'\ue635', toolbarIconColor_, [this] { selectRegion(rect()); });
-        addTool(QStringLiteral("退出演示画布"), L'\ue624', QColor("#e84a4d"), &RegionOverlay::close);
-        addTool(QStringLiteral("复制画布"), L'\ue647', QColor("#24a749"), &RegionOverlay::copySelection);
+        addTool(QStringLiteral("清空画布"), L'\ue635', Role::Toolbar, [this] { selectRegion(rect()); });
+        addTool(QStringLiteral("退出演示画布"), L'\ue624', Role::Cancel, &RegionOverlay::close);
+        addTool(QStringLiteral("复制画布"), L'\ue647', Role::Confirm, &RegionOverlay::copySelection);
     } else {
-        addTool(QStringLiteral("保存 PNG"), L'\ue635', toolbarIconColor_, &RegionOverlay::saveSelection);
-        addTool(QStringLiteral("取消截图"), L'\ue624', QColor("#e84a4d"), &RegionOverlay::close);
-        addTool(QStringLiteral("复制图片"), L'\ue647', QColor("#24a749"), &RegionOverlay::copySelection);
+        addTool(QStringLiteral("保存 PNG"), L'\ue635', Role::Toolbar, &RegionOverlay::saveSelection);
+        addTool(QStringLiteral("取消截图"), L'\ue624', Role::Cancel, &RegionOverlay::close);
+        addTool(QStringLiteral("复制图片"), L'\ue647', Role::Confirm, &RegionOverlay::copySelection);
     }
     toolbar_->hide();
 
@@ -153,16 +137,16 @@ void RegionOverlay::enableTools(ToolHandler handler)
     int column = toolbarLayout_->indexOf(toolbarDivider_);
     const auto add = [this, &column](const QString& name, wchar_t glyph, CaptureTool tool) {
         auto* button = makeToolbarButton(name);
-        button->setIcon(snowAirIcon(glyph, toolbarIconSize, toolbarIconColor_));
+        themes_.bindIcon(button, glyph, toolbarIconSize);
         button->setToolTip(name);
         toolbarLayout_->insertWidget(column++, button);
         connect(button, &QToolButton::clicked, this, [this, tool] { useTool(tool); });
     };
-    add(QStringLiteral("屏幕录制"), L'\ue630', CaptureTool::Record);
+    add(ActionRegistry::info(ActionId::Recording).name, L'\ue630', CaptureTool::Record);
     add(QStringLiteral("贴图"), L'\ue612', CaptureTool::Pin);
     add(QStringLiteral("OCR 文字识别"), L'\ue61d', CaptureTool::Ocr);
     add(QStringLiteral("截图翻译"), L'\ue631', CaptureTool::Translate);
-    add(QStringLiteral("滚动长截图"), L'\ue608', CaptureTool::Long);
+    add(ActionRegistry::info(ActionId::LongCapture).name, L'\ue608', CaptureTool::Long);
     add(QStringLiteral("在图片编辑器中打开"), L'\ue675', CaptureTool::Editor);
     if (toolbar_->isVisible()) placeToolbar();
 }
@@ -194,7 +178,7 @@ QToolButton* RegionOverlay::makeToolbarButton(const QString& name)
     return button;
 }
 
-void RegionOverlay::buildAnnotationControls(const QColor& color)
+void RegionOverlay::buildAnnotationControls()
 {
     auto* drawingTools = new QActionGroup(this);
     drawingTools->setExclusionPolicy(QActionGroup::ExclusionPolicy::ExclusiveOptional);
@@ -204,7 +188,8 @@ void RegionOverlay::buildAnnotationControls(const QColor& color)
         toolbarLayout_->addWidget(button);
     };
     const auto addMode = [&](AnnotationTool mode, QString name, wchar_t glyph) {
-        auto* action = drawingTools->addAction(snowAirIcon(glyph, 24, color), name);
+        auto* action = drawingTools->addAction(name);
+        themes_.bindIcon(action, glyph, toolbarIconSize);
         action->setData(int(mode));
         action->setCheckable(true);
         action->setToolTip(name + QStringLiteral(" · 再点一次返回选区调整"));
@@ -217,7 +202,8 @@ void RegionOverlay::buildAnnotationControls(const QColor& color)
     addMode(AnnotationTool::Number, QStringLiteral("编号"), L'\ue618');
     addMode(AnnotationTool::Mosaic, QStringLiteral("马赛克"), L'\ue628');
     addMode(AnnotationTool::Eraser, QStringLiteral("橡皮擦"), L'\ue606');
-    undoAction_ = new QAction(snowAirIcon(L'\ue63f', 24, color), QStringLiteral("撤销"), this);
+    undoAction_ = new QAction(QStringLiteral("撤销"), this);
+    themes_.bindIcon(undoAction_, L'\ue63f', toolbarIconSize);
     undoAction_->setEnabled(false);
     connect(undoAction_, &QAction::triggered, this, &RegionOverlay::undoAnnotation);
     addButton(undoAction_);
@@ -244,6 +230,7 @@ void RegionOverlay::buildAnnotationControls(const QColor& color)
         button->setToolTip(name);
         button->setFixedSize(20, 20);
         button->setCheckable(true);
+        // arch-guard: allow-dynamic-style
         button->setStyleSheet(QStringLiteral(R"QSS(
             QToolButton, QToolButton:hover { background: %1; border: 1px solid #888888; border-radius: 5px; }
             QToolButton:checked { border: 2px solid #52525b; }
@@ -301,10 +288,15 @@ void RegionOverlay::buildAnnotationControls(const QColor& color)
             minSize = 4;
             maxSize = 48;
             break;
+        case AnnotationTool::Eraser:
+            label = QStringLiteral("橡皮擦宽度");
+            break;
         default:
             break;
         }
-        annotationColors_->setVisible(annotationTool_ != AnnotationTool::Mosaic);
+        const bool erasing = annotationTool_ == AnnotationTool::Eraser;
+        annotationColors_->setVisible(!erasing && annotationTool_ != AnnotationTool::Mosaic);
+        annotationStyleButton_->setVisible(!erasing);
         sizeLabel_->setText(label);
         annotationSize_->setAccessibleName(label);
         annotationSize_->setRange(minSize, maxSize);
@@ -835,6 +827,7 @@ int& RegionOverlay::currentAnnotationSize()
     case AnnotationTool::Text: return textSize_;
     case AnnotationTool::Number: return numberSize_;
     case AnnotationTool::Mosaic: return mosaicSize_;
+    case AnnotationTool::Eraser: return eraserWidth_;
     default: return lineWidth_;
     }
 }
@@ -875,6 +868,7 @@ void RegionOverlay::startAnnotation(QPointF position)
     const int y = qBound(top, qFloor(position.y()), qMax(top, qFloor(confirmed_.bottom()) - fieldHeight));
     draft_->start = QPointF(x + 4, y + 4);
     const QColor background = annotationColor_.lightness() > 158 ? QColor("#262626") : QColor("#ffffff");
+    // arch-guard: allow-dynamic-style
     textEditor_->setStyleSheet(QStringLiteral("QLineEdit { color: %1; background: %2; border: 1px solid #34c759; padding: 0 3px; }")
                                .arg(annotationColor_.name(), background.name()));
     textEditor_->setGeometry(x, y, qMax(28, right - x), fieldHeight);
@@ -963,12 +957,12 @@ void RegionOverlay::eraseAnnotationsTo(QPointF position)
     const QPointF previous = std::exchange(eraseGesture_->position, position);
     QPainterPath sweep;
     if (previous == position) {
-        sweep.addEllipse(position, eraserWidth / 2, eraserWidth / 2);
+        sweep.addEllipse(position, eraserWidth_ / 2.0, eraserWidth_ / 2.0);
     } else {
         QPainterPath line(previous);
         line.lineTo(position);
         QPainterPathStroker eraser;
-        eraser.setWidth(eraserWidth);
+        eraser.setWidth(eraserWidth_);
         eraser.setCapStyle(Qt::RoundCap);
         sweep = eraser.createStroke(line);
     }

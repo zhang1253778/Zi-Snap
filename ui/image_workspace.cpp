@@ -71,11 +71,8 @@ public:
             add(QStringLiteral("水平翻转"), [this] {
                 if (!image_.isNull()) replace(image_.transformed(QTransform().scale(-1, 1)));
             });
-            undo_ = add(QStringLiteral("撤销"), [this] {
-                if (history_.isEmpty()) return;
-                image_ = history_.takeLast();
-                refresh();
-            });
+            undo_ = add(QStringLiteral("撤销"), &ImageWorkspace::undo);
+            new QShortcut(QKeySequence::Undo, this, [this] { undo(); }, Qt::WidgetWithChildrenShortcut);
             tools->addStretch();
             add(QStringLiteral("复制"), [this] { copy(); });
             add(QStringLiteral("保存"), [this] { chooseFile(true); });
@@ -204,6 +201,13 @@ private:
     void copy()
     {
         ExportService::copyImage(image_);
+    }
+
+    void undo()
+    {
+        if (history_.isEmpty()) return;
+        image_ = history_.takeLast();
+        refresh();
     }
 
     void chooseFile(bool save)

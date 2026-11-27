@@ -1,15 +1,11 @@
 #pragma once
 
+#include "actions/action_registry.h"
 #include "platform/ocr_backend.h"
 
-#include <QKeySequence>
 #include <QVariantMap>
 
-#include <array>
-
 class QScreen;
-enum class CaptureMode { Region, FullScreen, Repeat, FocusedWindow, Recording, Demo, Count };
-inline constexpr int captureModeCount = int(CaptureMode::Count);
 
 struct CapturePreferences
 {
@@ -24,10 +20,9 @@ struct CapturePreferences
     bool whiteboard = false;
     OcrEngine ocrEngine = OcrEngine::Automatic;
     ToolbarAlignment toolbarAlignment = ToolbarAlignment::Left;
-    std::array<QKeySequence, captureModeCount> shortcuts{defaultShortcut()};
+    GlobalShortcutSequences shortcuts = ActionRegistry::defaultShortcuts();
     Qt::ColorScheme theme = Qt::ColorScheme::Unknown;
 
-    static QKeySequence defaultShortcut();
     static CapturePreferences load();
     static QVariantMap lastSelection();
     static void setLastSelection(const QScreen& screen, const QRectF& region);

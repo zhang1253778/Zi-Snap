@@ -7,6 +7,7 @@
 #include "platform/screen_capture.h"
 #include "settings_window.h"
 #include "text_tools.h"
+#include "theme/theme_manager.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -24,7 +25,11 @@
 #include <QMessageBox>
 #include <QPainter>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QScreen>
+#include <QSignalSpy>
+#include <QSpinBox>
+#include <QStyleHints>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QTest>
@@ -78,8 +83,6 @@ void captureScreen(QScreen& screen, QObject& context, bool, std::function<void(S
     if (delay) QTimer::singleShot(delay, &context, std::move(deliver));
     else deliver();
 }
-
-void showTextTools(QImage, bool) {}
 
 #ifdef Q_OS_MACOS
 bool requestWindowElementAccess() { return false; }
@@ -157,10 +160,10 @@ private slots:
         const QKeySequence replacement(Qt::AltModifier | Qt::Key_Z);
         QList<bool> suspension;
         QList<QKeySequence> changes;
-        SettingsWindow window(preferences, [&](const CapturePreferences& next, SettingsWindow::Change) {
+        SettingsWindow window(themes_, preferences, [&](const CapturePreferences& next, SettingsWindow::Change) {
             changes.append(next.shortcuts[0]);
             return SettingsWindow::ApplyResult{};
-        }, [](CaptureMode) {}, [&](bool paused) { suspension.append(paused); });
+        }, [](ActionId) {}, [&](bool paused) { suspension.append(paused); });
         window.show();
         auto* record = window.findChildren<QPushButton*>(QStringLiteral("shortcutRecord")).first();
         auto* editor = record->parentWidget()->findChild<QKeySequenceEdit*>();
@@ -207,32 +210,157 @@ private slots:
     {
         CapturePreferences preferences;
         const QKeySequence assigned(Qt::AltModifier | Qt::Key_X);
-        preferences.shortcuts[int(CaptureMode::Recording)] = assigned;
+        preferences.shortcuts[int(ActionId::Recording)] = assigned;
         int attempts = 0;
-        SettingsWindow window(preferences, [&](const CapturePreferences&, SettingsWindow::Change) {
+        SettingsWindow window(themes_, preferences, [&](const CapturePreferences&, SettingsWindow::Change) {
             ++attempts;
-            return SettingsWindow::ApplyResult{QStringLiteral("无法注册热键"), int(CaptureMode::Region)};
-        }, [](CaptureMode) {}, [](bool) {});
+            return SettingsWindow::ApplyResult{QStringLiteral("无法注册热键"), int(ActionId::Region)};
+        }, [](ActionId) {}, [](bool) {});
         window.show();
         auto* record = window.findChildren<QPushButton*>(QStringLiteral("shortcutRecord")).first();
         auto* editor = record->parentWidget()->findChild<QKeySequenceEdit*>();
         const auto messages = window.findChildren<QLabel*>(QStringLiteral("shortcutMessage"));
         auto* regionError = messages[0];
-        auto* recordingError = messages[1];
+        const auto otherRows = messages.mid(1);
 
         QTest::mouseClick(record, Qt::LeftButton);
         QTest::keyClick(editor, Qt::Key_X, Qt::AltModifier);
         QCOMPARE(attempts, 0);
         QTRY_VERIFY(regionError->isVisible());
         QVERIFY(regionError->text().contains(QStringLiteral("屏幕录制")));
-        QVERIFY(!recordingError->isVisible());
+        for (auto* other : otherRows) QVERIFY(!other->isVisible());
 
         QTest::mouseClick(record, Qt::LeftButton);
         QTest::keyClick(editor, Qt::Key_Y, Qt::AltModifier);
         QTRY_COMPARE(attempts, 1);
         QCOMPARE(regionError->text(), QStringLiteral("无法注册热键"));
         QCOMPARE(record->text(), preferences.shortcuts[0].toString(QKeySequence::NativeText));
-        QVERIFY(!recordingError->isVisible());
+        for (auto* other : otherRows) QVERIFY(!other->isVisible());
+    }
+
+    void recordsConflictsClearsAndResetsNewGlobalShortcuts()
+    {
+        CapturePreferences applied;
+        int saves = 0;
+        SettingsWindow settings(themes_, applied, [&](const CapturePreferences& next, SettingsWindow::Change change) {
+            if (change == SettingsWindow::Change::Shortcut) ++saves;
+            applied = next;
+            return SettingsWindow::ApplyResult{};
+        }, [](ActionId) {}, [](bool) {});
+        settings.show();
+        const auto buttons = settings.findChildren<QPushButton*>(QStringLiteral("shortcutRecord"));
+        QCOMPARE(buttons.size(), 8);
+        const auto recordFor = [&](const QString& name) {
+            for (auto* button : buttons) if (button->accessibleName() == name) return button;
+            return static_cast<QPushButton*>(nullptr);
+        };
+        auto* longCapture = recordFor(QStringLiteral("滚动长截图"));
+        auto* translate = recordFor(QStringLiteral("快捷翻译"));
+        QVERIFY(longCapture && translate);
+        QCOMPARE(longCapture->text(), QStringLiteral("点击设置"));
+        QCOMPARE(translate->text(), QStringLiteral("点击设置"));
+
+        const auto record = [](QPushButton* button, Qt::Key key) {
+            button->click();
+            auto* editor = button->parentWidget()->findChild<QKeySequenceEdit*>();
+            QTest::keyClick(editor, key, Qt::AltModifier);
+        };
+        record(longCapture, Qt::Key_L);
+        QTRY_COMPARE(saves, 1);
+        QCOMPARE(applied.shortcuts[int(ActionId::LongCapture)], QKeySequence(Qt::AltModifier | Qt::Key_L));
+        record(translate, Qt::Key_L);
+        const auto errors = settings.findChildren<QLabel*>(QStringLiteral("shortcutMessage"));
+        QTRY_VERIFY(std::ranges::any_of(errors, [](const QLabel* label) {
+            return !label->isHidden() && label->text().contains(QStringLiteral("滚动长截图"));
+        }));
+        QCOMPARE(saves, 1);
+        record(translate, Qt::Key_T);
+        QTRY_COMPARE(saves, 2);
+        QCOMPARE(applied.shortcuts[int(ActionId::QuickTranslate)], QKeySequence(Qt::AltModifier | Qt::Key_T));
+
+        for (auto* button : settings.findChildren<QPushButton*>(QStringLiteral("shortcutClear"))) {
+            if (button->accessibleName() == QStringLiteral("清空快捷翻译热键")) button->click();
+        }
+        QCOMPARE(saves, 3);
+        QVERIFY(applied.shortcuts[int(ActionId::QuickTranslate)].isEmpty());
+        for (auto* button : settings.findChildren<QPushButton*>()) {
+            if (button->isVisible() && button->text() == QStringLiteral("恢复默认")) button->click();
+        }
+        QCOMPARE(saves, 4);
+        QCOMPARE(applied.shortcuts, ActionRegistry::defaultShortcuts());
+    }
+
+    void appliesThemeToOpenWindowsAndFollowsSystem()
+    {
+        auto* hints = QApplication::styleHints();
+        emit hints->colorSchemeChanged(Qt::ColorScheme::Light);
+        themes_.setPreference(Qt::ColorScheme::Light);
+        const auto restoreTheme = qScopeGuard([&] {
+            themes_.setPreference(Qt::ColorScheme::Light);
+            emit hints->colorSchemeChanged(hints->colorScheme());
+        });
+        SettingsWindow settings(themes_, CapturePreferences{}, [&](const CapturePreferences& next, SettingsWindow::Change) {
+            if (!next.save()) return SettingsWindow::ApplyResult{QStringLiteral("无法写入设置")};
+            themes_.setPreference(next.theme);
+            return SettingsWindow::ApplyResult{};
+        }, [](ActionId) {}, [](bool) {});
+        settings.show();
+        startCapture();
+        overlay_->selectRegion(QRectF(20, 20, 130, 100));
+        QImage image(100, 80, QImage::Format_RGB32);
+        image.fill(Qt::white);
+        auto& screen = *QApplication::primaryScreen();
+        auto* demo = new RegionOverlay(themes_, screen, image, {}, CapturePreferences{}, {}, {}, true);
+        demo->show();
+        const QRectF region(screen.geometry().topLeft() + QPoint(20, 20), image.size());
+        showImageEditor(image);
+        editor_ = imageEditor();
+        showPinnedImage(image, region);
+        auto* pin = windowNamed(QStringLiteral("pinnedImage"));
+        showTextTools();
+        auto* text = windowNamed(QStringLiteral("textTools"));
+        auto* session = showCaptureSession(region, false, 6);
+        const auto closeWindows = qScopeGuard([=] {
+            for (auto* window : {static_cast<QWidget*>(demo), pin, text, session}) if (window) window->close();
+        });
+        QVERIFY(editor_ && pin && text && session);
+        pin->setWindowOpacity(0.6);
+        const auto opacity = pin->windowOpacity();
+        const QList<QWidget*> windows{&settings, overlay_, demo, editor_, pin, text, session};
+        const auto verifyPalette = [&](const QColor& expected) {
+            for (auto* window : windows) {
+                QVERIFY(window->isVisible());
+                QCOMPARE(window->palette().color(QPalette::Window), expected);
+            }
+            QCOMPARE(pin->windowOpacity(), opacity);
+            QVERIFY(demo->testAttribute(Qt::WA_TranslucentBackground));
+        };
+        auto* save = toolButton(QStringLiteral("保存 PNG"));
+        QVERIFY(save);
+        const auto lightIcon = save->icon().pixmap(24).toImage();
+        verifyPalette(QColor("#f3f3f3"));
+        for (auto* button : settings.findChildren<QPushButton*>(QStringLiteral("navigationItem"))) {
+            if (button->text() == QStringLiteral("外观设置")) button->click();
+        }
+        auto* picker = settings.findChild<QComboBox*>(QStringLiteral("appearanceTheme"));
+        QVERIFY(picker && picker->isVisible());
+        const auto selectTheme = [&](Qt::ColorScheme scheme) { picker->setCurrentIndex(picker->findData(int(scheme))); };
+        QSignalSpy changes(&themes_, &ThemeManager::themeChanged);
+        selectTheme(Qt::ColorScheme::Dark);
+        QCOMPARE(CapturePreferences::load().theme, Qt::ColorScheme::Dark);
+        verifyPalette(QColor("#262626"));
+        QVERIFY(save->icon().pixmap(24).toImage() != lightIcon);
+        selectTheme(Qt::ColorScheme::Light);
+        verifyPalette(QColor("#f3f3f3"));
+        emit hints->colorSchemeChanged(Qt::ColorScheme::Dark);
+        QCOMPARE(themes_.effectiveScheme(), Qt::ColorScheme::Light);
+        QCOMPARE(changes.size(), 2);
+        selectTheme(Qt::ColorScheme::Unknown);
+        QCOMPARE(CapturePreferences::load().theme, Qt::ColorScheme::Unknown);
+        verifyPalette(QColor("#262626"));
+        emit hints->colorSchemeChanged(Qt::ColorScheme::Light);
+        verifyPalette(QColor("#f3f3f3"));
+        QCOMPARE(changes.size(), 4);
     }
 
     void exposesCaptureToolsInASingleRow()
@@ -383,13 +511,30 @@ private slots:
         QCOMPARE(QApplication::clipboard()->image().devicePixelRatio(), 2.0);
     }
 
+    void undoesImageEditsWithTheStandardShortcut()
+    {
+        const auto original = patternedDocument(QSize(140, 90));
+        showImageEditor(original);
+        editor_ = imageEditor();
+        QVERIFY(editor_);
+        clickEditorButton(QStringLiteral("旋转 90°"));
+        clickEditorButton(QStringLiteral("复制"));
+        QCOMPARE(clipboardImage().size(), QSize(90, 140));
+        editor_->activateWindow();
+        QTRY_VERIFY(editor_->isActiveWindow());
+        const auto undo = QKeySequence(QKeySequence::Undo)[0];
+        QTest::keyClick(editor_, undo.key(), undo.keyboardModifiers());
+        clickEditorButton(QStringLiteral("复制"));
+        QCOMPARE(clipboardImage(), original);
+    }
+
     void persistsOcrPreference()
     {
         const auto preferences = CapturePreferences::load();
         QCOMPARE(preferences.ocrEngine, OcrEngine::Automatic);
-        SettingsWindow settings(preferences, [](const CapturePreferences& next, SettingsWindow::Change) {
+        SettingsWindow settings(themes_, preferences, [](const CapturePreferences& next, SettingsWindow::Change) {
             return SettingsWindow::ApplyResult{next.save() ? QString{} : QStringLiteral("save failed")};
-        }, [](CaptureMode) {}, [](bool) {});
+        }, [](ActionId) {}, [](bool) {});
         settings.show();
         for (auto* button : settings.findChildren<QPushButton*>(QStringLiteral("navigationItem"))) {
             if (button->text() == QStringLiteral("插件集成")) button->click();
@@ -486,6 +631,44 @@ private slots:
         QVERIFY(undo && undo->isEnabled());
         drag(overlay_, QPoint(50, 50), QPoint(280, 280));
         QVERIFY(!undo->isEnabled());
+    }
+
+    void eraserWidthIsIndependentAndChangesTheHitArea()
+    {
+        startCapture();
+        overlay_->selectRegion(QRectF(80, 80, 300, 250));
+        const QPoint mark(200, 170);
+        const auto pixelAtMark = [&] {
+            const auto preview = overlay_->grab();
+            return preview.toImage().pixelColor(mark * preview.devicePixelRatio());
+        };
+        const auto background = pixelAtMark();
+        clickTool(QStringLiteral("画笔"));
+        auto* size = overlay_->findChild<QSpinBox*>(QStringLiteral("annotationSize"));
+        QVERIFY(size);
+        size->setValue(6);
+        drag(overlay_, mark - QPoint(30, 0), mark + QPoint(30, 0));
+        const auto stroke = pixelAtMark();
+        QVERIFY(stroke != background);
+        clickTool(QStringLiteral("橡皮擦"));
+        QCOMPARE(size->value(), 10);
+        auto* options = overlay_->findChild<QFrame*>(QStringLiteral("annotationOptions"));
+        QVERIFY(options);
+        for (auto* button : options->findChildren<QToolButton*>()) QVERIFY(!button->isVisible());
+        size->setValue(4);
+        const QPoint eraser = mark + QPoint(0, 11);
+        QTest::mouseClick(overlay_, Qt::LeftButton, {}, eraser);
+        QCOMPARE(pixelAtMark(), stroke);
+        size->setValue(24);
+        QTest::mouseClick(overlay_, Qt::LeftButton, {}, eraser);
+        QCOMPARE(pixelAtMark(), background);
+        clickTool(QStringLiteral("画笔"));
+        QCOMPARE(size->value(), 6);
+        QVERIFY(std::ranges::any_of(options->findChildren<QToolButton*>(), [](QToolButton* button) {
+            return button->accessibleName() == QStringLiteral("红色") && button->isVisible();
+        }));
+        clickTool(QStringLiteral("橡皮擦"));
+        QCOMPARE(size->value(), 24);
     }
 
     void stitchesOverlappingFrames()
@@ -809,7 +992,7 @@ private:
                 image.setPixel(x, y, (x + y) % 2 == 0 ? qRgb(0, 0, 0) : qRgb(255, 255, 255));
             }
         }
-        overlay_ = new RegionOverlay(screen, image, windows, preferences, {});
+        overlay_ = new RegionOverlay(themes_, screen, image, windows, preferences, {});
         overlay_->show();
         overlay_->activateWindow();
         overlay_->setFocus();
@@ -832,8 +1015,13 @@ private:
 
     QWidget* imageEditor()
     {
+        return windowNamed(QStringLiteral("imageEditor"));
+    }
+
+    QWidget* windowNamed(const QString& name)
+    {
         for (auto* window : QApplication::topLevelWidgets()) {
-            if (window->objectName() == QStringLiteral("imageEditor")) return window;
+            if (window->objectName() == name) return window;
         }
         return nullptr;
     }
@@ -871,6 +1059,7 @@ private:
         QCOMPARE(QApplication::clipboard()->text(), clipboardText);
     }
 
+    ThemeManager themes_{*qApp, Qt::ColorScheme::Light};
     QTemporaryDir temp_;
     QPointer<RegionOverlay> overlay_;
     QPointer<QWidget> editor_;

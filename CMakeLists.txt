@@ -19,6 +19,7 @@ target_include_directories(zisnap_cgif PUBLIC third_party/cgif)
 set(ZISNAP_RESOURCES "${CMAKE_CURRENT_SOURCE_DIR}/app/resources")
 
 add_library(zisnap_core STATIC
+    core/actions/action_registry.cpp
     core/annotation/capture_annotation.cpp
     core/capture/capture_media.cpp
     core/config/capture_history.cpp
@@ -46,7 +47,9 @@ add_library(zisnap_ui STATIC
     ui/region_overlay.cpp
     ui/settings_window.cpp
     ui/text_tools.cpp
+    ui/theme/theme_manager.cpp
 )
+set_target_properties(zisnap_ui PROPERTIES AUTOMOC ON)
 target_include_directories(zisnap_ui PUBLIC ui)
 target_link_libraries(zisnap_ui PUBLIC Qt6::Widgets zisnap_core PRIVATE Qt6::Concurrent zisnap_platform)
 
