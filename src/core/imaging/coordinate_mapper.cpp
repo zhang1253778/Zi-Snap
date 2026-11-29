@@ -6,6 +6,19 @@
 #include <cmath>
 #include <limits>
 
+QTransform CoordinateMapper::between(QRectF source, QRectF target)
+{
+    const qreal sx = target.width() / source.width();
+    const qreal sy = target.height() / source.height();
+    return {sx, 0, 0, sy, target.x() - source.x() * sx, target.y() - source.y() * sy};
+}
+
+QImage CoordinateMapper::cropImage(const QImage& image, QRect selection, QRect sourceBounds)
+{
+    const auto pixels = toImagePixels(selection, sourceBounds, image.size());
+    return pixels.isEmpty() ? QImage{} : image.copy(pixels);
+}
+
 QRect CoordinateMapper::toImagePixels(QRect selection, QRect sourceBounds, QSize imageSize)
 {
     const auto local = selection.intersected(sourceBounds).translated(-sourceBounds.topLeft());

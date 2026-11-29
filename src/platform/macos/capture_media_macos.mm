@@ -1,4 +1,6 @@
-#include "capture/capture_media.h"
+#include "recording_backends.h"
+
+#include <QTemporaryDir>
 
 #import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
@@ -10,6 +12,39 @@
 
 #include <cstring>
 #include <vector>
+
+namespace {
+
+class Mp4Recording final : public VideoRecording
+{
+public:
+    struct State;
+    Mp4Recording(QSize size, int fps, bool systemAudio = false, bool microphone = false);
+    ~Mp4Recording();
+    bool add(const QImage& frame, qint64 timestampMs) override;
+    bool save(const QString& path) override;
+    int frames() const override { return frames_; }
+    QString formatName() const override { return QStringLiteral("MP4"); }
+    QString suffix() const override { return QStringLiteral("mp4"); }
+    QStringList missingAudioTracks() const override;
+    void startAudio(QObject& context, std::function<void(bool)> completed) override;
+    void beginAudioSegment(qint64 timestampMs) override;
+    void stopAudio() override;
+
+private:
+    QTemporaryDir staging_;
+    QString stagingPath_;
+    QSize size_;
+    QSize videoSize_;
+    int fps_;
+    int frames_ = 0;
+    qint64 lastTimestampMs_ = -1;
+    bool ready_ = false;
+    bool finished_ = false;
+    std::shared_ptr<State> state_;
+};
+
+} // namespace
 
 struct Mp4Recording::State
 {
@@ -329,4 +364,9 @@ bool Mp4Recording::save(const QString& path)
         if (state_->writer.status != AVAssetWriterStatusCompleted) return false;
     }
     return copyStagedFile(stagingPath_, path);
+}
+
+std::unique_ptr<VideoRecording> RecordingBackends::mp4(QSize size, int fps, bool systemAudio, bool microphone)
+{
+    return std::make_unique<Mp4Recording>(size, fps, systemAudio, microphone);
 }

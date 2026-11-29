@@ -1,11 +1,13 @@
-#include "capture_media.h"
+#include "recording_backends.h"
 
 #include "cgif.h"
 
 #include <QBuffer>
 #include <QDataStream>
+#include <QFile>
 #include <QPainter>
 #include <QSaveFile>
+#include <QTemporaryDir>
 #include <QtEndian>
 
 #include <cmath>
@@ -25,6 +27,51 @@ const QList<RecordingFormatInfo>& supportedRecordingFormats()
 }
 
 namespace {
+
+class GifRecording final : public VideoRecording
+{
+public:
+    GifRecording(QSize size, int fps);
+    ~GifRecording() override;
+    bool add(const QImage& frame, qint64 timestampMs) override;
+    bool save(const QString& path) override;
+    int frames() const override { return frames_; }
+    QString formatName() const override { return QStringLiteral("GIF"); }
+    QString suffix() const override { return QStringLiteral("gif"); }
+
+private:
+    bool appendFrame(const QImage& frame, int delayCentiseconds);
+    QTemporaryDir staging_;
+    QFile stagingFile_;
+    QSize size_;
+    int fps_;
+    int frames_ = 0;
+    qint64 pendingTimestampMs_ = -1;
+    QImage pendingFrame_;
+    st_cgif_rgb* writer_ = nullptr;
+    std::optional<QByteArray> encodedTail_;
+};
+
+class AviRecording final : public VideoRecording
+{
+public:
+    AviRecording(QSize size, int fps);
+    bool add(const QImage& frame, qint64 timestampMs) override;
+    bool save(const QString& path) override;
+    int frames() const override { return int(index_.size()); }
+    QString formatName() const override { return QStringLiteral("AVI"); }
+    QString suffix() const override { return QStringLiteral("avi"); }
+
+private:
+    bool appendFrames(const QImage& frame, int count);
+    QTemporaryDir staging_;
+    QFile file_;
+    QSize size_;
+    int fps_;
+    QList<QPair<quint32, quint32>> index_;
+    quint32 movieBytes_ = 0;
+    quint32 largest_ = 0;
+};
 
 constexpr quint32 aviHeaderBytes = 224;
 constexpr quint32 aviIndexEntryBytes = 16;
@@ -340,4 +387,14 @@ bool AviRecording::save(const QString& path)
         stream << 0x10 << offset << size;
     }
     return stream.status() == QDataStream::Ok && output.commit();
+}
+
+std::unique_ptr<VideoRecording> RecordingBackends::gif(QSize size, int fps)
+{
+    return std::make_unique<GifRecording>(size, fps);
+}
+
+std::unique_ptr<VideoRecording> RecordingBackends::avi(QSize size, int fps)
+{
+    return std::make_unique<AviRecording>(size, fps);
 }

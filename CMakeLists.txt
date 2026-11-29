@@ -20,6 +20,7 @@ set(ZISNAP_RESOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/app/resources")
 
 add_library(zisnap_core STATIC
     src/core/actions/action_registry.cpp
+    src/core/annotation/annotation_document.cpp
     src/core/annotation/capture_annotation.cpp
     src/core/capture/capture_media.cpp
     src/core/capture/capture_session_controller.cpp
@@ -32,7 +33,7 @@ add_library(zisnap_core STATIC
     src/core/text/text_ocr_tesseract.cpp
     src/core/text/translation_service.cpp
 )
-target_include_directories(zisnap_core PUBLIC src/core)
+target_include_directories(zisnap_core PUBLIC src/core PRIVATE src/internal)
 target_link_libraries(zisnap_core PUBLIC Qt6::Core Qt6::Gui PRIVATE Qt6::Network zisnap_cgif)
 set_target_properties(zisnap_core PROPERTIES AUTOMOC ON)
 
@@ -40,7 +41,7 @@ add_library(zisnap_platform STATIC
     src/platform/capture_recording.cpp
     src/platform/global_shortcut.cpp
 )
-target_include_directories(zisnap_platform PUBLIC src/platform)
+target_include_directories(zisnap_platform PUBLIC src/platform PRIVATE src/internal)
 target_link_libraries(zisnap_platform PUBLIC zisnap_core)
 
 add_library(zisnap_ui STATIC
@@ -50,6 +51,7 @@ add_library(zisnap_ui STATIC
     src/ui/settings_window.cpp
     src/ui/text_tools.cpp
     src/ui/theme/theme_manager.cpp
+    src/ui/widgets/annotation_canvas.cpp
 )
 set_target_properties(zisnap_ui PROPERTIES AUTOMOC ON)
 target_include_directories(zisnap_ui PUBLIC src/ui)

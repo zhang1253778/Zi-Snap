@@ -1,8 +1,11 @@
 #include "capture/capture_media.h"
+#include "../src/internal/recording_backends.h"
 #include "capture_session.h"
 #include "config/capture_history.h"
 #include "image_workspace.h"
+#include "imaging/coordinate_mapper.h"
 #include "imaging/image_io.h"
+#include "platform/ocr_backend.h"
 #include "region_overlay.h"
 #include "platform/screen_capture.h"
 #include "settings_window.h"
@@ -23,7 +26,9 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QMutex>
 #include <QPainter>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QScreen>
@@ -54,8 +59,30 @@ QImage scrollDocument;
 QRect scrollArea;
 int scrollOffset = 0;
 int nextCaptureDelayMs = 0;
+qreal scrollDpr = 1;
+QMutex ocrMutex;
+QImage recognizedImage;
+
+class EditorOcrBackend final : public OcrBackend
+{
+public:
+    OcrEngine engine() const override { return OcrEngine::Vision; }
+    QString unavailableReason() const override { return {}; }
+    TextRecognition recognize(const QImage& image) const override
+    {
+        const QMutexLocker lock(&ocrMutex);
+        recognizedImage = image;
+        return {.text = QStringLiteral("OCR fixture")};
+    }
+};
 
 } // namespace
+
+const OcrBackend* nativeOcrBackend()
+{
+    static const EditorOcrBackend backend;
+    return &backend;
+}
 
 bool excludeCaptureControls(QWidget&)
 {
@@ -64,18 +91,21 @@ bool excludeCaptureControls(QWidget&)
 
 bool scrollCaptureTarget()
 {
-    scrollOffset = qMin(scrollOffset + 48, scrollDocument.height() - scrollArea.height());
+    scrollOffset = qMin(scrollOffset + qRound(48 * scrollDpr),
+                        scrollDocument.height() - qRound(scrollArea.height() * scrollDpr));
     return true;
 }
 
 void captureScreen(QScreen& screen, QObject& context, bool, std::function<void(ScreenCapture)> finished, bool)
 {
-    QImage frame(screen.size(), QImage::Format_RGB32);
+    QImage frame(screen.size() * scrollDpr, QImage::Format_RGB32);
     frame.fill(Qt::green);
     if (!scrollDocument.isNull()) {
         QPainter painter(&frame);
-        painter.drawImage(scrollArea.topLeft(), scrollDocument, QRect(QPoint(0, scrollOffset), scrollArea.size()));
+        painter.drawImage(scrollArea.topLeft() * scrollDpr, scrollDocument,
+                          QRect(QPoint(0, scrollOffset), scrollArea.size() * scrollDpr));
     }
+    frame.setDevicePixelRatio(scrollDpr);
     const int delay = std::exchange(nextCaptureDelayMs, 0);
     auto deliver = [finished = std::move(finished), frame = std::move(frame)]() mutable {
         finished({.image = std::move(frame)});
@@ -528,6 +558,212 @@ private slots:
         QCOMPARE(clipboardImage(), original);
     }
 
+    void annotatesTransformsExportsAndRecognizesEditorImage_data()
+    {
+        QTest::addColumn<bool>("longCapture");
+        QTest::newRow("opened-image") << false;
+        QTest::newRow("retina-long-capture") << true;
+    }
+
+    void annotatesTransformsExportsAndRecognizesEditorImage()
+    {
+        QFETCH(bool, longCapture);
+        auto preferences = CapturePreferences::load();
+        preferences.copyAutomatically = true;
+        preferences.screenshotCornerRadius = 12;
+        QVERIFY(preferences.save());
+        QImage original;
+        if (longCapture) {
+            const auto display = QApplication::primaryScreen()->geometry();
+            const QRect region(display.topLeft() + QPoint(430, 190), QSize(160, 200));
+            scrollArea = region.translated(-display.topLeft());
+            scrollDpr = 2;
+            scrollOffset = 0;
+            scrollDocument = patternedDocument(QSize(320, 1000));
+            const auto restoreCapture = qScopeGuard([] {
+                scrollDocument = {};
+                scrollDpr = 1;
+                scrollOffset = 0;
+            });
+            QPointer<QWidget> session = showCaptureSession(region, false, 6);
+            QVERIFY(session);
+            auto* preview = session->findChild<QLabel*>(QStringLiteral("longCapturePreview"));
+            QCursor::setPos(region.center());
+            auto* automatic = session->findChild<QCheckBox*>();
+            automatic->setChecked(true);
+            const auto clickSession = [&session](const QString& name) {
+                for (auto* button : session->findChildren<QPushButton*>()) {
+                    if (button->text() == name) {
+                        QVERIFY(button->isEnabled());
+                        button->click();
+                        return;
+                    }
+                }
+                QFAIL(qPrintable(name));
+            };
+            clickSession(QStringLiteral("开始"));
+            QTRY_VERIFY(!automatic->isChecked());
+            QCOMPARE(scrollOffset, 600);
+            QCOMPARE(preview->pixmap().size(), scrollDocument.size().scaled(QSize(370, 125), Qt::KeepAspectRatio));
+            clickSession(QStringLiteral("完成并预览"));
+            QTRY_VERIFY(session.isNull());
+            original = scrollDocument;
+            original.setDevicePixelRatio(2);
+            editor_ = imageEditor();
+        } else {
+            original = QImage(1500, 1000, QImage::Format_RGB32);
+            original.fill(Qt::white);
+            const auto path = temp_.filePath("annotation-input.png");
+            QVERIFY(ImageIO::writePng(path, original));
+            showImageEditor();
+            editor_ = imageEditor();
+            QVERIFY(editor_);
+            clickEditorButton(QStringLiteral("打开"));
+            auto* dialog = editor_->findChild<QFileDialog*>();
+            QVERIFY(dialog);
+            dialog->selectFile(path);
+            QVERIFY(QMetaObject::invokeMethod(dialog, "accept"));
+        }
+        QVERIFY(editor_);
+        auto* picture = editor_->findChild<QLabel*>(QStringLiteral("workspaceImage"));
+        QVERIFY(picture && picture->height() < original.height());
+        const auto clickPen = [&] {
+            for (auto* button : editor_->findChildren<QToolButton*>()) {
+                if (button->accessibleName() == QStringLiteral("画笔")) {
+                    if (!button->isChecked()) button->click();
+                    return;
+                }
+            }
+            QFAIL("pen tool");
+        };
+        const auto addStroke = [&] {
+            clickPen();
+            drag(picture, QPoint(30, 85), QPoint(130, 85));
+        };
+        const auto copied = [&] {
+            clickEditorButton(QStringLiteral("复制"));
+            return QApplication::clipboard()->image();
+        };
+        const auto verifyImage = [&](const QImage& actual, const QImage& expected) {
+            QCOMPARE(actual.size(), expected.size());
+            QCOMPARE(actual.devicePixelRatio(), expected.devicePixelRatio());
+            QCOMPARE(actual.convertToFormat(QImage::Format_RGB32), expected.convertToFormat(QImage::Format_RGB32));
+        };
+        verifyImage(copied(), original);
+        addStroke();
+        const auto annotated = copied();
+        const QPoint ink(int(80.0 * original.width() / picture->width()),
+                         int(85.0 * original.height() / picture->height()));
+        QCOMPARE(annotated.pixelColor(ink), QColor("#ff3d41"));
+        editor_->activateWindow();
+        QTRY_VERIFY(editor_->isActiveWindow());
+        const auto undo = QKeySequence(QKeySequence::Undo)[0];
+        QTest::keyClick(editor_, undo.key(), undo.keyboardModifiers());
+        verifyImage(copied(), original);
+
+        addStroke();
+        clickEditorButton(QStringLiteral("旋转 90°"));
+        const auto rotated = annotated.transformed(QTransform().rotate(90));
+        verifyImage(copied(), rotated);
+        addStroke();
+        QVERIFY(copied() != rotated);
+        clickEditorButton(QStringLiteral("撤销"));
+        verifyImage(copied(), rotated);
+        clickEditorButton(QStringLiteral("撤销"));
+        verifyImage(copied(), annotated);
+        clickEditorButton(QStringLiteral("撤销"));
+        verifyImage(copied(), original);
+
+        addStroke();
+        clickEditorButton(QStringLiteral("水平翻转"));
+        verifyImage(copied(), annotated.transformed(QTransform().scale(-1, 1)));
+        clickEditorButton(QStringLiteral("撤销"));
+        clickEditorButton(QStringLiteral("撤销"));
+        verifyImage(copied(), original);
+
+        addStroke();
+        clickEditorButton(QStringLiteral("裁剪"));
+        const QRect crop(QPoint(10, 25), QPoint(145, 120));
+        const auto cropPixels = CoordinateMapper::toImagePixels(crop, picture->rect(), original.size());
+        drag(picture, crop.topLeft(), crop.bottomRight());
+        verifyImage(copied(), annotated.copy(cropPixels));
+        clickEditorButton(QStringLiteral("撤销"));
+        verifyImage(copied(), annotated);
+        clickEditorButton(QStringLiteral("撤销"));
+        verifyImage(copied(), original);
+
+        addStroke();
+        clickEditorButton(QStringLiteral("保存"));
+        auto* dialog = editor_->findChild<QFileDialog*>();
+        QVERIFY(dialog);
+        const auto path = temp_.filePath(QStringLiteral("annotated-%1.png").arg(longCapture));
+        dialog->selectFile(path);
+        QVERIFY(QMetaObject::invokeMethod(dialog, "accept"));
+        const auto saved = ImageIO::read(path);
+        QCOMPARE(saved.size(), original.size());
+        QCOMPARE(saved.pixelColor(ink), QColor("#ff3d41"));
+        QCOMPARE(saved.pixelColor(0, 0).alpha(), 0);
+        QCOMPARE(saved.pixelColor(5, 5).alpha(), longCapture ? 0 : 255);
+        const auto automaticCopy = QApplication::clipboard()->image();
+        QCOMPARE(automaticCopy.devicePixelRatio(), original.devicePixelRatio());
+        auto savedPixels = saved.convertToFormat(QImage::Format_ARGB32);
+        savedPixels.setDevicePixelRatio(automaticCopy.devicePixelRatio());
+        QCOMPARE(automaticCopy.convertToFormat(QImage::Format_ARGB32), savedPixels);
+
+        {
+            const QMutexLocker lock(&ocrMutex);
+            recognizedImage = {};
+        }
+        clickEditorButton(QStringLiteral("OCR 文字识别"));
+        QPointer<QWidget> ocr = windowNamed(QStringLiteral("textTools"));
+        QVERIFY(ocr);
+        const auto closeOcr = qScopeGuard([&ocr] { if (ocr) ocr->close(); });
+        auto* result = ocr->findChild<QPlainTextEdit*>(QStringLiteral("sourceText"));
+        QTRY_COMPARE(result->toPlainText(), QStringLiteral("OCR fixture"));
+        {
+            const QMutexLocker lock(&ocrMutex);
+            verifyImage(recognizedImage, annotated);
+            for (const auto point : {original.rect().topLeft(), original.rect().topRight(),
+                                     original.rect().bottomLeft(), original.rect().bottomRight()}) {
+                QCOMPARE(recognizedImage.pixelColor(point), original.pixelColor(point));
+            }
+        }
+    }
+
+    void editorCommitsAndCancelsSharedCanvasText()
+    {
+        QImage base(300, 240, QImage::Format_RGB32);
+        base.fill(Qt::white);
+        showImageEditor(base);
+        editor_ = imageEditor();
+        QVERIFY(editor_);
+        auto* picture = editor_->findChild<QLabel*>(QStringLiteral("workspaceImage"));
+        auto* input = editor_->findChild<QLineEdit*>(QStringLiteral("annotationTextEditor"));
+        QVERIFY(picture && input);
+        for (auto* button : editor_->findChildren<QToolButton*>()) {
+            if (button->accessibleName() == QStringLiteral("文字")) button->click();
+        }
+        QTest::mouseClick(picture, Qt::LeftButton, {}, QPoint(30, 30));
+        QVERIFY(input->isVisible());
+        QTest::keyClicks(input, "Committed");
+        QTest::keyClick(input, Qt::Key_Return);
+        QVERIFY(!input->isVisible());
+        clickEditorButton(QStringLiteral("复制"));
+        const auto committed = clipboardImage();
+        QVERIFY(committed != base);
+
+        QTest::mouseClick(picture, Qt::LeftButton, {}, QPoint(40, 100));
+        QVERIFY(input->isVisible());
+        QTest::keyClicks(input, "Canceled");
+        QTest::keyClick(input, Qt::Key_Escape);
+        QVERIFY(!input->isVisible());
+        clickEditorButton(QStringLiteral("复制"));
+        QCOMPARE(clipboardImage(), committed);
+        clickEditorButton(QStringLiteral("撤销"));
+        clickEditorButton(QStringLiteral("复制"));
+        QCOMPARE(clipboardImage(), base);
+    }
+
     void persistsOcrPreference()
     {
         const auto preferences = CapturePreferences::load();
@@ -631,6 +867,53 @@ private slots:
         QVERIFY(undo && undo->isEnabled());
         drag(overlay_, QPoint(50, 50), QPoint(280, 280));
         QVERIFY(!undo->isEnabled());
+    }
+
+    void hidesPreviousAnnotationsWhileReselectingAndRestoresOnCancel()
+    {
+        startCapture();
+        overlay_->selectRegion(QRectF(80, 80, 300, 250));
+        const QPoint mark(190, 170);
+        const QPoint start(30, 100);
+        const QPoint end(280, 255);
+        const auto pixelAtMark = [&] {
+            const auto preview = overlay_->grab();
+            return preview.toImage().pixelColor(mark * preview.devicePixelRatio());
+        };
+        const auto background = pixelAtMark();
+        clickTool(QStringLiteral("画笔"));
+        drag(overlay_, mark - QPoint(25, 0), mark + QPoint(25, 0));
+        clickTool(QStringLiteral("画笔"));
+        const auto stroke = pixelAtMark();
+        QVERIFY(stroke != background);
+        auto* undo = toolButton(QStringLiteral("撤销"));
+        QVERIFY(undo && undo->isEnabled());
+
+        QTest::mousePress(overlay_, Qt::LeftButton, {}, start);
+        QVERIFY(pixelAtMark() != stroke);
+        const QPoint tooNarrow(start.x() + 1, end.y());
+        QTest::mouseMove(overlay_, tooNarrow);
+        QTest::mouseRelease(overlay_, Qt::LeftButton, {}, tooNarrow);
+        QCOMPARE(pixelAtMark(), stroke);
+        QVERIFY(undo->isVisible() && undo->isEnabled());
+
+        overlay_->activateWindow();
+        QTRY_VERIFY(overlay_->isActiveWindow());
+        QTest::mousePress(overlay_, Qt::LeftButton, {}, start);
+        QTest::mouseMove(overlay_, end);
+        QVERIFY(pixelAtMark() != stroke);
+        QTest::keyClick(overlay_, Qt::Key_Escape);
+        QVERIFY(overlay_ && overlay_->isVisible());
+        QTest::mouseRelease(overlay_, Qt::LeftButton, {}, end);
+        QCOMPARE(pixelAtMark(), stroke);
+        QVERIFY(undo->isVisible() && undo->isEnabled());
+
+        QTest::mousePress(overlay_, Qt::LeftButton, {}, start);
+        QTest::mouseMove(overlay_, end);
+        QCOMPARE(pixelAtMark(), background);
+        QTest::mouseRelease(overlay_, Qt::LeftButton, {}, end);
+        QCOMPARE(pixelAtMark(), background);
+        QVERIFY(undo->isVisible() && !undo->isEnabled());
     }
 
     void eraserWidthIsIndependentAndChangesTheHitArea()
@@ -800,14 +1083,14 @@ private slots:
         const auto path = temp_.filePath("recording.avi");
         QImage frame(96, 64, QImage::Format_RGB32);
         frame.fill(Qt::green);
-        AviRecording recording(frame.size(), 6);
-        QVERIFY(recording.add(frame, 200));
+        const auto recording = RecordingBackends::avi(frame.size(), 6);
+        QVERIFY(recording->add(frame, 200));
         frame.fill(Qt::red);
-        QVERIFY(recording.add(frame, 400));
-        QCOMPARE(recording.frames(), 3);
-        QVERIFY(!recording.save(temp_.filePath("missing/recording.avi")));
-        QCOMPARE(recording.frames(), 3);
-        QVERIFY(recording.save(path));
+        QVERIFY(recording->add(frame, 400));
+        QCOMPARE(recording->frames(), 3);
+        QVERIFY(!recording->save(temp_.filePath("missing/recording.avi")));
+        QCOMPARE(recording->frames(), 3);
+        QVERIFY(recording->save(path));
 
         QFile avi(path);
         QVERIFY(avi.open(QIODevice::ReadOnly));
@@ -819,7 +1102,7 @@ private slots:
         QCOMPARE(qFromLittleEndian<quint32>(bytes.constData() + index + 4), 3u * 16);
         const auto movie = bytes.indexOf("movi");
         QVERIFY(movie >= 0 && movie + 12 < index);
-        for (int i = 0; i < recording.frames(); ++i) {
+        for (int i = 0; i < recording->frames(); ++i) {
             const auto* entry = bytes.constData() + index + 8 + i * 16;
             const auto chunk = movie + qFromLittleEndian<quint32>(entry + 8);
             const auto jpegSize = qFromLittleEndian<quint32>(entry + 12);
@@ -855,8 +1138,8 @@ private slots:
 #ifdef Q_OS_MACOS
     void reportsSystemAudioWithoutSamples()
     {
-        Mp4Recording recording(QSize(96, 64), 6, true);
-        QCOMPARE(recording.missingAudioTracks(), QStringList{QStringLiteral("系统声音")});
+        const auto recording = createVideoRecording(RecordingFormat::Mp4, QSize(96, 64), 6, true);
+        QCOMPARE(recording->missingAudioTracks(), QStringList{QStringLiteral("系统声音")});
     }
 
     void writesTimestampedMp4AndRetriesFailedExport()
@@ -864,14 +1147,14 @@ private slots:
         const auto path = temp_.filePath("recording.mp4");
         QImage frame(96, 64, QImage::Format_RGB32);
         frame.fill(Qt::green);
-        Mp4Recording recording(frame.size(), 6);
-        QVERIFY(recording.add(frame, 0));
+        const auto recording = createVideoRecording(RecordingFormat::Mp4, frame.size(), 6);
+        QVERIFY(recording->add(frame, 0));
         frame.fill(Qt::red);
-        QVERIFY(recording.add(frame, 300));
-        QCOMPARE(recording.frames(), 2);
-        QVERIFY(!recording.save(temp_.filePath("missing/recording.mp4")));
-        QCOMPARE(recording.frames(), 2);
-        QVERIFY(recording.save(path));
+        QVERIFY(recording->add(frame, 300));
+        QCOMPARE(recording->frames(), 2);
+        QVERIFY(!recording->save(temp_.filePath("missing/recording.mp4")));
+        QCOMPARE(recording->frames(), 2);
+        QVERIFY(recording->save(path));
 
         QFile mp4(path);
         QVERIFY(mp4.open(QIODevice::ReadOnly));

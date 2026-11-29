@@ -1,4 +1,5 @@
 #include "capture_recording.h"
+#include "recording_backends.h"
 
 #include <algorithm>
 #include <utility>
@@ -9,10 +10,10 @@ std::unique_ptr<VideoRecording> createVideoRecording(RecordingFormat format, QSi
     if (std::ranges::none_of(supportedRecordingFormats(), [format](const auto& info) { return info.id == format; })) {
         return {};
     }
-    if (format == RecordingFormat::Gif) return std::make_unique<GifRecording>(size, fps);
-    if (format == RecordingFormat::Avi) return std::make_unique<AviRecording>(size, fps);
+    if (format == RecordingFormat::Gif) return RecordingBackends::gif(size, fps);
+    if (format == RecordingFormat::Avi) return RecordingBackends::avi(size, fps);
 #ifdef Q_OS_MACOS
-    if (format == RecordingFormat::Mp4) return std::make_unique<Mp4Recording>(size, fps, systemAudio, microphone);
+    if (format == RecordingFormat::Mp4) return RecordingBackends::mp4(size, fps, systemAudio, microphone);
 #endif
     Q_UNREACHABLE();
 }

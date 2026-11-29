@@ -1,4 +1,6 @@
+#include "annotation/annotation_document.h"
 #include "capture/capture_session_controller.h"
+#include "../src/internal/recording_backends.h"
 #include "config/capture_history.h"
 #include "config/capture_preferences.h"
 #include "imaging/coordinate_mapper.h"
@@ -117,6 +119,96 @@ private slots:
     {
         QSettings().clear();
         QGuiApplication::clipboard()->setText(clipboardText);
+    }
+
+    void annotationDocumentRendersToolsAtNativeResolution()
+    {
+        QImage base(320, 240, QImage::Format_RGB32);
+        base.fill(Qt::white);
+        base.setDevicePixelRatio(2);
+        const QRectF bounds(QPointF(), base.deviceIndependentSize());
+        AnnotationDocument document;
+        document.setGeometry(bounds, bounds);
+        document.style().color = Qt::red;
+        const auto draw = [&](AnnotationTool tool, QPointF start, QPointF end) {
+            document.begin(tool, start);
+            document.move(end);
+            document.end(end, base);
+        };
+
+        document.style().filled = true;
+        draw(AnnotationTool::Rectangle, {10, 10}, {30, 30});
+        draw(AnnotationTool::Arrow, {45, 20}, {85, 20});
+        draw(AnnotationTool::Pen, {95, 20}, {135, 20});
+        document.begin(AnnotationTool::Text, {12, 64});
+        const auto beforeText = document.render(base);
+        document.finishText(QStringLiteral("Test"));
+        const auto afterText = document.render(base);
+        QVERIFY(afterText != beforeText);
+        draw(AnnotationTool::Number, {105, 78}, {105, 78});
+        draw(AnnotationTool::Number, {135, 78}, {135, 78});
+        QCOMPARE(document.annotations()[4].number, 1);
+        QCOMPARE(document.annotations()[5].number, 2);
+        QVERIFY(document.undo());
+        draw(AnnotationTool::Number, {135, 78}, {135, 78});
+        QCOMPARE(document.annotations().last().number, 2);
+        document.style().letters = true;
+        draw(AnnotationTool::Number, {72, 78}, {72, 78});
+        QCOMPARE(document.annotations().last().number, 1);
+
+        const auto rendered = document.render(base);
+        QCOMPARE(rendered.size(), base.size());
+        QCOMPARE(rendered.devicePixelRatio(), 2.0);
+        QCOMPARE(rendered.pixelColor(40, 40), QColor(Qt::red));
+        QCOMPARE(rendered.pixelColor(108, 40), QColor(Qt::red));
+        QCOMPARE(rendered.pixelColor(220, 40), QColor(Qt::red));
+        QCOMPARE(rendered.pixelColor(188, 156), QColor(Qt::red));
+        QCOMPARE(base.pixelColor(40, 40), QColor(Qt::white));
+
+        document.clear();
+        for (int y = 0; y < base.height(); ++y) {
+            for (int x = 0; x < base.width(); ++x) base.setPixelColor(x, y, (x + y) % 2 ? Qt::white : Qt::black);
+        }
+        document.size(AnnotationTool::Mosaic) = 10;
+        draw(AnnotationTool::Mosaic, {20, 20}, {60, 60});
+        QCOMPARE(document.annotations().last().mosaic.size(), QSize(4, 4));
+        const auto mosaic = document.render(base);
+        QCOMPARE(mosaic.pixelColor(61, 61), mosaic.pixelColor(62, 61));
+        QVERIFY(mosaic.pixelColor(61, 61) != base.pixelColor(61, 61));
+        QCOMPARE(mosaic.pixelColor(5, 5), base.pixelColor(5, 5));
+        QVERIFY(document.undo());
+        QCOMPARE(document.render(base), base);
+    }
+
+    void annotationDocumentUndoesAnEntireEraseGesture()
+    {
+        QImage base(170, 100, QImage::Format_RGB32);
+        base.fill(Qt::white);
+        AnnotationDocument document;
+        document.setGeometry(base.rect(), base.rect());
+        document.size(AnnotationTool::Pen) = 6;
+        for (int y : {30, 60}) {
+            document.begin(AnnotationTool::Pen, {20, qreal(y)});
+            document.end({130, qreal(y)}, base);
+        }
+        const auto both = document.render(base);
+        document.size(AnnotationTool::Eraser) = 4;
+        document.begin(AnnotationTool::Eraser, {75, 40});
+        document.end({75, 50}, base);
+        QCOMPARE(document.render(base), both);
+        document.size(AnnotationTool::Eraser) = 24;
+        document.begin(AnnotationTool::Eraser, {75, 40});
+        document.end({75, 50}, base);
+        QCOMPARE(document.render(base), base);
+        QCOMPARE(document.size(AnnotationTool::Rectangle), 6);
+        QCOMPARE(document.size(AnnotationTool::Eraser), 24);
+        QVERIFY(document.undo());
+        QCOMPARE(document.render(base), both);
+        QVERIFY(document.undo());
+        QCOMPARE(document.annotations().size(), 1);
+        QVERIFY(document.undo());
+        QVERIFY(!document.canUndo());
+        QCOMPARE(document.render(base), base);
     }
 
     void recordingSessionRetainsFailedExport_data()
@@ -291,11 +383,11 @@ private slots:
     {
         const QSize size(96, 64);
         const QList<QColor> colors{Qt::green, Qt::red, Qt::blue, Qt::white, Qt::black};
-        GifRecording recording(size, 6);
+        const auto recording = RecordingBackends::gif(size, 6);
         for (qsizetype i = 0; i < colors.size(); ++i) {
             QImage frame(size, QImage::Format_RGB32);
             frame.fill(colors[i]);
-            QVERIFY(recording.add(frame, i * 200));
+            QVERIFY(recording->add(frame, i * 200));
         }
 
         const auto firstPath = temp_.filePath(QStringLiteral("limited.gif"));
@@ -306,17 +398,17 @@ private slots:
         const auto previousHandler = std::signal(SIGXFSZ, SIG_IGN);
         QVERIFY(previousHandler != SIG_ERR);
         const int applied = setrlimit(RLIMIT_FSIZE, &limited);
-        const bool savedUnderLimit = applied == 0 && recording.save(firstPath);
+        const bool savedUnderLimit = applied == 0 && recording->save(firstPath);
         const int restored = setrlimit(RLIMIT_FSIZE, &original);
         std::signal(SIGXFSZ, previousHandler);
         QCOMPARE(applied, 0);
         QCOMPARE(restored, 0);
         QVERIFY(!savedUnderLimit);
         QVERIFY(!QFile::exists(firstPath));
-        QCOMPARE(recording.frames(), colors.size());
+        QCOMPARE(recording->frames(), colors.size());
 
         const auto retryPath = temp_.filePath(QStringLiteral("retry.gif"));
-        QVERIFY(recording.save(retryPath));
+        QVERIFY(recording->save(retryPath));
         QImageReader reader(retryPath);
         QCOMPARE(reader.imageCount(), colors.size());
         for (const auto& color : colors) {

@@ -4,35 +4,25 @@
 #include "imaging/export_service.h"
 #include "imaging/image_io.h"
 #include "theme/theme_manager.h"
+#include "widgets/annotation_canvas.h"
 
-#include <QActionGroup>
 #include <QApplication>
-#include <QButtonGroup>
 #include <QCloseEvent>
-#include <QColorDialog>
 #include <QCursor>
 #include <QFileDialog>
 #include <QFrame>
 #include <QHBoxLayout>
-#include <QKeyEvent>
-#include <QLabel>
-#include <QLineEdit>
-#include <QLineF>
 #include <QMessageBox>
-#include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QScreen>
 #include <QShortcut>
-#include <QSignalBlocker>
-#include <QSpinBox>
 #include <QToolButton>
 #include <QtConcurrentRun>
 #include <QtMath>
 
 #include <algorithm>
-#include <array>
 #include <utility>
 
 namespace {
@@ -79,11 +69,11 @@ RegionOverlay::RegionOverlay(ThemeManager& themes, QScreen& screen, QImage image
 
     toolbar_->setObjectName(QStringLiteral("captureToolbar"));
     toolbar_->setAccessibleName(QStringLiteral("截图工具条"));
-    annotationOptions_->setObjectName(QStringLiteral("annotationOptions"));
     toolbarLayout_ = new QHBoxLayout(toolbar_);
     toolbarLayout_->setContentsMargins(8, 5, 8, 5);
     toolbarLayout_->setSpacing(toolbarSpacing);
-    buildAnnotationControls();
+    canvas_ = new AnnotationCanvas(*this, screenImage_, *toolbarLayout_, *annotationOptions_, &themes_);
+    connect(canvas_, &AnnotationCanvas::toolChanged, this, &RegionOverlay::placeToolbar);
     toolbarDivider_ = new QFrame(toolbar_);
     toolbarDivider_->setFixedSize(1, 20);
     toolbarDivider_->setObjectName(QStringLiteral("captureToolbarDivider"));
@@ -107,19 +97,19 @@ RegionOverlay::RegionOverlay(ThemeManager& themes, QScreen& screen, QImage image
     }
     toolbar_->hide();
 
-    textEditor_ = new QLineEdit(this);
-    textEditor_->setObjectName(QStringLiteral("annotationTextEditor"));
-    textEditor_->setAccessibleName(QStringLiteral("标注文字"));
-    textEditor_->setPlaceholderText(QStringLiteral("输入文字"));
-    textEditor_->installEventFilter(this);
-    textEditor_->hide();
-    connect(textEditor_, &QLineEdit::editingFinished, this, [this] { finishText(); });
-
-    new QShortcut(QKeySequence(Qt::Key_Escape), this, [this] { close(); }, Qt::WidgetWithChildrenShortcut);
-    new QShortcut(QKeySequence(Qt::Key_Return), this, [this] {
-        if (!annotationSize_->hasFocus()) copySelection();
+    new QShortcut(QKeySequence(Qt::Key_Escape), this, [this] {
+        if (selectingNewRegion() && !confirmed_.isEmpty()) {
+            pressed_ = false;
+            dragging_ = false;
+            confirmSelection();
+            return;
+        }
+        close();
     }, Qt::WidgetWithChildrenShortcut);
-    new QShortcut(QKeySequence(QKeySequence::Undo), this, [this] { undoAnnotation(); },
+    new QShortcut(QKeySequence(Qt::Key_Return), this, [this] {
+        if (!canvas_->sizeControlHasFocus()) copySelection();
+    }, Qt::WidgetWithChildrenShortcut);
+    new QShortcut(QKeySequence(QKeySequence::Undo), this, [this] { if (!pressed_) canvas_->undo(); },
                   Qt::WidgetWithChildrenShortcut);
     new QShortcut(QKeySequence(QKeySequence::Save), this, [this] { saveSelection(); },
                   Qt::WidgetWithChildrenShortcut);
@@ -153,7 +143,7 @@ void RegionOverlay::enableTools(ToolHandler handler)
 
 void RegionOverlay::useTool(CaptureTool tool)
 {
-    if (!isVisible() || !toolHandler_ || confirmed_.isEmpty() || pressed_ || eraseGesture_ || saveDialog_) return;
+    if (!isVisible() || !toolHandler_ || confirmed_.isEmpty() || pressed_ || canvas_->dragging() || saveDialog_) return;
     auto handler = toolHandler_;
     const auto position = confirmed_.translated(geometry().topLeft());
     if (tool == CaptureTool::Long || tool == CaptureTool::Record) {
@@ -161,7 +151,7 @@ void RegionOverlay::useTool(CaptureTool tool)
         handler(tool, {}, position);
         return;
     }
-    finishText();
+    canvas_->finishText();
     auto image = selectionImage();
     if (image.isNull()) return;
     if (tool == CaptureTool::Pin || tool == CaptureTool::Editor) ExportService::rememberSelection(exportContext());
@@ -176,200 +166,6 @@ QToolButton* RegionOverlay::makeToolbarButton(const QString& name)
     button->setIconSize(QSize(toolbarIconSize, toolbarIconSize));
     button->setFixedSize(toolbarButtonSize, toolbarButtonSize);
     return button;
-}
-
-void RegionOverlay::buildAnnotationControls()
-{
-    auto* drawingTools = new QActionGroup(this);
-    drawingTools->setExclusionPolicy(QActionGroup::ExclusionPolicy::ExclusiveOptional);
-    const auto addButton = [&](QAction* action) {
-        auto* button = makeToolbarButton(action->text());
-        button->setDefaultAction(action);
-        toolbarLayout_->addWidget(button);
-    };
-    const auto addMode = [&](AnnotationTool mode, QString name, wchar_t glyph) {
-        auto* action = drawingTools->addAction(name);
-        themes_.bindIcon(action, glyph, toolbarIconSize);
-        action->setData(int(mode));
-        action->setCheckable(true);
-        action->setToolTip(name + QStringLiteral(" · 再点一次返回选区调整"));
-        addButton(action);
-    };
-    addMode(AnnotationTool::Rectangle, QStringLiteral("矩形"), L'\ue632');
-    addMode(AnnotationTool::Arrow, QStringLiteral("箭头"), L'\ue637');
-    addMode(AnnotationTool::Pen, QStringLiteral("画笔"), L'\ue61a');
-    addMode(AnnotationTool::Text, QStringLiteral("文字"), L'\ue622');
-    addMode(AnnotationTool::Number, QStringLiteral("编号"), L'\ue618');
-    addMode(AnnotationTool::Mosaic, QStringLiteral("马赛克"), L'\ue628');
-    addMode(AnnotationTool::Eraser, QStringLiteral("橡皮擦"), L'\ue606');
-    undoAction_ = new QAction(QStringLiteral("撤销"), this);
-    themes_.bindIcon(undoAction_, L'\ue63f', toolbarIconSize);
-    undoAction_->setEnabled(false);
-    connect(undoAction_, &QAction::triggered, this, &RegionOverlay::undoAnnotation);
-    addButton(undoAction_);
-
-    annotationOptions_->setAccessibleName(QStringLiteral("标注属性"));
-    annotationOptionsLayout_ = new QBoxLayout(QBoxLayout::LeftToRight, annotationOptions_);
-    annotationOptionsLayout_->setContentsMargins(10, 5, 10, 5);
-    annotationOptionsLayout_->setSpacing(6);
-    annotationColors_ = new QWidget(annotationOptions_);
-    auto* palette = new QHBoxLayout(annotationColors_);
-    palette->setContentsMargins(0, 0, 4, 0);
-    palette->setSpacing(6);
-    annotationOptionsLayout_->addWidget(annotationColors_);
-    auto* colors = new QButtonGroup(annotationColors_);
-    struct Swatch { const char* hex; const char* name; };
-    constexpr std::array swatches{Swatch{"#ff3d41", "红色"}, Swatch{"#ff9500", "橙色"},
-                                  Swatch{"#34c759", "绿色"}, Swatch{"#1684fc", "蓝色"},
-                                  Swatch{"#ffffff", "白色"}, Swatch{"#18181b", "黑色"}};
-    for (const auto& swatch : swatches) {
-        auto* button = new QToolButton(annotationColors_);
-        const QColor swatchColor(QString::fromLatin1(swatch.hex));
-        const QString name = QString::fromUtf8(swatch.name);
-        button->setAccessibleName(name);
-        button->setToolTip(name);
-        button->setFixedSize(20, 20);
-        button->setCheckable(true);
-        // arch-guard: allow-dynamic-style
-        button->setStyleSheet(QStringLiteral(R"QSS(
-            QToolButton, QToolButton:hover { background: %1; border: 1px solid #888888; border-radius: 5px; }
-            QToolButton:checked { border: 2px solid #52525b; }
-        )QSS").arg(swatchColor.name()));
-        colors->addButton(button);
-        button->setChecked(swatchColor == annotationColor_);
-        palette->addWidget(button);
-        connect(button, &QToolButton::toggled, this, [this, swatchColor](bool checked) {
-            if (checked) annotationColor_ = swatchColor;
-        });
-    }
-    annotationSizeControls_ = new QWidget(annotationOptions_);
-    auto* sizeControls = new QHBoxLayout(annotationSizeControls_);
-    sizeControls->setContentsMargins(0, 0, 0, 0);
-    sizeControls->setSpacing(6);
-    sizeLabel_ = new QLabel(QStringLiteral("线宽"), annotationSizeControls_);
-    annotationSize_ = new QSpinBox(annotationSizeControls_);
-    annotationSize_->setObjectName(QStringLiteral("annotationSize"));
-    annotationSize_->setFixedWidth(58);
-    sizeControls->addWidget(sizeLabel_);
-    sizeControls->addWidget(annotationSize_);
-    annotationStyleButton_ = new QToolButton(annotationSizeControls_);
-    annotationStyleButton_->setText(QStringLiteral("样式"));
-    annotationStyleButton_->setAccessibleName(QStringLiteral("高级标注样式"));
-    sizeControls->addWidget(annotationStyleButton_);
-    connect(annotationStyleButton_, &QToolButton::clicked, this, &RegionOverlay::showAnnotationStyles);
-    annotationOptionsLayout_->addWidget(annotationSizeControls_);
-    connect(annotationSize_, &QSpinBox::valueChanged, this, [this](int value) {
-        currentAnnotationSize() = value;
-    });
-    annotationOptions_->hide();
-
-    connect(drawingTools, &QActionGroup::triggered, this, [this](QAction* action) {
-        finishText();
-        annotationTool_.reset();
-        if (action->isChecked()) annotationTool_ = static_cast<AnnotationTool>(action->data().toInt());
-
-        const QSignalBlocker blocker(annotationSize_);
-        QString label = QStringLiteral("线宽");
-        int minSize = 1;
-        int maxSize = 32;
-        switch (annotationTool_.value_or(AnnotationTool::Rectangle)) {
-        case AnnotationTool::Text:
-            label = QStringLiteral("字号");
-            minSize = 10;
-            maxSize = 96;
-            break;
-        case AnnotationTool::Number:
-            label = QStringLiteral("编号大小");
-            minSize = 14;
-            maxSize = 96;
-            break;
-        case AnnotationTool::Mosaic:
-            label = QStringLiteral("块大小");
-            minSize = 4;
-            maxSize = 48;
-            break;
-        case AnnotationTool::Eraser:
-            label = QStringLiteral("橡皮擦宽度");
-            break;
-        default:
-            break;
-        }
-        const bool erasing = annotationTool_ == AnnotationTool::Eraser;
-        annotationColors_->setVisible(!erasing && annotationTool_ != AnnotationTool::Mosaic);
-        annotationStyleButton_->setVisible(!erasing);
-        sizeLabel_->setText(label);
-        annotationSize_->setAccessibleName(label);
-        annotationSize_->setRange(minSize, maxSize);
-        annotationSize_->setValue(currentAnnotationSize());
-        placeToolbar();
-    });
-}
-
-void RegionOverlay::showAnnotationStyles()
-{
-    if (!annotationTool_) return;
-    auto* menu = new QMenu(annotationStyleButton_);
-    const auto toggle = [this, menu](const QString& label, bool& value) {
-        auto* action = menu->addAction(label);
-        action->setCheckable(true);
-        action->setChecked(value);
-        connect(action, &QAction::toggled, this, [&value](bool checked) { value = checked; });
-    };
-    switch (*annotationTool_) {
-    case AnnotationTool::Rectangle: {
-        auto* shapes = menu->addMenu(QStringLiteral("形状"));
-        const std::array names{QStringLiteral("矩形"), QStringLiteral("椭圆"),
-                               QStringLiteral("多边形"), QStringLiteral("星形")};
-        for (int index = 0; index < int(names.size()); ++index) {
-            const auto form = static_cast<AnnotationShape>(index);
-            auto* action = shapes->addAction(names[index], this, [this, form] { annotationStyle_.shape = form; });
-            action->setCheckable(true);
-            action->setChecked(annotationStyle_.shape == form);
-        }
-        auto* corners = menu->addMenu(QStringLiteral("多边形边数 / 星形角数"));
-        for (int sides : {3, 4, 5, 6, 8, 12}) {
-            auto* action = corners->addAction(QString::number(sides), this, [this, sides] { annotationStyle_.sides = sides; });
-            action->setCheckable(true);
-            action->setChecked(annotationStyle_.sides == sides);
-        }
-        auto* round = menu->addMenu(QStringLiteral("矩形圆角"));
-        for (int radius : {0, 4, 8, 16, 24}) {
-            auto* action = round->addAction(QString::number(radius), this, [this, radius] { annotationStyle_.radius = radius; });
-            action->setCheckable(true);
-            action->setChecked(annotationStyle_.radius == radius);
-        }
-        toggle(QStringLiteral("填充"), annotationStyle_.filled);
-        toggle(QStringLiteral("虚线"), annotationStyle_.dashed);
-        break;
-    }
-    case AnnotationTool::Arrow:
-        toggle(QStringLiteral("双向箭头"), annotationStyle_.doubleArrow);
-        break;
-    case AnnotationTool::Text:
-        toggle(QStringLiteral("粗体"), annotationStyle_.bold);
-        toggle(QStringLiteral("斜体"), annotationStyle_.italic);
-        break;
-    case AnnotationTool::Number:
-        toggle(QStringLiteral("字母编号"), annotationStyle_.letters);
-        break;
-    case AnnotationTool::Mosaic:
-        toggle(QStringLiteral("平滑模糊"), annotationStyle_.blurred);
-        break;
-    case AnnotationTool::Pen:
-    case AnnotationTool::Eraser:
-        break;
-    }
-    if (*annotationTool_ != AnnotationTool::Mosaic) {
-        menu->addAction(QStringLiteral("自定义颜色"), this, [this] {
-            auto* dialog = new QColorDialog(annotationColor_, this);
-            dialog->setWindowTitle(QStringLiteral("选择标注颜色"));
-            dialog->setAttribute(Qt::WA_DeleteOnClose);
-            connect(dialog, &QColorDialog::colorSelected, this, [this](const QColor& color) { annotationColor_ = color; });
-            dialog->open();
-        });
-    }
-    connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
-    menu->popup(annotationStyleButton_->mapToGlobal(QPoint(0, annotationStyleButton_->height())));
 }
 
 QRectF RegionOverlay::dragSelection() const
@@ -452,12 +248,13 @@ void RegionOverlay::paintEvent(QPaintEvent*)
     QPainter painter(this);
     if (demo_) {
         painter.drawImage(rect(), screenImage_);
-        paintAnnotations(painter, true);
+        canvas_->paint(painter);
         return;
     }
     painter.drawImage(rect(), screenImage_);
 
-    const QRectF selected = !confirmed_.isEmpty() ? confirmed_ : dragging_ ? dragSelection() : hovered_;
+    const bool showConfirmed = !confirmed_.isEmpty() && !selectingNewRegion();
+    const QRectF selected = showConfirmed ? confirmed_ : dragging_ ? dragSelection() : hovered_;
     QPainterPath shade;
     shade.addRect(QRectF(rect()));
     if (!selected.isEmpty()) {
@@ -465,13 +262,13 @@ void RegionOverlay::paintEvent(QPaintEvent*)
     }
     painter.fillPath(shade, QColor(12, 19, 34, 135));
 
-    paintAnnotations(painter, true);
+    if (showConfirmed) canvas_->paint(painter);
 
     if (!selected.isEmpty()) {
         painter.setPen(QPen(QColor("#34c759"), 2));
         const int radius = preferences_.screenshotCornerRadius;
         painter.drawRoundedRect(selected.adjusted(1, 1, -1, -1), radius, radius);
-        if (!confirmed_.isEmpty()) {
+        if (showConfirmed) {
             painter.setPen(Qt::NoPen);
             painter.setBrush(QColor("#34c759"));
             const QPointF center = confirmed_.center();
@@ -510,19 +307,12 @@ void RegionOverlay::paintEvent(QPaintEvent*)
 void RegionOverlay::mousePressEvent(QMouseEvent* event)
 {
     if (event->button() == Qt::LeftButton) {
-        finishText();
-        if (demo_ && !annotationTool_) return;
-        if (annotationTool_ && !confirmed_.isEmpty() && (demo_ || !edgesAt(event->position()))) {
-            if (confirmed_.contains(event->position())) {
-                if (annotationTool_ == AnnotationTool::Eraser) {
-                    eraseGesture_.emplace(EraseGesture{event->position(), {}});
-                    eraseAnnotationsTo(event->position());
-                } else {
-                    startAnnotation(event->position());
-                }
-            }
+        if (demo_ && !canvas_->tool()) return;
+        if (canvas_->tool() && !confirmed_.isEmpty() && (demo_ || !edgesAt(event->position()))) {
+            canvas_->press(event->position());
             return;
         }
+        canvas_->finishText();
         start_ = end_ = event->position();
         pressed_ = true;
         dragging_ = false;
@@ -530,7 +320,6 @@ void RegionOverlay::mousePressEvent(QMouseEvent* event)
         if (activeEdges_ || confirmed_.contains(start_)) {
             adjustmentStart_ = confirmed_;
         } else {
-            confirmed_ = {};
             hovered_ = windowAt(start_);
         }
         toolbar_->hide();
@@ -541,15 +330,12 @@ void RegionOverlay::mousePressEvent(QMouseEvent* event)
 
 void RegionOverlay::mouseMoveEvent(QMouseEvent* event)
 {
-    if (eraseGesture_) {
-        eraseAnnotationsTo(event->position());
-    } else if (draft_ && draft_->tool != AnnotationTool::Text) {
-        updateAnnotation(event->position());
-        update();
-    } else if (pressed_) {
+    if (canvas_->move(event->position())) return;
+    if (pressed_) {
         end_ = event->position();
         if (!adjustmentStart_.isEmpty()) {
             adjustSelection(end_);
+            syncCanvasViewport();
         } else {
             dragging_ = dragging_ || qAbs(end_.x() - start_.x()) >= minimumDrag
                                   || qAbs(end_.y() - start_.y()) >= minimumDrag;
@@ -564,10 +350,8 @@ void RegionOverlay::mouseMoveEvent(QMouseEvent* event)
             setCursor(Qt::SizeHorCursor);
         } else if (edges) {
             setCursor(Qt::SizeVerCursor);
-        } else if (annotationTool_) {
-            if (annotationTool_ == AnnotationTool::Text) setCursor(Qt::IBeamCursor);
-            else if (annotationTool_ == AnnotationTool::Eraser) setCursor(Qt::OpenHandCursor);
-            else setCursor(Qt::CrossCursor);
+        } else if (canvas_->tool()) {
+            setCursor(canvas_->cursor());
         } else {
             setCursor(confirmed_.contains(event->position()) ? Qt::SizeAllCursor : Qt::CrossCursor);
         }
@@ -579,20 +363,7 @@ void RegionOverlay::mouseReleaseEvent(QMouseEvent* event)
     if (event->button() != Qt::LeftButton) {
         return;
     }
-    if (eraseGesture_) {
-        eraseAnnotationsTo(event->position());
-        auto gesture = std::exchange(eraseGesture_, std::nullopt);
-        if (!gesture->indices.isEmpty()) {
-            annotationUndo_.append(std::move(gesture->indices));
-            annotationsChanged();
-        }
-        return;
-    }
-    if (draft_ && draft_->tool != AnnotationTool::Text) {
-        updateAnnotation(event->position());
-        finishAnnotation();
-        return;
-    }
+    if (canvas_->release(event->position())) return;
     if (!pressed_) return;
 
     end_ = event->position();
@@ -609,7 +380,8 @@ void RegionOverlay::mouseReleaseEvent(QMouseEvent* event)
     hovered_ = windowAt(end_);
     const QRectF selected = wasDrag ? dragSelection() : hovered_;
     if (selected.width() < minimumDrag || selected.height() < minimumDrag) {
-        update();
+        if (confirmed_.isEmpty()) update();
+        else confirmSelection();
         return;
     }
 
@@ -666,16 +438,15 @@ void RegionOverlay::adjustSelection(QPointF position)
 
 void RegionOverlay::confirmSelection()
 {
+    syncCanvasViewport();
     placeToolbar();
-    annotationsChanged();
 }
 
 void RegionOverlay::selectRegion(QRectF region)
 {
     region = region.intersected(QRectF(rect()));
     if (region.width() < minimumDrag || region.height() < minimumDrag) return;
-    annotations_.clear();
-    annotationUndo_.clear();
+    canvas_->clear();
     hoverTimer_.stop();
     hoverWindow_ = -1;
     confirmed_ = region;
@@ -744,18 +515,12 @@ void RegionOverlay::placeToolbar()
 
 void RegionOverlay::placeAnnotationOptions(const QRect& workArea)
 {
-    if (!annotationTool_ || annotationTool_ == AnnotationTool::Eraser) {
+    if (!canvas_->tool()) {
         annotationOptions_->hide();
         return;
     }
 
-    const auto margins = annotationOptionsLayout_->contentsMargins();
-    const int horizontalWidth = margins.left() + margins.right() + 2 * annotationOptions_->frameWidth()
-        + annotationOptionsLayout_->spacing() + annotationColors_->sizeHint().width()
-        + annotationSizeControls_->sizeHint().width();
-    const bool stackOptions = !annotationColors_->isHidden() && horizontalWidth > workArea.width();
-    annotationOptionsLayout_->setDirection(stackOptions ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
-    annotationOptions_->adjustSize();
+    canvas_->fitOptions(workArea.width());
     const QSize size = annotationOptions_->size();
     const QRect bar = toolbar_->geometry();
     int x = bar.x();
@@ -783,36 +548,14 @@ void RegionOverlay::placeAnnotationOptions(const QRect& workArea)
     annotationOptions_->raise();
 }
 
-void RegionOverlay::paintAnnotations(QPainter& painter, bool includeDraft) const
+void RegionOverlay::syncCanvasViewport()
 {
-    if (confirmed_.isEmpty()) return;
-
-    painter.save();
-    painter.setClipRect(confirmed_, Qt::IntersectClip);
-    painter.setFont(font());
-    for (const auto& annotation : annotations_) {
-        if (!annotation.erased) annotation.paint(painter);
-    }
-    if (includeDraft && draft_ && draft_->tool != AnnotationTool::Text) draft_->paint(painter);
-    painter.restore();
+    canvas_->setViewport(rect(), rect(), confirmed_);
 }
 
 QImage RegionOverlay::selectionImage() const
 {
-    const QRect crop = pixelBounds(confirmed_);
-    if (crop.isEmpty()) return {};
-
-    QImage image = screenImage_.copy(crop);
-    if (!annotations_.isEmpty()) {
-        image.setDevicePixelRatio(1);
-        QPainter painter(&image);
-        // Project overlay coordinates into the same native-pixel crop used for export.
-        painter.translate(-crop.x(), -crop.y());
-        painter.scale(qreal(screenImage_.width()) / width(), qreal(screenImage_.height()) / height());
-        paintAnnotations(painter, false);
-    }
-    image.setDevicePixelRatio(screenImage_.devicePixelRatio());
-    return image;
+    return confirmed_.isEmpty() ? QImage{} : canvas_->render(confirmed_);
 }
 
 ExportContext RegionOverlay::exportContext() const
@@ -821,197 +564,18 @@ ExportContext RegionOverlay::exportContext() const
     return {preferences_.screenshotCornerRadius, screen(), confirmed_};
 }
 
-int& RegionOverlay::currentAnnotationSize()
-{
-    switch (annotationTool_.value_or(AnnotationTool::Rectangle)) {
-    case AnnotationTool::Text: return textSize_;
-    case AnnotationTool::Number: return numberSize_;
-    case AnnotationTool::Mosaic: return mosaicSize_;
-    case AnnotationTool::Eraser: return eraserWidth_;
-    default: return lineWidth_;
-    }
-}
-
-void RegionOverlay::startAnnotation(QPointF position)
-{
-    draft_ = annotationStyle_;
-    draft_->tool = *annotationTool_;
-    draft_->start = draft_->end = position;
-    draft_->color = annotationColor_;
-    draft_->size = currentAnnotationSize();
-    draft_->dashed = draft_->tool == AnnotationTool::Rectangle && draft_->dashed;
-    if (annotationTool_ == AnnotationTool::Pen) draft_->points.append(position);
-    if (annotationTool_ == AnnotationTool::Number) {
-        int lastNumber = 0;
-        for (const auto& annotation : std::as_const(annotations_)) {
-            if (!annotation.erased && annotation.tool == AnnotationTool::Number && annotation.letters == draft_->letters) {
-                lastNumber = qMax(lastNumber, annotation.number);
-            }
-        }
-        draft_->number = lastNumber + 1;
-    }
-    if (annotationTool_ != AnnotationTool::Text) {
-        update();
-        return;
-    }
-
-    QFont inputFont = font();
-    inputFont.setPixelSize(textSize_);
-    inputFont.setBold(draft_->bold);
-    inputFont.setItalic(draft_->italic);
-    textEditor_->setFont(inputFont);
-    const int fieldHeight = QFontMetrics(inputFont).height() + 8;
-    const int right = qFloor(confirmed_.right());
-    const int left = qCeil(confirmed_.left());
-    const int top = qCeil(confirmed_.top());
-    const int x = qBound(left, qFloor(position.x()), qMax(left, right - 96));
-    const int y = qBound(top, qFloor(position.y()), qMax(top, qFloor(confirmed_.bottom()) - fieldHeight));
-    draft_->start = QPointF(x + 4, y + 4);
-    const QColor background = annotationColor_.lightness() > 158 ? QColor("#262626") : QColor("#ffffff");
-    // arch-guard: allow-dynamic-style
-    textEditor_->setStyleSheet(QStringLiteral("QLineEdit { color: %1; background: %2; border: 1px solid #34c759; padding: 0 3px; }")
-                               .arg(annotationColor_.name(), background.name()));
-    textEditor_->setGeometry(x, y, qMax(28, right - x), fieldHeight);
-    textEditor_->clear();
-    textEditor_->show();
-    textEditor_->raise();
-    textEditor_->setFocus(Qt::OtherFocusReason);
-}
-
-void RegionOverlay::updateAnnotation(QPointF position)
-{
-    draft_->end = QPointF(qBound(confirmed_.left(), position.x(), confirmed_.right()),
-                          qBound(confirmed_.top(), position.y(), confirmed_.bottom()));
-    if (draft_->tool == AnnotationTool::Pen && draft_->points.back() != draft_->end) {
-        draft_->points.append(draft_->end);
-    }
-    if (draft_->tool == AnnotationTool::Number) draft_->start = draft_->end;
-}
-
-void RegionOverlay::finishAnnotation()
-{
-    auto annotation = std::exchange(draft_, std::nullopt);
-    const QRectF bounds = QRectF(annotation->start, annotation->end).normalized();
-    if ((annotation->tool == AnnotationTool::Rectangle || annotation->tool == AnnotationTool::Mosaic)
-        && (bounds.width() < minimumDrag || bounds.height() < minimumDrag)) {
-        update();
-        return;
-    }
-    if (annotation->tool == AnnotationTool::Arrow && QLineF(annotation->start, annotation->end).length() < minimumDrag) {
-        update();
-        return;
-    }
-    if (annotation->tool == AnnotationTool::Mosaic) {
-        const QRect source = pixelBounds(bounds);
-        const QSize blocks(qBound(1, qCeil(bounds.width() / annotation->size), source.width()),
-                           qBound(1, qCeil(bounds.height() / annotation->size), source.height()));
-        annotation->mosaic = screenImage_.copy(source).scaled(blocks, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-        if (annotation->mosaic.isNull()) {
-            update();
-            return;
-        }
-    }
-    appendAnnotation(std::move(*annotation));
-    annotationsChanged();
-}
-
-void RegionOverlay::finishText(bool commit)
-{
-    if (!draft_ || draft_->tool != AnnotationTool::Text) return;
-
-    auto text = std::exchange(draft_, std::nullopt);
-    text->text = textEditor_->text();
-    const bool restoreFocus = textEditor_->hasFocus();
-    textEditor_->hide();
-    if (restoreFocus) setFocus(Qt::OtherFocusReason);
-    if (commit && !text->text.trimmed().isEmpty()) appendAnnotation(std::move(*text));
-    annotationsChanged();
-}
-
-bool RegionOverlay::eventFilter(QObject* watched, QEvent* event)
-{
-    if (watched == textEditor_ && (event->type() == QEvent::ShortcutOverride || event->type() == QEvent::KeyPress)) {
-        auto* key = static_cast<QKeyEvent*>(event);
-        const bool escape = key->key() == Qt::Key_Escape;
-        if (event->type() == QEvent::ShortcutOverride &&
-            (escape || key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter)) {
-            event->accept();
-            return true;
-        }
-        if (event->type() == QEvent::KeyPress && escape) {
-            finishText(false);
-            return true;
-        }
-    }
-    return QWidget::eventFilter(watched, event);
-}
-
-void RegionOverlay::appendAnnotation(CaptureAnnotation annotation)
-{
-    annotations_.append(std::move(annotation));
-    annotationUndo_.emplaceBack();
-}
-
-void RegionOverlay::eraseAnnotationsTo(QPointF position)
-{
-    const QPointF previous = std::exchange(eraseGesture_->position, position);
-    QPainterPath sweep;
-    if (previous == position) {
-        sweep.addEllipse(position, eraserWidth_ / 2.0, eraserWidth_ / 2.0);
-    } else {
-        QPainterPath line(previous);
-        line.lineTo(position);
-        QPainterPathStroker eraser;
-        eraser.setWidth(eraserWidth_);
-        eraser.setCapStyle(Qt::RoundCap);
-        sweep = eraser.createStroke(line);
-    }
-    QPainterPath clip;
-    clip.addRect(confirmed_);
-    sweep = sweep.intersected(clip);
-    const qsizetype before = eraseGesture_->indices.size();
-    for (qsizetype index = 0; index < annotations_.size(); ++index) {
-        auto& annotation = annotations_[index];
-        if (!annotation.erased && annotation.hitArea(font()).intersects(sweep)) {
-            annotation.erased = true;
-            eraseGesture_->indices.append(index);
-        }
-    }
-    if (eraseGesture_->indices.size() != before) update();
-}
-
-void RegionOverlay::undoAnnotation()
-{
-    if (confirmed_.isEmpty() || pressed_ || draft_ || eraseGesture_
-        || textEditor_->hasFocus() || annotationUndo_.isEmpty()) return;
-    const auto erased = annotationUndo_.takeLast();
-    if (erased.isEmpty()) annotations_.removeLast();
-    else {
-        for (qsizetype index : erased) annotations_[index].erased = false;
-    }
-    annotationsChanged();
-}
-
-void RegionOverlay::annotationsChanged()
-{
-    undoAction_->setEnabled(!annotationUndo_.isEmpty());
-    update();
-}
-
 void RegionOverlay::copySelection()
 {
-    if (!saveDialog_ && !confirmed_.isEmpty() && !pressed_ && !eraseGesture_
-        && (!draft_ || draft_->tool == AnnotationTool::Text)) {
-        finishText();
+    if (!saveDialog_ && !confirmed_.isEmpty() && !pressed_ && !canvas_->dragging()) {
+        canvas_->finishText();
         if (ExportService::copyImage(selectionImage(), exportContext())) close();
     }
 }
 
 void RegionOverlay::saveSelection()
 {
-    if (saveDialog_ || confirmed_.isEmpty() || pressed_ || eraseGesture_
-        || (draft_ && draft_->tool != AnnotationTool::Text)) return;
-    finishText();
+    if (saveDialog_ || confirmed_.isEmpty() || pressed_ || canvas_->dragging()) return;
+    canvas_->finishText();
 
     auto* dialog = new QFileDialog(this, QStringLiteral("保存截图"));
     dialog->setAttribute(Qt::WA_DeleteOnClose);
@@ -1053,7 +617,7 @@ void RegionOverlay::closeEvent(QCloseEvent* event)
         saveDialog_.clear();
         dialog->reject();
     }
-    draft_.reset();
+    canvas_->clear();
     auto finished = std::exchange(finished_, {});
     if (finished) {
         finished();

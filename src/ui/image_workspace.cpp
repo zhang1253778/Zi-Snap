@@ -5,10 +5,13 @@
 #include "imaging/coordinate_mapper.h"
 #include "imaging/export_service.h"
 #include "imaging/image_io.h"
+#include "text_tools.h"
+#include "widgets/annotation_canvas.h"
 
 #include <QApplication>
 #include <QContextMenuEvent>
 #include <QFileDialog>
+#include <QFrame>
 #include <QLabel>
 #include <QMenu>
 #include <QMouseEvent>
@@ -25,6 +28,22 @@
 
 namespace {
 
+class WorkspacePicture final : public QLabel
+{
+public:
+    AnnotationCanvas* canvas = nullptr;
+
+protected:
+    void paintEvent(QPaintEvent* event) override
+    {
+        QLabel::paintEvent(event);
+        if (canvas) {
+            QPainter painter(this);
+            canvas->paint(painter);
+        }
+    }
+};
+
 class ImageWorkspace final : public QWidget
 {
 public:
@@ -37,7 +56,7 @@ public:
         setObjectName(pin_ ? QStringLiteral("pinnedImage") : QStringLiteral("imageEditor"));
         auto* layout = new QVBoxLayout(this);
         layout->setContentsMargins(pin_ ? 0 : 12, pin_ ? 0 : 12, pin_ ? 0 : 12, pin_ ? 0 : 12);
-        picture_ = new QLabel;
+        picture_ = new WorkspacePicture;
         picture_->setObjectName(QStringLiteral("workspaceImage"));
         picture_->setAlignment(Qt::AlignCenter);
         picture_->setAccessibleName(QStringLiteral("图像预览"));
@@ -66,17 +85,33 @@ public:
             cropButton_ = add(QStringLiteral("裁剪"), [this] { setCropping(!cropping_); });
             cropButton_->setCheckable(true);
             add(QStringLiteral("旋转 90°"), [this] {
-                if (!image_.isNull()) replace(image_.transformed(QTransform().rotate(90)));
+                transform([](const QImage& image) { return image.transformed(QTransform().rotate(90)); });
             });
             add(QStringLiteral("水平翻转"), [this] {
-                if (!image_.isNull()) replace(image_.transformed(QTransform().scale(-1, 1)));
+                transform([](const QImage& image) { return image.transformed(QTransform().scale(-1, 1)); });
             });
             undo_ = add(QStringLiteral("撤销"), &ImageWorkspace::undo);
             new QShortcut(QKeySequence::Undo, this, [this] { undo(); }, Qt::WidgetWithChildrenShortcut);
             tools->addStretch();
+            ocr_ = add(QStringLiteral("OCR 文字识别"), [this] {
+                auto image = renderedImage();
+                if (!image.isNull()) showTextTools(std::move(image), false);
+            });
             add(QStringLiteral("复制"), [this] { copy(); });
             add(QStringLiteral("保存"), [this] { chooseFile(true); });
             layout->addLayout(tools);
+            auto* annotationBar = new QWidget(this);
+            auto* annotationTools = new QHBoxLayout(annotationBar);
+            annotationTools->setContentsMargins(0, 0, 0, 0);
+            auto* options = new QFrame(this);
+            canvas_ = new AnnotationCanvas(*picture_, image_, *annotationTools, *options);
+            picture_->canvas = canvas_;
+            picture_->setFocusPolicy(Qt::StrongFocus);
+            annotationTools->addStretch();
+            layout->addWidget(annotationBar);
+            layout->addWidget(options);
+            connect(canvas_, &AnnotationCanvas::changed, this, &ImageWorkspace::updateUndo);
+            connect(canvas_, &AnnotationCanvas::toolChanged, this, [this] { setCropping(false); });
             auto* scroll = new QScrollArea;
             scroll->setAlignment(Qt::AlignCenter);
             scroll->setWidget(picture_);
@@ -122,7 +157,20 @@ protected:
             refresh();
             return true;
         }
-        if (!pin_ && !cropping_) return false;
+        if (!pin_ && !cropping_) {
+            if (event->type() == QEvent::MouseButtonPress) {
+                const auto* mouse = static_cast<QMouseEvent*>(event);
+                return mouse->button() == Qt::LeftButton && canvas_->press(mouse->position());
+            }
+            if (event->type() == QEvent::MouseMove) {
+                return canvas_->move(static_cast<QMouseEvent*>(event)->position());
+            }
+            if (event->type() == QEvent::MouseButtonRelease) {
+                const auto* mouse = static_cast<QMouseEvent*>(event);
+                return mouse->button() == Qt::LeftButton && canvas_->release(mouse->position());
+            }
+            return false;
+        }
         if (event->type() == QEvent::MouseButtonPress) {
             const auto* mouse = static_cast<QMouseEvent*>(event);
             if (mouse->button() != Qt::LeftButton) return false;
@@ -148,7 +196,9 @@ protected:
             if (mouse->button() != Qt::LeftButton) return false;
             const QRect crop = QRect(cropStart_, mouse->position().toPoint()).normalized().intersected(picture_->rect());
             if (crop.width() >= 3 && crop.height() >= 3) {
-                replace(image_.copy(CoordinateMapper::toImagePixels(crop, picture_->rect(), image_.size())));
+                transform([this, crop](const QImage& image) {
+                    return CoordinateMapper::cropImage(image, crop, picture_->rect());
+                });
             }
             setCropping(false);
             return true;
@@ -159,9 +209,10 @@ protected:
 private:
     void setCropping(bool active)
     {
+        if (active && canvas_->tool()) canvas_->setTool(std::nullopt);
         cropping_ = active && !image_.isNull();
         cropButton_->setChecked(cropping_);
-        picture_->setCursor(cropping_ ? Qt::CrossCursor : Qt::ArrowCursor);
+        picture_->setCursor(cropping_ ? Qt::CrossCursor : canvas_->cursor());
         if (cropBand_) cropBand_->hide();
     }
 
@@ -181,30 +232,59 @@ private:
         }
         if (pin_) adjustSize();
         else {
-            undo_->setEnabled(!history_.isEmpty());
+            canvas_->setViewport(QRectF(QPointF(), image_.deviceIndependentSize()), picture_->rect(), picture_->rect());
+            picture_->update();
+            updateUndo();
             cropButton_->setEnabled(!image_.isNull());
+            ocr_->setEnabled(!image_.isNull());
             status_->setText(image_.isNull() ? QString{} : QStringLiteral("%1 × %2").arg(image_.width()).arg(image_.height()));
         }
     }
 
-    void replace(QImage image)
+    void updateUndo()
     {
-        image.setDevicePixelRatio(image_.devicePixelRatio());
-        if (!image_.isNull()) {
-            if (history_.size() >= 12) history_.removeFirst();
-            history_.append(image_);
-        }
-        image_ = std::move(image);
+        undo_->setEnabled(canvas_->canUndo() || !history_.isEmpty());
+    }
+
+    void remember(const QImage& image)
+    {
+        if (history_.size() >= 12) history_.removeFirst();
+        history_.append(image);
+    }
+
+    template <typename Transform>
+    void transform(Transform operation)
+    {
+        if (image_.isNull() || canvas_->dragging()) return;
+        canvas_->finishText();
+        const bool bake = canvas_->canUndo();
+        const QImage baked = bake ? canvas_->render() : image_;
+        auto transformed = operation(baked);
+        if (transformed.isNull()) return;
+        transformed.setDevicePixelRatio(baked.devicePixelRatio());
+        if (bake) remember(image_);
+        remember(baked);
+        image_ = std::move(transformed);
+        canvas_->clear();
         refresh();
+    }
+
+    QImage renderedImage()
+    {
+        if (!canvas_) return image_;
+        if (canvas_->dragging()) return {};
+        canvas_->finishText();
+        return canvas_->render();
     }
 
     void copy()
     {
-        ExportService::copyImage(image_);
+        ExportService::copyImage(renderedImage());
     }
 
     void undo()
     {
+        if (canvas_->editingText() || canvas_->dragging() || canvas_->undo()) return;
         if (history_.isEmpty()) return;
         image_ = history_.takeLast();
         refresh();
@@ -212,7 +292,7 @@ private:
 
     void chooseFile(bool save)
     {
-        if (save && image_.isNull()) return;
+        if (save && (image_.isNull() || (canvas_ && canvas_->dragging()))) return;
         auto* dialog = new QFileDialog(this, save ? QStringLiteral("保存图片") : QStringLiteral("打开图片"), screenshotDirectory());
         dialog->setAttribute(Qt::WA_DeleteOnClose);
         dialog->setNameFilter(save ? ImageIO::pngFilter() : ImageIO::openFilter());
@@ -225,7 +305,7 @@ private:
         connect(dialog, &QFileDialog::fileSelected, this, [this, save](const QString& path) {
             if (save) {
                 const auto preferences = CapturePreferences::load();
-                if (ExportService::savePng(path, image_, preferences, {.cornerRadius = preferences.screenshotCornerRadius})) {
+                if (ExportService::savePng(path, renderedImage(), preferences, {.cornerRadius = preferences.screenshotCornerRadius})) {
                     if (status_) status_->setText(QStringLiteral("图片已保存"));
                     return;
                 }
@@ -238,6 +318,7 @@ private:
                     return;
                 }
                 history_.clear();
+                canvas_->clear();
                 image_ = std::move(image);
                 setCropping(false);
                 refresh();
@@ -249,10 +330,12 @@ private:
     QImage image_;
     QList<QImage> history_;
     bool pin_;
-    QLabel* picture_;
+    WorkspacePicture* picture_;
+    AnnotationCanvas* canvas_ = nullptr;
     QLabel* status_ = nullptr;
     QPushButton* cropButton_ = nullptr;
     QPushButton* undo_ = nullptr;
+    QPushButton* ocr_ = nullptr;
     QRubberBand* cropBand_ = nullptr;
     QSize baseSize_;
     QPoint dragOffset_;

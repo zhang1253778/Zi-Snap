@@ -60,11 +60,6 @@ PARAMETER_TYPE = re.compile(rf"\s*(?:(?:const|volatile)\s+)*({CPP_NAME})")
 TYPE_DECLARATION = re.compile(rf"({CPP_NAME})[\s*&]+([a-zA-Z_]\w*)\s*(?=[,;)=\{{])")
 INTEGER_COORDINATE = re.compile(r"[+-]?\s*\d+")
 RECORDING_FACTORY = re.compile(r"\b(?:createRecording|createVideoRecording)\b")
-# Each exception belongs to one physical call site.
-EXISTING_IMAGE_COPIES = {
-    "image_workspace.cpp": {(151, "image_.copy(CoordinateMapper::toImagePixels(crop,picture_->rect(),image_.size()))")},
-    "region_overlay.cpp": {(805, "screenImage_.copy(crop)"), (908, "screenImage_.copy(source)")},
-}
 
 
 def blank(text):
@@ -340,7 +335,6 @@ def violations(source, module, headers, *, theme_manager=False, ui_file=None, pi
                 and not whole_painter_member(code, match, aliases)
             ):
                 yield physical_line(match.start()), match[0]
-        allowed_copies = set(EXISTING_IMAGE_COPIES.get(ui_file, ()))
         pixmap_names = {"QPixmap", *PIXMAP_DECLARATION.findall(code)}
         functions = defaultdict(set)
         functions["QPixmap::fromImage"].add((("QImage", "Qt::ImageConversionFlags"), 1, "QPixmap", ""))
@@ -356,11 +350,7 @@ def violations(source, module, headers, *, theme_manager=False, ui_file=None, pi
                 continue
             line = physical_line(match.start(1))
             if match[1] == "copy":
-                call_site = (line, "".join(code[match.start():args[-1][1] + 1].split()))
-                if call_site in allowed_copies:
-                    allowed_copies.remove(call_site)
-                else:
-                    yield line, "copy("
+                yield line, "copy("
             elif match[1] == "drawPixmap":
                 if len(args) not in (2, 5) and not (
                     len(args) == 3 and whole_pixmap_coordinates(code, args, pixmap_names, functions, declared_types, aliases)
@@ -517,15 +507,9 @@ def check_samples(rules):
          "    painter.drawPixmap(x, y, pm); painter.QPainter::drawPixmap(0, 1, pm);\n}"),
         ("widgets/capture_frame.cpp", "painter.drawPixmap(x, y, QPixmap{size});"),
         ("widgets/capture_frame.cpp", "auto pm = QPixmap::fromImage(image); painter.drawPixmap(x, y, pm);"),
-        ("image_workspace.cpp", "\n" * 150
-         + "image_.copy(CoordinateMapper::toImagePixels(crop, picture_->rect(), image_.size()));"),
-        ("region_overlay.cpp", "\n" * 804 + "screenImage_.copy(crop);" + "\n" * 103 + "screenImage_.copy(source);"),
     ):
         if list(violations(source, *rules["ui"], ui_file=path)):
             sys.exit(f"Architecture guard rejected existing UI usage in {path}: {source}")
-    copies = "\n" * 803 + "screenImage_.copy(crop);\nscreenImage_.copy(crop); screenImage_.copy(crop);\n"
-    if list(violations(copies, *rules["ui"], ui_file="region_overlay.cpp")) != [(804, "copy("), (805, "copy(")]:
-        sys.exit("Architecture guard accepted a duplicate of an allowlisted copy")
     with TemporaryDirectory() as directory:
         root = Path(directory) / "src"
         ui = root / "ui"
