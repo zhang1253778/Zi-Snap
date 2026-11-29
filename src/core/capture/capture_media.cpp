@@ -29,12 +29,6 @@ namespace {
 constexpr quint32 aviHeaderBytes = 224;
 constexpr quint32 aviIndexEntryBytes = 16;
 
-int writeGifBytes(void* context, const uint8_t* bytes, size_t size)
-{
-    auto& file = *static_cast<QFile*>(context);
-    return file.write(reinterpret_cast<const char*>(bytes), qsizetype(size)) == qsizetype(size) ? 0 : -1;
-}
-
 struct FrameMatch
 {
     int shift;
@@ -110,7 +104,7 @@ FrameMatch matchFrames(const QImage& previous, const QImage& next)
 
 } // namespace
 
-bool VideoRecording::copyStagedFile(const QString& sourcePath, const QString& destinationPath)
+bool VideoRecording::copyStagedFile(const QString& sourcePath, const QString& destinationPath, QByteArrayView tail)
 {
     QFile source(sourcePath);
     QSaveFile output(destinationPath);
@@ -120,7 +114,7 @@ bool VideoRecording::copyStagedFile(const QString& sourcePath, const QString& de
         const auto size = source.read(buffer.data(), buffer.size());
         if (size <= 0 || output.write(buffer.constData(), size) != size) return false;
     }
-    return output.commit();
+    return (tail.isEmpty() || output.write(tail.data(), tail.size()) == tail.size()) && output.commit();
 }
 
 GifRecording::GifRecording(QSize size, int fps)
@@ -131,8 +125,17 @@ GifRecording::GifRecording(QSize size, int fps)
         || !stagingFile_.open(QIODevice::WriteOnly | QIODevice::Unbuffered)) return;
 
     CGIFrgb_Config config{};
-    config.pWriteFn = writeGifBytes;
-    config.pContext = &stagingFile_;
+    config.pWriteFn = [](void* context, const uint8_t* bytes, size_t size) {
+        auto& recording = *static_cast<GifRecording*>(context);
+        const auto data = reinterpret_cast<const char*>(bytes);
+        const auto length = qsizetype(size);
+        if (recording.encodedTail_) {
+            recording.encodedTail_->append(data, length);
+            return 0;
+        }
+        return recording.stagingFile_.write(data, length) == length ? 0 : -1;
+    };
+    config.pContext = this;
     config.width = quint16(size_.width());
     config.height = quint16(size_.height());
     config.attrFlags = CGIF_ATTR_IS_ANIMATED;
@@ -162,7 +165,7 @@ bool GifRecording::appendFrame(const QImage& frame, int delayCentiseconds)
 
 bool GifRecording::add(const QImage& frame, qint64 timestampMs)
 {
-    if (!writer_ || finished_ || frame.size() != size_) return false;
+    if (!writer_ || frame.size() != size_) return false;
     if (!pendingFrame_.isNull()) {
         const int delay = qRound((timestampMs - pendingTimestampMs_) / 10.0);
         if (!appendFrame(pendingFrame_, delay)) return false;
@@ -175,16 +178,20 @@ bool GifRecording::add(const QImage& frame, qint64 timestampMs)
 
 bool GifRecording::save(const QString& path)
 {
-    if (!finished_) {
+    if (!encodedTail_) {
         if (!writer_ || !frames_) return false;
+        // Closing cgif consumes the encoder. Keep its final bytes available for every export attempt.
+        encodedTail_.emplace();
         const bool added = appendFrame(pendingFrame_, qRound(100.0 / fps_));
         const bool closed = cgif_rgb_close(writer_) == CGIF_OK;
         writer_ = nullptr;
         stagingFile_.close();
-        if (!added || !closed) return false;
-        finished_ = true;
+        if (!added || !closed) {
+            encodedTail_.reset();
+            return false;
+        }
     }
-    return copyStagedFile(stagingFile_.fileName(), path);
+    return copyStagedFile(stagingFile_.fileName(), path, *encodedTail_);
 }
 
 LongImage::Append LongImage::append(const QImage& frame)
@@ -234,9 +241,11 @@ QImage LongImage::image(QSize bounds) const
     painter.scale(qreal(target.width()) / size.width(), qreal(target.height()) / size.height());
     int y = 0;
     for (const auto& strip : strips_) {
-        painter.drawImage(0, y, strip);
+        painter.drawImage(QRect(0, y, strip.width(), strip.height()), strip, strip.rect());
         y += strip.height();
     }
+    painter.end();
+    if (bounds.isEmpty()) result.setDevicePixelRatio(strips_.first().devicePixelRatio());
     return result;
 }
 

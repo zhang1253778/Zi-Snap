@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QByteArrayView>
 #include <QFile>
 #include <QImage>
 #include <QList>
@@ -38,7 +39,7 @@ public:
     virtual void stopAudio() {}
 
 protected:
-    static bool copyStagedFile(const QString& sourcePath, const QString& destinationPath);
+    static bool copyStagedFile(const QString& sourcePath, const QString& destinationPath, QByteArrayView tail = {});
 };
 
 std::unique_ptr<VideoRecording> createVideoRecording(RecordingFormat format, QSize size, int fps,
@@ -99,7 +100,7 @@ private:
     qint64 pendingTimestampMs_ = -1;
     QImage pendingFrame_;
     st_cgif_rgb* writer_ = nullptr;
-    bool finished_ = false;
+    std::optional<QByteArray> encodedTail_;
 };
 
 class LongImage

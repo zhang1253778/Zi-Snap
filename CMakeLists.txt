@@ -22,6 +22,7 @@ add_library(zisnap_core STATIC
     src/core/actions/action_registry.cpp
     src/core/annotation/capture_annotation.cpp
     src/core/capture/capture_media.cpp
+    src/core/capture/capture_session_controller.cpp
     src/core/config/capture_history.cpp
     src/core/config/capture_preferences.cpp
     src/core/imaging/coordinate_mapper.cpp
@@ -33,6 +34,7 @@ add_library(zisnap_core STATIC
 )
 target_include_directories(zisnap_core PUBLIC src/core)
 target_link_libraries(zisnap_core PUBLIC Qt6::Core Qt6::Gui PRIVATE Qt6::Network zisnap_cgif)
+set_target_properties(zisnap_core PROPERTIES AUTOMOC ON)
 
 add_library(zisnap_platform STATIC
     src/platform/capture_recording.cpp
