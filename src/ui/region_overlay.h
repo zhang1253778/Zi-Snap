@@ -1,7 +1,9 @@
 #pragma once
 
+#include "annotation/annotation_document.h"
 #include "config/capture_preferences.h"
 #include "platform/screen_capture.h"
+#include "vision/qrcode_service.h"
 
 #include <QFutureWatcher>
 #include <QImage>
@@ -18,6 +20,8 @@ class QScreen;
 class QFrame;
 class QHBoxLayout;
 class QToolButton;
+class QPushButton;
+class QrResultCard;
 class QFileDialog;
 class ThemeManager;
 class AnnotationCanvas;
@@ -31,6 +35,7 @@ public:
     RegionOverlay(ThemeManager& themes, QScreen& screen, QImage image, QList<QRectF> windows,
                   const CapturePreferences& preferences, std::function<void()> finished,
                   ElementLookup findElement = {}, bool demo = false);
+    ~RegionOverlay() override;
     void selectRegion(QRectF region);
     using ToolHandler = std::function<void(CaptureTool, QImage, QRectF)>;
     void enableTools(ToolHandler handler);
@@ -62,6 +67,10 @@ private:
     void placeToolbar();
     void placeAnnotationOptions(const QRect& workArea);
     void syncCanvasViewport();
+    void invalidateQr();
+    void scanQrSelection();
+    void showQrResults(const QList<QrCodeResult>& results);
+    void toggleQrCard();
     void useTool(CaptureTool tool);
     QImage selectionImage() const;
     ExportContext exportContext() const;
@@ -71,6 +80,7 @@ private:
 
     ThemeManager& themes_;
     QImage screenImage_;
+    AnnotationDocument annotations_;
     QList<QRectF> windows_;
     ElementLookup findElement_;
     std::function<void()> finished_;
@@ -87,6 +97,9 @@ private:
     QFrame* toolbarDivider_;
     QFrame* annotationOptions_;
     AnnotationCanvas* canvas_;
+    QrCodeService qrScanner_{this};
+    QPushButton* qrBadge_ = nullptr;
+    QrResultCard* qrCard_ = nullptr;
     CapturePreferences::ToolbarAlignment toolbarAlignment_;
     QPointer<QFileDialog> saveDialog_;
     CapturePreferences preferences_;

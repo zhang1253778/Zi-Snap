@@ -18,6 +18,17 @@ TranslationService::TranslationService() : network_(new QNetworkAccessManager(th
 {
 }
 
+const QList<TranslationService::TargetLanguage>& TranslationService::targetLanguages()
+{
+    static const QList<TargetLanguage> languages{
+        {QStringLiteral("中文"), QStringLiteral("zh")}, {QStringLiteral("英语"), QStringLiteral("en")},
+        {QStringLiteral("日语"), QStringLiteral("ja")}, {QStringLiteral("韩语"), QStringLiteral("ko")},
+        {QStringLiteral("法语"), QStringLiteral("fr")}, {QStringLiteral("德语"), QStringLiteral("de")},
+        {QStringLiteral("西班牙语"), QStringLiteral("es")},
+    };
+    return languages;
+}
+
 QString TranslationService::savedEndpoint()
 {
     return QSettings().value(endpointKey).toString();

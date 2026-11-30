@@ -1,4 +1,5 @@
 #include "platform/screen_capture.h"
+#include "imaging/coordinate_mapper.h"
 
 #include <QElapsedTimer>
 #include <QGuiApplication>
@@ -122,7 +123,7 @@ QRect monitorFrame(HMONITOR monitor)
 struct WindowScan
 {
     QRect monitor;
-    QSize logicalSize;
+    QTransform toLogical;
     QList<QRectF> windows;
     QList<HWND> handles;
 };
@@ -140,11 +141,9 @@ BOOL CALLBACK appendWindow(HWND hwnd, LPARAM data)
     if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked)
         return TRUE;
 
-    const QRect local = windowFrame(hwnd).intersected(scan.monitor).translated(-scan.monitor.topLeft());
-    if (!local.isEmpty()) {
-        const qreal sx = qreal(scan.logicalSize.width()) / scan.monitor.width();
-        const qreal sy = qreal(scan.logicalSize.height()) / scan.monitor.height();
-        scan.windows.append(QRectF(local.x() * sx, local.y() * sy, local.width() * sx, local.height() * sy));
+    const QRect bounds = windowFrame(hwnd).intersected(scan.monitor);
+    if (!bounds.isEmpty()) {
+        scan.windows.append(scan.toLogical.mapRect(QRectF(bounds)));
         scan.handles.append(hwnd);
     }
     return TRUE;
@@ -161,13 +160,12 @@ CaptureTarget focusedCaptureTarget()
     if (owner == GetCurrentProcessId()) return {};
     const HMONITOR monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONULL);
     const QRect monitorBounds = monitorFrame(monitor);
-    const QRect local = windowFrame(window).intersected(monitorBounds).translated(-monitorBounds.topLeft());
-    if (local.isEmpty()) return {};
+    const QRect bounds = windowFrame(window).intersected(monitorBounds);
+    if (bounds.isEmpty()) return {};
     for (auto* screen : QGuiApplication::screens()) {
         if (monitorFor(*screen) != monitor) continue;
-        const qreal sx = qreal(screen->size().width()) / monitorBounds.width();
-        const qreal sy = qreal(screen->size().height()) / monitorBounds.height();
-        return {screen, QRectF(local.x() * sx, local.y() * sy, local.width() * sx, local.height() * sy)};
+        const auto toLogical = CoordinateMapper::between(monitorBounds, QRectF(QPointF(), screen->size()));
+        return {screen, toLogical.mapRect(QRectF(bounds))};
     }
     return {};
 }
@@ -197,8 +195,11 @@ void captureScreen(QScreen& screen, QObject&, bool findWindows,
 {
     const QRect geometry = screen.geometry();
     const HMONITOR monitor = monitorFor(screen);
-    WindowScan scan{monitorFrame(monitor), geometry.size()};
-    if (findWindows && !scan.monitor.isEmpty()) EnumWindows(appendWindow, reinterpret_cast<LPARAM>(&scan));
+    WindowScan scan{monitorFrame(monitor)};
+    if (findWindows && !scan.monitor.isEmpty()) {
+        scan.toLogical = CoordinateMapper::between(scan.monitor, QRectF(QPointF(), geometry.size()));
+        EnumWindows(appendWindow, reinterpret_cast<LPARAM>(&scan));
+    }
 
     QImage image = screen.grabWindow(0).toImage();
     if (image.isNull()) {
@@ -207,14 +208,10 @@ void captureScreen(QScreen& screen, QObject&, bool findWindows,
     }
     ElementLookup findElement;
     if (findElements && !scan.handles.isEmpty()) {
-        const qreal sx = qreal(scan.logicalSize.width()) / scan.monitor.width();
-        const qreal sy = qreal(scan.logicalSize.height()) / scan.monitor.height();
-        findElement = [handles = std::move(scan.handles), origin = scan.monitor.topLeft(), sx, sy]
+        findElement = [handles = std::move(scan.handles), toLogical = scan.toLogical, toPhysical = scan.toLogical.inverted()]
             (qsizetype window, QPointF position) {
-                const QRectF bounds = elementBounds(handles[window], origin + QPointF(position.x() / sx, position.y() / sy));
-                if (bounds.isEmpty()) return QRectF{};
-                return QRectF((bounds.x() - origin.x()) * sx, (bounds.y() - origin.y()) * sy,
-                              bounds.width() * sx, bounds.height() * sy);
+                const QRectF bounds = elementBounds(handles[window], toPhysical.map(position));
+                return bounds.isEmpty() ? QRectF{} : toLogical.mapRect(bounds);
             };
     }
     finished({.image = std::move(image), .windows = std::move(scan.windows), .findElement = std::move(findElement)});

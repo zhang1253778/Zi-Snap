@@ -1,3 +1,4 @@
+#include "application_menu.h"
 #include "config/capture_history.h"
 #include "config/capture_preferences.h"
 #include "capture_session.h"
@@ -16,14 +17,12 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QFile>
-#include <QFileInfo>
 #include <QImage>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPluginLoader>
 #include <QPointer>
 #include <QScreen>
-#include <QSystemTrayIcon>
 #include <QTimer>
 #include <QUrl>
 
@@ -32,12 +31,6 @@
 #include <optional>
 #include <string_view>
 #include <utility>
-
-#ifdef Q_OS_MACOS
-#include "macos/menu_bar_macos.h"
-#include <Carbon/Carbon.h>
-#include <mach-o/dyld.h>
-#endif
 
 namespace {
 
@@ -53,26 +46,13 @@ public:
                     [this](bool suspended) { suspendShortcuts(suspended); })
     {
         const auto icon = snowAirIcon(L'\ue636', 24, QColor("#34c759"));
-        menu_.setObjectName(QStringLiteral("ziSnapTrayMenu"));
-        populateMenu(menu_);
-#ifdef Q_OS_MACOS
-        menuBarIcon_.emplace(icon, menu_, [this] {
-            if (!showRecordingControls()) startCapture();
+        applicationMenu_.emplace(icon, [this](QMenu& menu) { populateMenu(menu); }, [this](ApplicationMenu::Activation action) {
+            using Activation = ApplicationMenu::Activation;
+            if (action != Activation::Capture && showRecordingControls()) return;
+            if (action == Activation::Reopen) showSettings();
+            else startCapture();
         });
-        trayAvailable_ = menuBarIcon_->isAvailable();
-        dockMenu_.setObjectName(QStringLiteral("ziSnapDockMenu"));
-        populateMenu(dockMenu_);
-        dockMenu_.setAsDockMenu();
-#else
-        trayAvailable_ = QSystemTrayIcon::isSystemTrayAvailable();
-        tray_.setIcon(icon);
-        tray_.setToolTip(QStringLiteral("Zi-Snap"));
-        tray_.setContextMenu(&menu_);
-        connect(&tray_, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason) {
-            if (reason == QSystemTrayIcon::Trigger) startCapture();
-        });
-        tray_.show();
-#endif
+        trayAvailable_ = applicationMenu_->isAvailable();
         QApplication::setQuitOnLastWindowClosed(!trayAvailable_);
 
         captureTimeout_.setSingleShot(true);
@@ -90,26 +70,7 @@ public:
         }
         refreshShortcutStatus();
 
-#ifdef Q_OS_MACOS
-        QTimer::singleShot(0, this, [this] {
-            AEGetEventHandler(kCoreEventClass, kAEReopenApplication, &previousReopen_, &previousRefcon_, false);
-            reopenInstalled_ = AEInstallEventHandler(kCoreEventClass, kAEReopenApplication, reopenFromDock,
-                                                      reinterpret_cast<SRefCon>(this), false) == noErr;
-            showSettings();
-        });
-#else
-        if (!trayAvailable_) showSettings();
-#endif
-    }
-
-    ~ZiSnapApplication() override
-    {
-#ifdef Q_OS_MACOS
-        if (reopenInstalled_ && AERemoveEventHandler(kCoreEventClass, kAEReopenApplication,
-                                                     reopenFromDock, false) == noErr && previousReopen_) {
-            AEInstallEventHandler(kCoreEventClass, kAEReopenApplication, previousReopen_, previousRefcon_, false);
-        }
-#endif
+        if (applicationMenu_->showSettingsAtStartup()) QTimer::singleShot(0, this, &ZiSnapApplication::showSettings);
     }
 
 private:
@@ -151,17 +112,6 @@ private:
         case ActionId::Count: Q_UNREACHABLE();
         }
     }
-
-#ifdef Q_OS_MACOS
-    static OSErr reopenFromDock(const AppleEvent*, AppleEvent*, SRefCon context)
-    {
-        auto* app = reinterpret_cast<ZiSnapApplication*>(context);
-        QTimer::singleShot(0, app, [app] {
-            if (!app->showRecordingControls()) app->showSettings();
-        });
-        return noErr;
-    }
-#endif
 
     SettingsWindow::ApplyResult apply(const CapturePreferences& next, SettingsWindow::Change change)
     {
@@ -408,52 +358,25 @@ private:
     ThemeManager themes_;
     std::array<std::optional<GlobalShortcut>, globalShortcutCount> shortcuts_;
     SettingsWindow settings_;
-    QMenu menu_;
-#ifdef Q_OS_MACOS
-    QMenu dockMenu_;
-    AEEventHandlerUPP previousReopen_ = nullptr;
-    SRefCon previousRefcon_ = 0;
-    bool reopenInstalled_ = false;
-    std::optional<MacMenuBarIcon> menuBarIcon_;
-#else
-    QSystemTrayIcon tray_;
-#endif
+    std::optional<ApplicationMenu> applicationMenu_;
 };
-
-#ifdef Q_OS_MACOS
-void addBundlePluginPath()
-{
-    uint32_t size = 0;
-    _NSGetExecutablePath(nullptr, &size);
-    QByteArray path(size, Qt::Uninitialized);
-    if (_NSGetExecutablePath(path.data(), &size) == 0) {
-        const QFileInfo executable(QFile::decodeName(path.constData()));
-        QCoreApplication::addLibraryPath(executable.canonicalPath() + QStringLiteral("/../PlugIns"));
-    }
-}
-#endif
 
 int checkRuntime(int argc, char* argv[])
 {
     QCoreApplication app(argc, argv);
-#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
-#if defined(Q_OS_MACOS)
-    const auto platformPlugin = QStringLiteral("platforms/libqcocoa.dylib");
-#else
-    const auto platformPlugin = QStringLiteral("platforms/qwindows.dll");
-#endif
-    QPluginLoader platform;
-    for (const auto& path : QCoreApplication::libraryPaths()) {
-        const auto file = QDir(path).filePath(platformPlugin);
-        if (!QFile::exists(file)) continue;
-        platform.setFileName(file);
-        if (platform.load()) break;
+    if (const auto platformPlugin = deployedPlatformPlugin(); !platformPlugin.isEmpty()) {
+        QPluginLoader platform;
+        for (const auto& path : QCoreApplication::libraryPaths()) {
+            const auto file = QDir(path).filePath(platformPlugin);
+            if (!QFile::exists(file)) continue;
+            platform.setFileName(file);
+            if (platform.load()) break;
+        }
+        if (!platform.isLoaded()) {
+            qCritical("Could not load the Qt platform plugin: %s", qPrintable(platform.errorString()));
+            return EXIT_FAILURE;
+        }
     }
-    if (!platform.isLoaded()) {
-        qCritical("Could not load the Qt platform plugin: %s", qPrintable(platform.errorString()));
-        return EXIT_FAILURE;
-    }
-#endif
     QImage sample(16, 16, QImage::Format_RGB32);
     sample.fill(Qt::white);
     QBuffer encoded;
@@ -469,9 +392,7 @@ int checkRuntime(int argc, char* argv[])
 
 int main(int argc, char* argv[])
 {
-#ifdef Q_OS_MACOS
-    addBundlePluginPath();
-#endif
+    configureBundlePluginPath();
     if (argc == 2 && std::string_view(argv[1]) == "--check-runtime") return checkRuntime(argc, argv);
 
     QApplication app(argc, argv);

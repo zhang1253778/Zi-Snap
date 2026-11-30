@@ -27,7 +27,6 @@
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QStringList>
-#include <QToolButton>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <QtConcurrentRun>
@@ -261,10 +260,9 @@ SettingsWindow::SettingsWindow(ThemeManager& themes, CapturePreferences preferen
     translate->addStretch();
 
     auto* keys = addPage(*pages_, QStringLiteral("系统按键"), QStringLiteral("截图工具内可用的快捷键"));
-    addRow(*keys, QStringLiteral("取消截图"), label(QStringLiteral("Esc"), "keyValue"));
-    addRow(*keys, QStringLiteral("复制选区"), label(QStringLiteral("Return"), "keyValue"));
-    addRow(*keys, QStringLiteral("撤销标注"), label(QKeySequence(QKeySequence::Undo).toString(QKeySequence::NativeText), "keyValue"));
-    addRow(*keys, QStringLiteral("保存选区"), label(QKeySequence(QKeySequence::Save).toString(QKeySequence::NativeText), "keyValue"));
+    for (const auto& shortcut : ActionRegistry::overlayShortcuts()) {
+        addRow(*keys, shortcut.name, label(shortcut.key.toString(shortcut.displayFormat), "keyValue"));
+    }
     keys->addStretch();
 
     auto* appearance = addPage(*pages_, QStringLiteral("外观设置"));

@@ -19,21 +19,21 @@
 
 ## 2. 架构分层红线（严格单向依赖）
 
-依赖方向仅允许：`src/app` → `src/ui` → (`src/core`, `src/platform`)，`src/platform` → `src/core`。
+`src/app` 是装配入口，可调用 `src/ui`、`src/core` 和 `src/platform`。`src/ui` 可调用核心服务和平台入口，`src/platform` 可调用 `src/core`。核心层不得反向依赖 UI、平台实现或应用入口。`src/internal` 只向核心与平台目标开放，测试可直接验证内部实现。
 
 ### `src/core/` 规则（`zisnap_core`）
 - **严禁依赖 `Qt6::Widgets`**，严禁包含任何 `<QWidget>`、`<QDialog>`、`<QMessageBox>`、`<QFileDialog>`。
-- 所有业务状态机、图像编解码、导出管线、坐标换算、标注模型、OCR/翻译调度、配置历史必须位于此层。
+- 所有业务状态机、图像编解码、导出管线、坐标换算、图像编辑与标注模型、OCR/翻译调度、配置历史必须位于此层。
 - 所有纯逻辑修改必须补充或更新 `tests/` 下的单元测试。
 
 ### `src/platform/` 规则（`zisnap_platform`）
-- 仅实现 `src/core/platform/` 定义的纯虚接口（屏幕采集、系统 OCR、原生音视频编码、全局热键、菜单栏适配）。
+- 实现 `src/core/platform/` 定义的采集函数和系统 OCR 接口，提供原生编码、热键和菜单栏等适配，以及录制工厂等装配入口。原生窗口和菜单适配可私有链接 `Qt6::Widgets`。
 - 禁止在平台实现文件中重复编写跨平台通用业务（例如：Tesseract 回退与错误拼接必须在 `src/core/text/ocr_service.*` 统一处理）。
 
 ### `src/ui/` 规则（`zisnap_ui`）
 - **仅允许**负责窗口布局、交互事件、信号槽转发和轻量视图状态。
 - **明令禁止在 `src/ui/` 中直接出现以下实现**：
-  1. 禁止直接调用 `QSaveFile`、`QImageWriter`、`QImageReader` 或编写图片保存/解码代码（必须走 `ImageIO` / `ExportService`）。
+  1. 禁止直接调用 `QSaveFile`、`QImageWriter`、`QImageReader`、`QImage::save()` 或编写图片保存/解码代码（必须走 `ImageIO` / `ExportService`）。
   2. 禁止直接发起 HTTP 请求或持有 `QNetworkAccessManager`（必须走 `TranslationService`）。
   3. 禁止直接实例化 `QSettings` 读写配置（必须走 `CapturePreferences` / `CaptureHistory`）。
   4. 禁止手写 `dpr` 与选区到原图像素的裁切换算（必须走 `CoordinateMapper`）。

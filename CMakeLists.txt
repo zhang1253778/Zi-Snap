@@ -16,6 +16,17 @@ add_library(zisnap_cgif STATIC
 )
 target_include_directories(zisnap_cgif PUBLIC third_party/cgif)
 
+add_library(zisnap_quirc STATIC
+    third_party/quirc/quirc.c
+    third_party/quirc/decode.c
+    third_party/quirc/identify.c
+    third_party/quirc/version_db.c
+)
+target_include_directories(zisnap_quirc PUBLIC third_party/quirc)
+if(UNIX AND NOT APPLE)
+    target_link_libraries(zisnap_quirc PRIVATE m)
+endif()
+
 set(ZISNAP_RESOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/app/resources")
 
 add_library(zisnap_core STATIC
@@ -28,13 +39,15 @@ add_library(zisnap_core STATIC
     src/core/config/capture_preferences.cpp
     src/core/imaging/coordinate_mapper.cpp
     src/core/imaging/export_service.cpp
+    src/core/imaging/image_edit_document.cpp
     src/core/imaging/image_io.cpp
     src/core/text/ocr_service.cpp
     src/core/text/text_ocr_tesseract.cpp
     src/core/text/translation_service.cpp
+    src/core/vision/qrcode_service.cpp
 )
 target_include_directories(zisnap_core PUBLIC src/core PRIVATE src/internal)
-target_link_libraries(zisnap_core PUBLIC Qt6::Core Qt6::Gui PRIVATE Qt6::Network zisnap_cgif)
+target_link_libraries(zisnap_core PUBLIC Qt6::Core Qt6::Gui PRIVATE Qt6::Concurrent Qt6::Network zisnap_cgif zisnap_quirc)
 set_target_properties(zisnap_core PROPERTIES AUTOMOC ON)
 
 add_library(zisnap_platform STATIC
@@ -52,6 +65,7 @@ add_library(zisnap_ui STATIC
     src/ui/text_tools.cpp
     src/ui/theme/theme_manager.cpp
     src/ui/widgets/annotation_canvas.cpp
+    src/ui/widgets/qr_result_card.cpp
 )
 set_target_properties(zisnap_ui PROPERTIES AUTOMOC ON)
 target_include_directories(zisnap_ui PUBLIC src/ui)
@@ -127,13 +141,16 @@ if(APPLE)
         )
     endif()
 elseif(WIN32)
-    target_sources(zisnap_platform PRIVATE src/platform/windows/screen_capture_windows.cpp src/platform/text_ocr.cpp)
+    target_sources(zisnap_platform PRIVATE src/platform/application_menu_qt.cpp
+        src/platform/windows/screen_capture_windows.cpp src/platform/text_ocr.cpp)
     target_link_libraries(zisnap_platform PRIVATE Qt6::Widgets dwmapi user32 ole32 uiautomationcore)
     if(MSVC)
         target_link_libraries(zisnap_platform PRIVATE windowsapp)
     endif()
 else()
-    target_sources(zisnap_platform PRIVATE src/platform/screen_capture_unsupported.cpp src/platform/text_ocr.cpp)
+    target_sources(zisnap_platform PRIVATE src/platform/application_menu_qt.cpp
+        src/platform/screen_capture_unsupported.cpp src/platform/text_ocr.cpp)
+    target_link_libraries(zisnap_platform PRIVATE Qt6::Widgets)
 endif()
 
 if(ZISNAP_DEPLOY_RUNTIME)

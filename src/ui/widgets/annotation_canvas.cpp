@@ -20,10 +20,10 @@
 
 #include <array>
 
-AnnotationCanvas::AnnotationCanvas(QWidget& surface, const QImage& baseImage, QBoxLayout& toolbar,
-                                   QFrame& options, ThemeManager* themes)
+AnnotationCanvas::AnnotationCanvas(QWidget& surface, const QImage& baseImage, AnnotationDocument& document,
+                                    QBoxLayout& toolbar, QFrame& options, ThemeManager* themes)
     : QObject(&surface), surface_(surface), baseImage_(baseImage), annotationOptions_(&options),
-      textEditor_(new QLineEdit(&surface))
+      textEditor_(new QLineEdit(&surface)), document_(document)
 {
     buildControls(toolbar, themes);
     textEditor_->setObjectName(QStringLiteral("annotationTextEditor"));

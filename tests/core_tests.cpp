@@ -5,20 +5,25 @@
 #include "config/capture_preferences.h"
 #include "imaging/coordinate_mapper.h"
 #include "imaging/export_service.h"
+#include "imaging/image_edit_document.h"
 #include "imaging/image_io.h"
 #include "text/ocr_service.h"
+#include "vision/qrcode_service.h"
+#include "qr_fixtures.h"
 
 #include <QBuffer>
 #include <QClipboard>
 #include <QDir>
 #include <QFile>
 #include <QGuiApplication>
+#include <QHash>
 #include <QImageReader>
 #include <QPainter>
 #include <QRandomGenerator>
 #include <QScopeGuard>
 #include <QSet>
 #include <QSettings>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -209,6 +214,176 @@ private slots:
         QVERIFY(document.undo());
         QVERIFY(!document.canUndo());
         QCOMPARE(document.render(base), base);
+    }
+
+    void decodesMultipleQrCodesFromPaddedGrayscaleRows()
+    {
+        QImage image(513, 330, QImage::Format_RGB32);
+        image.fill(Qt::white);
+        QrFixtures::draw(image, QPoint(16, 24), QrFixtures::web);
+        QrFixtures::draw(image, QPoint(280, 26), QrFixtures::chinese);
+        QrFixtures::draw(image, QPoint(20, 190), QrFixtures::fileUrl);
+        QrFixtures::draw(image, QPoint(280, 190), QrFixtures::credentialsUrl);
+        const auto gray = image.convertToFormat(QImage::Format_Grayscale8);
+        QVERIFY(gray.bytesPerLine() > gray.width());
+
+        QHash<QString, QUrl> urls;
+        const auto results = QrCodeService::decode(gray);
+        QCOMPARE(results.size(), 4);
+        for (const auto& result : results) {
+            QCOMPARE(result.corners.size(), 4);
+            QVERIFY(!result.bounds.isEmpty());
+            QCOMPARE(result.isHttpUrl(), result.text == QrFixtures::webText);
+            urls.insert(result.text, result.httpUrl);
+        }
+        QCOMPARE(urls[QrFixtures::webText], QUrl(QrFixtures::webText));
+        QVERIFY(urls.contains(QrFixtures::chineseText));
+        QVERIFY(urls.contains(QrFixtures::fileUrlText));
+        QVERIFY(urls.contains(QrFixtures::credentialsUrlText));
+    }
+
+    void mapsQrCornersToOriginalPixels_data()
+    {
+        QTest::addColumn<int>("width");
+        QTest::newRow("2x DPR") << 640;
+        QTest::newRow("2x DPR with large scan downsampled") << 5300;
+    }
+
+    void mapsQrCornersToOriginalPixels()
+    {
+        QFETCH(int, width);
+        QImage image(width, 600, QImage::Format_RGB32);
+        image.fill(Qt::white);
+        const QPoint origin(320, 165);
+        constexpr int cell = 8;
+        QrFixtures::draw(image, origin, QrFixtures::web, cell);
+        image.setDevicePixelRatio(2);
+        const QRect region(101, 59, width - 150, 512);
+        const auto results = QrCodeService::decode(image, region);
+        QCOMPARE(results.size(), 1);
+        const auto& result = results.front();
+        QCOMPARE(result.text, QrFixtures::webText);
+        const QPointF topLeft = origin + QPoint(cell, cell);
+        const QPointF bottomRight = origin + QPoint(26 * cell, 26 * cell);
+        QVERIFY(QLineF(result.corners.front(), topLeft).length() < 5);
+        QVERIFY(QLineF(result.corners[2], bottomRight).length() < 5);
+        QCOMPARE(result.bounds, result.corners.boundingRect());
+        QVERIFY(QrCodeService::decode(image, QRect(15, 16, 120, 130)).isEmpty());
+    }
+
+    void ignoresEmptyAndDamagedQrImages()
+    {
+        QVERIFY(QrCodeService::decode({}).isEmpty());
+        QImage image(180, 180, QImage::Format_RGB32);
+        image.fill(Qt::white);
+        QVERIFY(QrCodeService::decode(image).isEmpty());
+        QrFixtures::draw(image, QPoint(20, 20), QrFixtures::web);
+        {
+            QPainter painter(&image);
+            painter.fillRect(QRect(20, 20, 110, 39), Qt::white);
+        }
+        QVERIFY(QrCodeService::decode(image).isEmpty());
+    }
+
+    void findsSmallQrCodesInLongImagesWithoutRepeatingBandHits()
+    {
+        QImage image(460, 11500, QImage::Format_RGB32);
+        image.fill(Qt::white);
+        QrFixtures::draw(image, QPoint(45, 3260), QrFixtures::web, 3);
+        QrFixtures::draw(image, QPoint(45, 10800), QrFixtures::web, 3);
+
+        const auto results = QrCodeService::decode(image);
+        QCOMPARE(results.size(), 2);
+        for (const auto& result : results) QCOMPARE(result.text, QrFixtures::webText);
+        QCOMPARE(qRound(results[0].bounds.top()), 3263);
+        QCOMPARE(qRound(results[1].bounds.top()), 10803);
+    }
+
+    void qrScanDropsOldGenerationAndCoalescesDebouncedRequests()
+    {
+        QImage first(180, 180, QImage::Format_RGB32);
+        QImage latest(180, 180, QImage::Format_RGB32);
+        first.fill(Qt::white);
+        latest.fill(Qt::white);
+        QrFixtures::draw(first, QPoint(20, 20), QrFixtures::web);
+        QrFixtures::draw(latest, QPoint(20, 20), QrFixtures::chinese);
+
+        QrCodeService scanner;
+        QSignalSpy started(&scanner, &QrCodeService::scanStarted);
+        QList<QString> delivered;
+        connect(&scanner, &QrCodeService::resultsReady, this, [&delivered](const QList<QrCodeResult>& results) {
+            delivered.append(results.isEmpty() ? QString{} : results.front().text);
+        });
+        scanner.scan(first);
+        QCOMPARE(started.count(), 1);
+        scanner.scan(first, {}, 50);
+        scanner.scan(latest, {}, 50);
+        QCOMPARE(started.count(), 1);
+        QTRY_COMPARE(delivered, QList<QString>{QrFixtures::chineseText});
+        QCOMPARE(started.count(), 2);
+    }
+
+    void imageEditDocumentBakesAnnotationsAndUndoesInOrder()
+    {
+        QImage original(24, 16, QImage::Format_RGB32);
+        original.fill(Qt::white);
+        original.setPixelColor(20, 10, Qt::blue);
+        original.setDevicePixelRatio(2);
+        ImageEditDocument document(original);
+        auto& annotations = document.annotations();
+        annotations.style().color = Qt::red;
+        annotations.size(AnnotationTool::Pen) = 2;
+        annotations.begin(AnnotationTool::Pen, QPointF(5, 3));
+        annotations.end(QPointF(8, 3), document.image());
+        const auto baked = document.renderedImage();
+        QCOMPARE(baked.pixelColor(12, 6), QColor(Qt::red));
+
+        QVERIFY(document.crop(QRect(2, 1, 9, 6), QRect(0, 0, 12, 8)));
+        const auto cropped = baked.copy(4, 2, 18, 12);
+        QCOMPARE(document.image(), cropped);
+        QCOMPARE(document.image().devicePixelRatio(), 2.0);
+        QVERIFY(document.rotateClockwise());
+        QCOMPARE(document.image().size(), QSize(12, 18));
+        QCOMPARE(document.image().pixelColor(3, 16), QColor(Qt::blue));
+        QVERIFY(document.flipHorizontally());
+        QCOMPARE(document.image().pixelColor(8, 16), QColor(Qt::blue));
+        QCOMPARE(document.image().devicePixelRatio(), 2.0);
+
+        const auto transformed = document.image();
+        annotations.begin(AnnotationTool::Pen, QPointF(1, 1));
+        QVERIFY(!document.undo());
+        QVERIFY(!document.rotateClockwise());
+        annotations.end(QPointF(4, 1), document.image());
+        QVERIFY(document.renderedImage() != transformed);
+        QVERIFY(document.undo());
+        QCOMPARE(document.renderedImage(), transformed);
+        QVERIFY(document.undo());
+        QCOMPARE(document.image().pixelColor(3, 16), QColor(Qt::blue));
+        QVERIFY(document.undo());
+        QCOMPARE(document.image(), cropped);
+        QVERIFY(document.undo());
+        QCOMPARE(document.image(), baked);
+        QVERIFY(document.undo());
+        QCOMPARE(document.image(), original);
+        QVERIFY(!document.canUndo());
+    }
+
+    void imageEditDocumentLimitsHistoryAndResetsForNewImage()
+    {
+        QImage image(20, 16, QImage::Format_RGB32);
+        image.fill(Qt::white);
+        ImageEditDocument document(image);
+        for (int step = 0; step < 13; ++step) QVERIFY(document.rotateClockwise());
+        for (int step = 0; step < 12; ++step) QVERIFY(document.undo());
+        QCOMPARE(document.image().size(), QSize(16, 20));
+        QVERIFY(!document.undo());
+
+        QVERIFY(document.rotateClockwise());
+        document.annotations().begin(AnnotationTool::Pen, QPointF(4, 4));
+        document.annotations().end(QPointF(8, 4), document.image());
+        document.setImage(image);
+        QVERIFY(!document.canUndo());
+        QCOMPARE(document.renderedImage(), image);
     }
 
     void recordingSessionRetainsFailedExport_data()

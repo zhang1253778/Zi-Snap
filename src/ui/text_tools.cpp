@@ -63,9 +63,8 @@ public:
         key_->setEchoMode(QLineEdit::Password);
         key_->setPlaceholderText(QStringLiteral("服务需要时输入"));
         auto* language = new QComboBox;
-        for (const auto& pair : {std::pair{"中文", "zh"}, {"英语", "en"}, {"日语", "ja"}, {"韩语", "ko"},
-                                 {"法语", "fr"}, {"德语", "de"}, {"西班牙语", "es"}}) {
-            language->addItem(QString::fromUtf8(pair.first), QString::fromLatin1(pair.second));
+        for (const auto& entry : TranslationService::targetLanguages()) {
+            language->addItem(entry.name, entry.code);
         }
         form->addRow(QStringLiteral("LibreTranslate 接口"), endpoint_);
         form->addRow(QStringLiteral("API 密钥"), key_);

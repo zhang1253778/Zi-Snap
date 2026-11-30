@@ -5,8 +5,8 @@
 #include "imaging/image_io.h"
 #include "theme/theme_manager.h"
 #include "widgets/annotation_canvas.h"
+#include "widgets/qr_result_card.h"
 
-#include <QApplication>
 #include <QCloseEvent>
 #include <QCursor>
 #include <QFileDialog>
@@ -16,6 +16,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPushButton>
 #include <QScreen>
 #include <QShortcut>
 #include <QToolButton>
@@ -72,8 +73,21 @@ RegionOverlay::RegionOverlay(ThemeManager& themes, QScreen& screen, QImage image
     toolbarLayout_ = new QHBoxLayout(toolbar_);
     toolbarLayout_->setContentsMargins(8, 5, 8, 5);
     toolbarLayout_->setSpacing(toolbarSpacing);
-    canvas_ = new AnnotationCanvas(*this, screenImage_, *toolbarLayout_, *annotationOptions_, &themes_);
-    connect(canvas_, &AnnotationCanvas::toolChanged, this, &RegionOverlay::placeToolbar);
+    canvas_ = new AnnotationCanvas(*this, screenImage_, annotations_, *toolbarLayout_, *annotationOptions_, &themes_);
+    connect(canvas_, &AnnotationCanvas::toolChanged, this, [this] {
+        placeToolbar();
+        scanQrSelection();
+    });
+    if (!demo_) {
+        qrBadge_ = new QPushButton(this);
+        qrBadge_->setObjectName(QStringLiteral("qrBadge"));
+        qrBadge_->setAccessibleName(QStringLiteral("二维码识别结果"));
+        qrBadge_->setFocusPolicy(Qt::NoFocus);
+        qrBadge_->hide();
+        qrCard_ = new QrResultCard(this);
+        connect(qrBadge_, &QPushButton::clicked, this, &RegionOverlay::toggleQrCard);
+        connect(&qrScanner_, &QrCodeService::resultsReady, this, &RegionOverlay::showQrResults);
+    }
     toolbarDivider_ = new QFrame(toolbar_);
     toolbarDivider_->setFixedSize(1, 20);
     toolbarDivider_->setObjectName(QStringLiteral("captureToolbarDivider"));
@@ -97,7 +111,12 @@ RegionOverlay::RegionOverlay(ThemeManager& themes, QScreen& screen, QImage image
     }
     toolbar_->hide();
 
-    new QShortcut(QKeySequence(Qt::Key_Escape), this, [this] {
+    const auto& shortcuts = ActionRegistry::overlayShortcuts();
+    new QShortcut(shortcuts[int(OverlayShortcut::Cancel)].key, this, [this] {
+        if (qrCard_ && qrCard_->isVisible()) {
+            qrCard_->hide();
+            return;
+        }
         if (selectingNewRegion() && !confirmed_.isEmpty()) {
             pressed_ = false;
             dragging_ = false;
@@ -106,12 +125,12 @@ RegionOverlay::RegionOverlay(ThemeManager& themes, QScreen& screen, QImage image
         }
         close();
     }, Qt::WidgetWithChildrenShortcut);
-    new QShortcut(QKeySequence(Qt::Key_Return), this, [this] {
+    new QShortcut(shortcuts[int(OverlayShortcut::Copy)].key, this, [this] {
         if (!canvas_->sizeControlHasFocus()) copySelection();
     }, Qt::WidgetWithChildrenShortcut);
-    new QShortcut(QKeySequence(QKeySequence::Undo), this, [this] { if (!pressed_) canvas_->undo(); },
+    new QShortcut(shortcuts[int(OverlayShortcut::Undo)].key, this, [this] { if (!pressed_) canvas_->undo(); },
                   Qt::WidgetWithChildrenShortcut);
-    new QShortcut(QKeySequence(QKeySequence::Save), this, [this] { saveSelection(); },
+    new QShortcut(shortcuts[int(OverlayShortcut::Save)].key, this, [this] { saveSelection(); },
                   Qt::WidgetWithChildrenShortcut);
     if (demo_) {
         selectRegion(rect());
@@ -120,6 +139,8 @@ RegionOverlay::RegionOverlay(ThemeManager& themes, QScreen& screen, QImage image
         }
     }
 }
+
+RegionOverlay::~RegionOverlay() { delete canvas_; }
 
 void RegionOverlay::enableTools(ToolHandler handler)
 {
@@ -308,6 +329,7 @@ void RegionOverlay::mousePressEvent(QMouseEvent* event)
 {
     if (event->button() == Qt::LeftButton) {
         if (demo_ && !canvas_->tool()) return;
+        invalidateQr();
         if (canvas_->tool() && !confirmed_.isEmpty() && (demo_ || !edgesAt(event->position()))) {
             canvas_->press(event->position());
             return;
@@ -440,6 +462,7 @@ void RegionOverlay::confirmSelection()
 {
     syncCanvasViewport();
     placeToolbar();
+    scanQrSelection();
 }
 
 void RegionOverlay::selectRegion(QRectF region)
@@ -553,6 +576,55 @@ void RegionOverlay::syncCanvasViewport()
     canvas_->setViewport(rect(), rect(), confirmed_);
 }
 
+void RegionOverlay::invalidateQr()
+{
+    if (demo_) return;
+    qrScanner_.invalidate();
+    qrBadge_->hide();
+    qrCard_->setResults({});
+}
+
+void RegionOverlay::scanQrSelection()
+{
+    if (demo_) return;
+    invalidateQr();
+    if (pressed_ || canvas_->tool() || nextTool_) return;
+    const auto pixels = pixelBounds(confirmed_);
+    if (!pixels.isEmpty()) qrScanner_.scan(screenImage_, pixels, 250);
+}
+
+void RegionOverlay::showQrResults(const QList<QrCodeResult>& results)
+{
+    if (results.isEmpty()) return;
+    qrCard_->setResults(results);
+    qrBadge_->setText(results.size() == 1 ? QStringLiteral("二维码") : QStringLiteral("二维码 · %1").arg(results.size()));
+    qrBadge_->adjustSize();
+    const auto toView = CoordinateMapper::between(QRectF(screenImage_.rect()), QRectF(rect()));
+    const auto bounds = toView.mapRect(results.first().bounds);
+    const int x = qRound(bounds.right()) + 6;
+    const int y = qRound(bounds.top());
+    qrBadge_->move(qBound(0, x, qMax(0, width() - qrBadge_->width())),
+                   qBound(0, y, qMax(0, height() - qrBadge_->height())));
+    qrBadge_->show();
+    qrBadge_->raise();
+}
+
+void RegionOverlay::toggleQrCard()
+{
+    if (qrCard_->isVisible()) {
+        qrCard_->hide();
+        return;
+    }
+    qrCard_->setFixedWidth(qMin(320, width()));
+    qrCard_->adjustSize();
+    const auto anchor = qrBadge_->geometry();
+    const int below = anchor.bottom() + 5;
+    const int y = below + qrCard_->height() <= height() ? below : anchor.top() - qrCard_->height() - 4;
+    qrCard_->move(qBound(0, anchor.right() - qrCard_->width() + 1, qMax(0, width() - qrCard_->width())), qMax(0, y));
+    qrCard_->show();
+    qrCard_->raise();
+}
+
 QImage RegionOverlay::selectionImage() const
 {
     return confirmed_.isEmpty() ? QImage{} : canvas_->render(confirmed_);
@@ -613,6 +685,7 @@ void RegionOverlay::writeSelection(const QString& path)
 
 void RegionOverlay::closeEvent(QCloseEvent* event)
 {
+    invalidateQr();
     if (auto* dialog = saveDialog_.data()) {
         saveDialog_.clear();
         dialog->reject();

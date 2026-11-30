@@ -6,7 +6,6 @@
 #include <QStringList>
 
 #include <functional>
-#include <memory>
 #include <optional>
 
 class QObject;
@@ -38,9 +37,6 @@ public:
 protected:
     static bool copyStagedFile(const QString& sourcePath, const QString& destinationPath, QByteArrayView tail = {});
 };
-
-std::unique_ptr<VideoRecording> createVideoRecording(RecordingFormat format, QSize size, int fps,
-                                                     bool systemAudio = false, bool microphone = false);
 
 #ifdef Q_OS_MACOS
 bool microphoneCaptureAvailable();

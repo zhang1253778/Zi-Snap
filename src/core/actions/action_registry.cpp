@@ -41,3 +41,14 @@ GlobalShortcutSequences ActionRegistry::defaultShortcuts()
     }
     return sequences;
 }
+
+const std::array<OverlayShortcutInfo, int(OverlayShortcut::Count)>& ActionRegistry::overlayShortcuts()
+{
+    static const std::array<OverlayShortcutInfo, int(OverlayShortcut::Count)> shortcuts{{
+        {QStringLiteral("取消截图"), QKeySequence(Qt::Key_Escape), QKeySequence::PortableText},
+        {QStringLiteral("复制选区"), QKeySequence(Qt::Key_Return), QKeySequence::PortableText},
+        {QStringLiteral("撤销标注"), QKeySequence(QKeySequence::Undo)},
+        {QStringLiteral("保存选区"), QKeySequence(QKeySequence::Save)},
+    }};
+    return shortcuts;
+}

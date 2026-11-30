@@ -4,6 +4,7 @@ import sys
 from bisect import bisect_right
 from collections import defaultdict
 from pathlib import Path, PurePosixPath
+from posixpath import normpath
 from tempfile import TemporaryDirectory
 
 
@@ -40,6 +41,7 @@ IMAGE_CALL = re.compile(
     r"(?:(?:\b\w+\s*)?(?:\.|->)\s*(?:\w+\s*::\s*)*|\b(?:QImage|QPainter)\s*::\s*)"
     r"(copy|drawImage|drawPixmap)\s*\("
 )
+SAVE_CALL = re.compile(r"(?:\.|->|::)\s*(?:QImage\s*::\s*)?(save)\s*\(")
 CPP_NAME = r"(?:::\s*)?[a-zA-Z_]\w*(?:\s*::\s*[a-zA-Z_]\w*)*"
 IMAGE_MEMBER_ADDRESS = re.compile(rf"&\s*({CPP_NAME})\s*::\s*(copy|drawImage|drawPixmap)\b")
 USING_ALIAS = re.compile(r"\busing\s+(\w+)\s*=\s*([^;]+);")
@@ -253,7 +255,7 @@ def whole_pixmap_coordinates(code, args, pixmap_names, pixmap_functions, declare
     return pixmap_expression(pixmap, pixmap_names, pixmap_functions, declared_types, aliases)
 
 
-def violations(source, module, headers, *, theme_manager=False, ui_file=None, pixmap_functions=()):
+def violations(source, module, headers, *, theme_manager=False, ui_file=None, core_file=None, pixmap_functions=()):
     splices = []
     removed = 0
 
@@ -308,6 +310,13 @@ def violations(source, module, headers, *, theme_manager=False, ui_file=None, pi
             yield line, f"#include {operand} has no verifiable header path"
             continue
         header = PurePosixPath(target.replace("\\", "/"))
+        layer, source_file, forbidden = ("core", core_file, "ui") if module == "QtWidgets" else ("ui", ui_file, "internal")
+        if ".." in header.parts and not header.is_absolute():
+            for directory in (PurePosixPath(layer, source_file or "source.cpp").parent, PurePosixPath(layer)):
+                resolved = PurePosixPath(normpath(directory / header))
+                if resolved.parts and resolved.parts[0].casefold() == forbidden:
+                    yield line, target
+                    break
         basename = header.name.casefold()
         module_prefixes = {part.casefold().removesuffix(".framework") for part in header.parts[:-1]}
         non_core_module = module == "QtWidgets" and any(
@@ -326,6 +335,10 @@ def violations(source, module, headers, *, theme_manager=False, ui_file=None, pi
             yield physical_line(match.start()), " ".join(match[0].split())
         for match in RECORDING_FACTORY.finditer(code):
             yield physical_line(match.start()), match[0]
+        for match in SAVE_CALL.finditer(code):
+            # Image encoding takes a destination. QPainter::save() only saves painter state.
+            if not source[match.end():].lstrip().startswith(")"):
+                yield physical_line(match.start(1)), "save(…, image output)"
         aliases = dict(USING_ALIAS.findall(code))
         aliases.update((name, target) for target, name in TYPEDEF_ALIAS.findall(code))
         for match in IMAGE_MEMBER_ADDRESS.finditer(code):
@@ -402,6 +415,10 @@ def check_samples(rules):
         ("ui", '#include "QClipboard"', 1),
         ("ui", "QApplication\n :: clipboard();", 1),
         ("ui", '#include "QSaveFile"', 1),
+        ("ui", 'QImage image; image.save("capture.png");', 1),
+        ("ui", 'image->QImage::save(output, "PNG");', 1),
+        ("ui", '#include "../internal/recording_backends.h"', 1),
+        ("core", '#include "../ui/theme/snowair_icons.h"', 1),
         ("ui", "widget->setStyleSheet (\"color: red\");", 1),
         ("ui", "widget->setStyleSheet\n (theme);", 1),
         ("ui", 'widget.setProperty("styleSheet", QStringLiteral("color: red"));', 1),
@@ -415,6 +432,14 @@ def check_samples(rules):
         findings = list(violations(source, *rules[layer]))
         if not any(line == expected_line for line, _ in findings):
             sys.exit(f"Architecture guard missed {layer} fixture on line {expected_line}: {source}")
+    for layer, target, options in (
+        ("ui", "../../internal/recording_backends.h", {"ui_file": "widgets/canvas.cpp"}),
+        ("core", "../../ui/theme/snowair_icons.h", {"core_file": "imaging/image_io.cpp"}),
+    ):
+        if not list(violations(f'#include "{target}"', *rules[layer], **options)):
+            sys.exit(f"Architecture guard missed a nested relative include: {target}")
+    if list(violations('painter.save(); painter.save(/* current state */);', *rules["ui"])):
+        sys.exit("Architecture guard rejected saving painter state")
     if list(violations("// QClipboard\n/* qApp->clipboard() */", *rules["ui"])):
         sys.exit("Architecture guard reported a comment as code")
     if list(violations("// continued comment \\\nqApp->clipboard();", *rules["ui"])):
@@ -566,12 +591,14 @@ for layer, rule in rules.items():
             relative = path.relative_to(args.source_root.parent)
             theme_manager = path.parent == args.source_root / "ui/theme" and path.stem == "theme_manager"
             ui_file = path.relative_to(args.source_root / "ui").as_posix() if layer == "ui" else None
+            core_file = path.relative_to(args.source_root / "core").as_posix() if layer == "core" else None
             pixmap_functions = (
                 included_pixmap_functions(path, args.source_root)
                 if ui_file and "drawPixmap" in LINE_SPLICE.sub("", source) else ()
             )
             for line, usage in violations(
-                source, *rule, theme_manager=theme_manager, ui_file=ui_file, pixmap_functions=pixmap_functions
+                source, *rule, theme_manager=theme_manager, ui_file=ui_file, core_file=core_file,
+                pixmap_functions=pixmap_functions
             ):
                 findings.append(f"{relative}:{line}: {usage}")
 if findings:

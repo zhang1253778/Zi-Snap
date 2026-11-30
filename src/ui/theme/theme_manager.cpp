@@ -63,6 +63,7 @@ void ThemeManager::apply()
     const auto windows = QStringLiteral(R"QSS(
         QWidget#imageEditor, QWidget#pinnedImage, QWidget#textTools,
         QWidget#recordingControls, QWidget#longCaptureControls { background: %1; }
+        QFrame#qrResultCard { background: %2; border: 1px solid %3; border-radius: 10px; }
         QPushButton, QComboBox, QLineEdit, QPlainTextEdit, QMenu {
             background: %2; color: %4; border: 1px solid %3; border-radius: 8px;
         }

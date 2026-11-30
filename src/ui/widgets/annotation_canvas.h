@@ -21,7 +21,8 @@ class AnnotationCanvas final : public QObject
     Q_OBJECT
 
 public:
-    AnnotationCanvas(QWidget& surface, const QImage& baseImage, QBoxLayout& toolbar, QFrame& options,
+    AnnotationCanvas(QWidget& surface, const QImage& baseImage, AnnotationDocument& document,
+                     QBoxLayout& toolbar, QFrame& options,
                      ThemeManager* themes = nullptr);
 
     void setViewport(QRectF imageBounds, QRectF viewport, QRectF clip);
@@ -42,7 +43,6 @@ public:
     void clear();
 
     void paint(QPainter& painter) const;
-    QImage render() const { return document_.render(baseImage_); }
     QImage render(QRectF region) const { return document_.render(baseImage_, viewToDocument_.mapRect(region)); }
 
 signals:
@@ -70,7 +70,7 @@ private:
     QActionGroup* drawingTools_;
     QAction* undoAction_ = nullptr;
     std::optional<AnnotationTool> tool_;
-    AnnotationDocument document_;
+    AnnotationDocument& document_;
     QRectF clip_;
     QTransform documentToView_;
     QTransform viewToDocument_;

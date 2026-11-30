@@ -9,6 +9,7 @@
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QCursor>
 #include <QDir>
 #include <QFileDialog>
@@ -120,9 +121,11 @@ public:
         connect(finish_, &QPushButton::clicked, this, &CaptureSession::complete);
         connect(&controller_, &Controller::changed, this, &CaptureSession::render);
         connect(&screen, &QScreen::geometryChanged, this, [this](const QRect& geometry) {
-            controller_.displayChanged(geometry);
+            if (!QCoreApplication::closingDown()) controller_.displayChanged(geometry);
         });
-        connect(&screen, &QObject::destroyed, this, [this] { controller_.displayChanged({}); });
+        connect(&screen, &QObject::destroyed, this, [this] {
+            if (!QCoreApplication::closingDown()) controller_.displayChanged({});
+        });
         render();
         resize(395, recording_ ? 205 : 245);
         screenExcluded_ = excludeCaptureControls(*this);
@@ -158,6 +161,12 @@ public:
         } else {
             move(screen.availableGeometry().topLeft() + QPoint(16, 16));
         }
+    }
+
+    ~CaptureSession() override
+    {
+        if (screen_) disconnect(screen_, nullptr, this, nullptr);
+        disconnect(&controller_, nullptr, this, nullptr);
     }
 
 protected:

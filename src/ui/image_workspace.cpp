@@ -2,11 +2,12 @@
 
 #include "config/capture_history.h"
 #include "config/capture_preferences.h"
-#include "imaging/coordinate_mapper.h"
 #include "imaging/export_service.h"
+#include "imaging/image_edit_document.h"
 #include "imaging/image_io.h"
 #include "text_tools.h"
 #include "widgets/annotation_canvas.h"
+#include "widgets/qr_result_card.h"
 
 #include <QApplication>
 #include <QContextMenuEvent>
@@ -49,7 +50,7 @@ class ImageWorkspace final : public QWidget
 public:
     ImageWorkspace(QImage image, QRectF screenRegion, bool pin)
         : QWidget(nullptr, pin ? Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint : Qt::Window),
-          image_(std::move(image)), pin_(pin)
+          document_(std::move(image)), pin_(pin)
     {
         setAttribute(Qt::WA_DeleteOnClose);
         setWindowTitle(pin_ ? QStringLiteral("Zi-Snap · 贴图") : QStringLiteral("Zi-Snap · 图片编辑"));
@@ -85,10 +86,10 @@ public:
             cropButton_ = add(QStringLiteral("裁剪"), [this] { setCropping(!cropping_); });
             cropButton_->setCheckable(true);
             add(QStringLiteral("旋转 90°"), [this] {
-                transform([](const QImage& image) { return image.transformed(QTransform().rotate(90)); });
+                edit([this] { return document_.rotateClockwise(); });
             });
             add(QStringLiteral("水平翻转"), [this] {
-                transform([](const QImage& image) { return image.transformed(QTransform().scale(-1, 1)); });
+                edit([this] { return document_.flipHorizontally(); });
             });
             undo_ = add(QStringLiteral("撤销"), &ImageWorkspace::undo);
             new QShortcut(QKeySequence::Undo, this, [this] { undo(); }, Qt::WidgetWithChildrenShortcut);
@@ -97,6 +98,12 @@ public:
                 auto image = renderedImage();
                 if (!image.isNull()) showTextTools(std::move(image), false);
             });
+            qrScan_ = add(QStringLiteral("识别二维码"), [this] {
+                qrCard_->setResults({});
+                status_->setText(QStringLiteral("正在识别二维码…"));
+                qrScanner_.scan(document_.image());
+            });
+            qrScan_->setObjectName(QStringLiteral("scanQrCode"));
             add(QStringLiteral("复制"), [this] { copy(); });
             add(QStringLiteral("保存"), [this] { chooseFile(true); });
             layout->addLayout(tools);
@@ -104,7 +111,7 @@ public:
             auto* annotationTools = new QHBoxLayout(annotationBar);
             annotationTools->setContentsMargins(0, 0, 0, 0);
             auto* options = new QFrame(this);
-            canvas_ = new AnnotationCanvas(*picture_, image_, *annotationTools, *options);
+            canvas_ = new AnnotationCanvas(*picture_, document_.image(), document_.annotations(), *annotationTools, *options);
             picture_->canvas = canvas_;
             picture_->setFocusPolicy(Qt::StrongFocus);
             annotationTools->addStretch();
@@ -118,6 +125,14 @@ public:
             layout->addWidget(scroll, 1);
             status_ = new QLabel;
             layout->addWidget(status_);
+            qrCard_ = new QrResultCard(this);
+            layout->addWidget(qrCard_);
+            connect(&qrScanner_, &QrCodeService::resultsReady, this, [this](const QList<QrCodeResult>& results) {
+                qrCard_->setResults(results);
+                qrCard_->setVisible(!results.isEmpty());
+                status_->setText(results.isEmpty() ? QStringLiteral("未识别到二维码。")
+                                                  : QStringLiteral("识别到 %1 个二维码。").arg(results.size()));
+            });
             resize(850, 600);
             refresh();
         }
@@ -126,6 +141,8 @@ public:
         if (pin_) new QShortcut(QKeySequence(Qt::Key_Escape), this, [this] { close(); });
     }
 
+    ~ImageWorkspace() override { delete canvas_; }
+
 protected:
     void contextMenuEvent(QContextMenuEvent* event) override
     {
@@ -133,7 +150,7 @@ protected:
         auto* menu = new QMenu(this);
         menu->addAction(QStringLiteral("复制图片"), this, [this] { copy(); });
         menu->addAction(QStringLiteral("保存 PNG"), this, [this] { chooseFile(true); });
-        menu->addAction(QStringLiteral("在图片编辑器中打开"), this, [this] { showImageEditor(image_); });
+        menu->addAction(QStringLiteral("在图片编辑器中打开"), this, [this] { showImageEditor(document_.image()); });
         auto* opacity = menu->addMenu(QStringLiteral("不透明度"));
         for (const int percent : {100, 80, 60, 40}) {
             opacity->addAction(QString::number(percent) + '%', this, [this, percent] {
@@ -196,9 +213,7 @@ protected:
             if (mouse->button() != Qt::LeftButton) return false;
             const QRect crop = QRect(cropStart_, mouse->position().toPoint()).normalized().intersected(picture_->rect());
             if (crop.width() >= 3 && crop.height() >= 3) {
-                transform([this, crop](const QImage& image) {
-                    return CoordinateMapper::cropImage(image, crop, picture_->rect());
-                });
+                edit([this, crop] { return document_.crop(crop, picture_->rect()); });
             }
             setCropping(false);
             return true;
@@ -210,7 +225,7 @@ private:
     void setCropping(bool active)
     {
         if (active && canvas_->tool()) canvas_->setTool(std::nullopt);
-        cropping_ = active && !image_.isNull();
+        cropping_ = active && !document_.image().isNull();
         cropButton_->setChecked(cropping_);
         picture_->setCursor(cropping_ ? Qt::CrossCursor : canvas_->cursor());
         if (cropBand_) cropBand_->hide();
@@ -218,63 +233,52 @@ private:
 
     void refresh()
     {
-        if (image_.isNull()) {
+        const auto& image = document_.image();
+        if (image.isNull()) {
             picture_->setText(QStringLiteral("打开图片以开始编辑"));
             picture_->setFixedSize(400, 250);
         } else {
-            QSize size = pin_ ? baseSize_ * zoom_ : image_.size();
+            QSize size = pin_ ? baseSize_ * zoom_ : image.size();
             if (!pin_ && (size.width() > 1300 || size.height() > 900)) size.scale(1300, 900, Qt::KeepAspectRatio);
             const QSize display(qMax(size.width(), 1), qMax(size.height(), 1));
-            auto preview = image_.scaled(display, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+            auto preview = image.scaled(display, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
             preview.setDevicePixelRatio(1);
             picture_->setPixmap(QPixmap::fromImage(std::move(preview)));
             picture_->setFixedSize(display);
         }
         if (pin_) adjustSize();
         else {
-            canvas_->setViewport(QRectF(QPointF(), image_.deviceIndependentSize()), picture_->rect(), picture_->rect());
+            qrScanner_.invalidate();
+            qrCard_->setResults({});
+            canvas_->setViewport(QRectF(QPointF(), image.deviceIndependentSize()), picture_->rect(), picture_->rect());
             picture_->update();
             updateUndo();
-            cropButton_->setEnabled(!image_.isNull());
-            ocr_->setEnabled(!image_.isNull());
-            status_->setText(image_.isNull() ? QString{} : QStringLiteral("%1 × %2").arg(image_.width()).arg(image_.height()));
+            cropButton_->setEnabled(!image.isNull());
+            ocr_->setEnabled(!image.isNull());
+            qrScan_->setEnabled(!image.isNull());
+            status_->setText(image.isNull() ? QString{} : QStringLiteral("%1 × %2").arg(image.width()).arg(image.height()));
         }
     }
 
     void updateUndo()
     {
-        undo_->setEnabled(canvas_->canUndo() || !history_.isEmpty());
+        undo_->setEnabled(document_.canUndo());
     }
 
-    void remember(const QImage& image)
+    template <typename Edit>
+    void edit(Edit operation)
     {
-        if (history_.size() >= 12) history_.removeFirst();
-        history_.append(image);
-    }
-
-    template <typename Transform>
-    void transform(Transform operation)
-    {
-        if (image_.isNull() || canvas_->dragging()) return;
         canvas_->finishText();
-        const bool bake = canvas_->canUndo();
-        const QImage baked = bake ? canvas_->render() : image_;
-        auto transformed = operation(baked);
-        if (transformed.isNull()) return;
-        transformed.setDevicePixelRatio(baked.devicePixelRatio());
-        if (bake) remember(image_);
-        remember(baked);
-        image_ = std::move(transformed);
-        canvas_->clear();
-        refresh();
+        if (operation()) refresh();
     }
 
     QImage renderedImage()
     {
-        if (!canvas_) return image_;
-        if (canvas_->dragging()) return {};
-        canvas_->finishText();
-        return canvas_->render();
+        if (canvas_) {
+            if (canvas_->dragging()) return {};
+            canvas_->finishText();
+        }
+        return document_.renderedImage();
     }
 
     void copy()
@@ -284,15 +288,12 @@ private:
 
     void undo()
     {
-        if (canvas_->editingText() || canvas_->dragging() || canvas_->undo()) return;
-        if (history_.isEmpty()) return;
-        image_ = history_.takeLast();
-        refresh();
+        if (document_.undo()) refresh();
     }
 
     void chooseFile(bool save)
     {
-        if (save && (image_.isNull() || (canvas_ && canvas_->dragging()))) return;
+        if (save && (document_.image().isNull() || (canvas_ && canvas_->dragging()))) return;
         auto* dialog = new QFileDialog(this, save ? QStringLiteral("保存图片") : QStringLiteral("打开图片"), screenshotDirectory());
         dialog->setAttribute(Qt::WA_DeleteOnClose);
         dialog->setNameFilter(save ? ImageIO::pngFilter() : ImageIO::openFilter());
@@ -317,9 +318,8 @@ private:
                     status_->setText(QStringLiteral("无法打开图片"));
                     return;
                 }
-                history_.clear();
-                canvas_->clear();
-                image_ = std::move(image);
+                canvas_->finishText(false);
+                document_.setImage(std::move(image));
                 setCropping(false);
                 refresh();
             }
@@ -327,8 +327,7 @@ private:
         dialog->open();
     }
 
-    QImage image_;
-    QList<QImage> history_;
+    ImageEditDocument document_;
     bool pin_;
     WorkspacePicture* picture_;
     AnnotationCanvas* canvas_ = nullptr;
@@ -336,6 +335,9 @@ private:
     QPushButton* cropButton_ = nullptr;
     QPushButton* undo_ = nullptr;
     QPushButton* ocr_ = nullptr;
+    QPushButton* qrScan_ = nullptr;
+    QrResultCard* qrCard_ = nullptr;
+    QrCodeService qrScanner_{this};
     QRubberBand* cropBand_ = nullptr;
     QSize baseSize_;
     QPoint dragOffset_;

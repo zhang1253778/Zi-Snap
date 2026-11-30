@@ -2,6 +2,8 @@
 
 #include "capture/capture_media.h"
 
+#include <memory>
+
 namespace RecordingBackends {
 
 std::unique_ptr<VideoRecording> gif(QSize size, int fps);

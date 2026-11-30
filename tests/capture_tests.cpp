@@ -1,5 +1,6 @@
 #include "capture/capture_media.h"
 #include "../src/internal/recording_backends.h"
+#include "capture_recording.h"
 #include "capture_session.h"
 #include "config/capture_history.h"
 #include "image_workspace.h"
@@ -11,6 +12,8 @@
 #include "settings_window.h"
 #include "text_tools.h"
 #include "theme/theme_manager.h"
+#include "vision/qrcode_service.h"
+#include "qr_fixtures.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -29,15 +32,18 @@
 #include <QMutex>
 #include <QPainter>
 #include <QPlainTextEdit>
+#include <QProcess>
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QScreen>
+#include <QSet>
 #include <QSignalSpy>
 #include <QSpinBox>
 #include <QStyleHints>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThreadPool>
 #include <QTimer>
 #include <QToolButton>
 #include <QtEndian>
@@ -166,6 +172,13 @@ private slots:
     {
         scrollDocument = {};
         scrollOffset = 0;
+        nextCaptureDelayMs = 0;
+        auto sessions = QApplication::topLevelWidgets();
+        sessions.removeIf([](const QWidget* widget) {
+            return widget->objectName() != QStringLiteral("recordingControls")
+                && widget->objectName() != QStringLiteral("longCaptureControls");
+        });
+        for (auto* session : sessions) delete session;
         if (editor_) editor_->close();
         if (overlay_) overlay_->close();
         QTRY_VERIFY(editor_.isNull());
@@ -419,6 +432,99 @@ private slots:
         clickTool(QStringLiteral("屏幕录制"));
         QVERIFY(selected == CaptureTool::Record);
         QTRY_VERIFY(overlay_.isNull());
+    }
+
+    void overlayFindsQrCopiesTextAndExportsOriginalPixels()
+    {
+        const auto& screen = *QApplication::primaryScreen();
+        QImage image(screen.size() * 2, QImage::Format_RGB32);
+        image.fill(Qt::white);
+        {
+            QPainter painter(&image);
+            painter.fillRect(QRect(20, 24, 980, 620), QColor("#bac9df"));
+        }
+        QrFixtures::draw(image, QPoint(184, 155), QrFixtures::web, 6);
+        image.setDevicePixelRatio(2);
+        showOverlay(image);
+        const QRect region(70, 55, 270, 240);
+        drag(overlay_, region.topLeft(), QPoint(region.x() + region.width(), region.y() + region.height()));
+
+        const auto* card = overlay_->findChild<QWidget*>(QStringLiteral("qrResultCard"));
+        auto* badge = overlay_->findChild<QPushButton*>(QStringLiteral("qrBadge"));
+        QVERIFY(card && badge);
+        QTRY_VERIFY(badge->isVisible());
+        QTest::mouseClick(badge, Qt::LeftButton);
+        QVERIFY(card->isVisible());
+        QCOMPARE(card->findChild<QPlainTextEdit*>(QStringLiteral("qrResultText"))->toPlainText(), QrFixtures::webText);
+        QVERIFY(card->findChild<QPushButton*>(QStringLiteral("qrOpenLink"))->isVisible());
+        QTest::mouseClick(card->findChild<QPushButton*>(QStringLiteral("qrCopyContent")), Qt::LeftButton);
+        QCOMPARE(QApplication::clipboard()->text(), QrFixtures::webText);
+
+        clickTool(QStringLiteral("保存 PNG"));
+        auto* dialog = saveDialog();
+        QVERIFY(dialog);
+        const auto path = temp_.filePath("qr-overlay.png");
+        dialog->selectFile(path);
+        QVERIFY(QMetaObject::invokeMethod(dialog, "accept"));
+        QTRY_VERIFY(overlay_.isNull());
+        auto expected = image.copy(QRect(region.topLeft() * 2, region.size() * 2));
+        expected.setDevicePixelRatio(1);
+        QCOMPARE(ImageIO::read(path).convertToFormat(QImage::Format_RGB32), expected);
+    }
+
+    void closesOverlayWithQrScanInFlight()
+    {
+        QImage image(QApplication::primaryScreen()->size(), QImage::Format_RGB32);
+        image.fill(Qt::white);
+        QrFixtures::draw(image, QPoint(80, 80), QrFixtures::web);
+        showOverlay(image);
+        auto* scanner = overlay_->findChild<QrCodeService*>();
+        QVERIFY(scanner);
+        QSignalSpy started(scanner, &QrCodeService::scanStarted);
+        connect(scanner, &QrCodeService::scanStarted, overlay_, &QWidget::close);
+        overlay_->selectRegion(QRectF(50, 50, 280, 240));
+        QTRY_VERIFY(overlay_.isNull());
+        QCOMPARE(started.count(), 1);
+        QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+        QCoreApplication::processEvents();
+    }
+
+    void editorReadsQrCodesWithTheSharedResultCard()
+    {
+        QImage image(360, 180, QImage::Format_RGB32);
+        image.fill(Qt::white);
+        QrFixtures::draw(image, QPoint(20, 28), QrFixtures::web);
+        QrFixtures::draw(image, QPoint(200, 28), QrFixtures::chinese);
+        const auto path = temp_.filePath("qr-editor.png");
+        QVERIFY(ImageIO::writePng(path, image));
+        showImageEditor();
+        editor_ = imageEditor();
+        QVERIFY(editor_);
+        auto* scan = editor_->findChild<QPushButton*>(QStringLiteral("scanQrCode"));
+        QVERIFY(scan && !scan->isEnabled());
+        clickEditorButton(QStringLiteral("打开"));
+        auto* dialog = editor_->findChild<QFileDialog*>();
+        QVERIFY(dialog);
+        dialog->selectFile(path);
+        QVERIFY(QMetaObject::invokeMethod(dialog, "accept"));
+        QTRY_VERIFY(scan->isEnabled());
+        scan->click();
+
+        const auto* card = editor_->findChild<QWidget*>(QStringLiteral("qrResultCard"));
+        QVERIFY(card);
+        QTRY_VERIFY(card->isVisible());
+        auto* selector = card->findChild<QComboBox*>();
+        auto* text = card->findChild<QPlainTextEdit*>(QStringLiteral("qrResultText"));
+        const auto* link = card->findChild<QPushButton*>(QStringLiteral("qrOpenLink"));
+        QCOMPARE(selector->count(), 2);
+        QSet<QString> payloads;
+        for (int index = 0; index < selector->count(); ++index) {
+            selector->setCurrentIndex(index);
+            payloads.insert(text->toPlainText());
+            QCOMPARE(link->isVisible(), text->toPlainText() == QrFixtures::webText);
+        }
+        QVERIFY(payloads.contains(QrFixtures::webText));
+        QVERIFY(payloads.contains(QrFixtures::chineseText));
     }
 
     void saveAndCopy_data()
@@ -1263,6 +1369,17 @@ private slots:
         QTRY_VERIFY(session.isNull());
     }
 
+    void exitsWithAnOpenCaptureSession()
+    {
+        QProcess child;
+        child.setProcessChannelMode(QProcess::MergedChannels);
+        child.start(QCoreApplication::applicationFilePath(), {QStringLiteral("--exit-with-capture-session")});
+        QVERIFY2(child.waitForFinished(5000), qPrintable(child.errorString()));
+        const auto output = child.readAll();
+        QVERIFY2(child.exitStatus() == QProcess::NormalExit, output.constData());
+        QCOMPARE(child.exitCode(), 0);
+    }
+
 private:
     void startCapture(const CapturePreferences& preferences = {}, QList<QRectF> windows = {}, int scale = 1)
     {
@@ -1275,7 +1392,12 @@ private:
                 image.setPixel(x, y, (x + y) % 2 == 0 ? qRgb(0, 0, 0) : qRgb(255, 255, 255));
             }
         }
-        overlay_ = new RegionOverlay(themes_, screen, image, windows, preferences, {});
+        showOverlay(image, preferences, std::move(windows));
+    }
+
+    void showOverlay(const QImage& image, const CapturePreferences& preferences = {}, QList<QRectF> windows = {})
+    {
+        overlay_ = new RegionOverlay(themes_, *QApplication::primaryScreen(), image, std::move(windows), preferences, {});
         overlay_->show();
         overlay_->activateWindow();
         overlay_->setFocus();
@@ -1354,6 +1476,16 @@ int main(int argc, char** argv)
 {
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication app(argc, argv);
+    if (app.arguments().value(1) == QStringLiteral("--exit-with-capture-session")) {
+        const auto origin = app.primaryScreen()->geometry().topLeft();
+        const auto* session = showCaptureSession(QRectF(origin, QSize(96, 64)), true, 6);
+        if (!session || !session->isVisible()) return 1;
+        for (auto* button : session->findChildren<QPushButton*>()) {
+            if (button->text() == QStringLiteral("开始")) button->setFocus();
+        }
+        app.processEvents();
+        return 0; // Leave the session open while QApplication tears down its screens.
+    }
     app.setOrganizationName(QStringLiteral("ZiSnapTests"));
     app.setApplicationName(QStringLiteral("ZiSnapTests"));
     CaptureTests tests;
