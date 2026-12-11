@@ -302,6 +302,43 @@ private slots:
         QVERIFY(!editBar->isVisible());
     }
 
+    void pinWindowFollowsScreenshotShadowColorAndTogglesShadow()
+    {
+        CapturePreferences::saveScreenshotShadow({true, QColor(0, 220, 40, 180)});
+        QImage image(220, 120, QImage::Format_RGB32);
+        image.fill(Qt::white);
+        const auto origin = QApplication::primaryScreen()->availableGeometry().topLeft();
+        showPinnedImage(image, QRectF(origin + QPoint(80, 80), image.size()));
+        QPointer<QWidget> pin = windowNamed(QStringLiteral("pinnedImage"));
+        QVERIFY(pin && pin->isVisible());
+        const auto closePin = qScopeGuard([&] { if (pin) pin->close(); });
+        auto* picture = pin->findChild<QLabel*>(QStringLiteral("workspaceImage"));
+        QVERIFY(picture);
+
+        // Pin opens with custom-colored shadow matching screenshot shadow settings.
+        QCOMPARE(picture->size(), image.size());
+        QCOMPARE(pin->size(), image.size() + QSize(24, 24));
+        const QPoint imageTopLeft = pin->mapToGlobal(picture->pos());
+        const QImage withShadow = pin->grab().toImage();
+        const QColor shadowPx = withShadow.pixelColor(withShadow.width() / 2, withShadow.height() - 8);
+        QVERIFY(shadowPx.alpha() > 0);
+        QVERIFY(shadowPx.green() > shadowPx.red());
+
+        // Hover shadow button toggles the shadow off without shifting the image on screen.
+        const QPoint shadowBtnPos(picture->width() - 10 - 32 * 3 - 8 * 2 + 16, 10 + 16);
+        QMouseEvent hover(QEvent::MouseMove, shadowBtnPos, picture->mapToGlobal(shadowBtnPos),
+                          Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(picture, &hover);
+        QTest::mouseClick(picture, Qt::LeftButton, {}, shadowBtnPos);
+        QCOMPARE(pin->size(), image.size());
+        QCOMPARE(pin->mapToGlobal(picture->pos()), imageTopLeft);
+
+        // Context menu "显示阴影" re-enables the colored shadow and keeps the image stationary.
+        pinAction(*pin, QStringLiteral("显示阴影"));
+        QCOMPARE(pin->size(), image.size() + QSize(24, 24));
+        QCOMPARE(pin->mapToGlobal(picture->pos()), imageTopLeft);
+    }
+
     void editsAndExportsCollageAlongsideSingleImage()
     {
         QImage single(146, 82, QImage::Format_RGB32);

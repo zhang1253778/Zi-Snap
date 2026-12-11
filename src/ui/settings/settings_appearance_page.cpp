@@ -47,8 +47,11 @@ protected:
         content.end();
         QPainter painter(this);
         const auto prefs = preferences_();
+        const auto shadow = CapturePreferences::loadScreenshotShadow();
         const QRectF previewRect((width() - 240) / 2.0, 12, 240, 96);
-        ExportService::paintSelectionShadow(painter, previewRect, prefs.pinBorder ? prefs.pinBorderRadius : 0, QColor(0, 0, 0, 64));
+        if (shadow.enabled) {
+            ExportService::paintSelectionShadow(painter, previewRect, prefs.pinBorder ? prefs.pinBorderRadius : 0, shadow.color);
+        }
         paintPinnedImage(painter, previewRect, sample, prefs);
     }
 private:

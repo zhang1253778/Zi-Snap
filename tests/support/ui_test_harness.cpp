@@ -59,7 +59,7 @@ bool excludeCaptureControls(QWidget&) { return true; }
 
 bool setWindowMouseThrough(QWidget&, bool) { return true; }
 
-void refreshWindowShadow(QWidget&) {}
+void setWindowShadowEnabled(QWidget&, bool) {}
 
 bool isForegroundAppFullscreen() { return false; }
 

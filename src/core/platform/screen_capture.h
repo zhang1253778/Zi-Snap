@@ -31,7 +31,7 @@ struct CaptureTarget
 CaptureTarget focusedCaptureTarget();
 bool excludeCaptureControls(QWidget& controls);
 bool setWindowMouseThrough(QWidget& window, bool enabled);
-void refreshWindowShadow(QWidget& window);
+void setWindowShadowEnabled(QWidget& window, bool enabled);
 bool isForegroundAppFullscreen();
 bool scrollCaptureTarget();
 

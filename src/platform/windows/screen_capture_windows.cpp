@@ -191,7 +191,7 @@ bool setWindowMouseThrough(QWidget& window, bool enabled)
     return true;
 }
 
-void refreshWindowShadow(QWidget&) {}
+void setWindowShadowEnabled(QWidget&, bool) {}
 
 bool isForegroundAppFullscreen()
 {

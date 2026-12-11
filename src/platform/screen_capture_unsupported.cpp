@@ -3,7 +3,7 @@
 CaptureTarget focusedCaptureTarget() { return {}; }
 bool excludeCaptureControls(QWidget&) { return false; }
 bool setWindowMouseThrough(QWidget&, bool) { return false; }
-void refreshWindowShadow(QWidget&) {}
+void setWindowShadowEnabled(QWidget&, bool) {}
 bool isForegroundAppFullscreen() { return false; }
 bool scrollCaptureTarget() { return false; }
 

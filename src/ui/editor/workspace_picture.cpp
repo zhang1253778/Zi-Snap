@@ -21,6 +21,7 @@ WorkspacePicture::PinHover WorkspacePicture::hitPinButton(QPointF pos) const
     if (!pinChromeVisible || width() < 90 || height() < 48) return PinHover::None;
     if (pinLockRect().contains(pos)) return PinHover::Lock;
     if (pinLocked) return PinHover::None;
+    if (width() >= 166 && pinShadowRect().contains(pos)) return PinHover::Shadow;
     if (pinEditRect().contains(pos)) return PinHover::Edit;
     if (pinCloseRect().contains(pos)) return PinHover::Close;
     return PinHover::None;
@@ -66,6 +67,10 @@ void WorkspacePicture::paintPinChrome(QPainter& painter) const
         drawBtn(pinLockRect(), pinLocked ? SnowAirIcon::Lock : SnowAirIcon::Unlock,
                 pinLocked ? QColor("#34c759") : Qt::white, pinHover == PinHover::Lock);
         if (!pinLocked) {
+            if (width() >= 166) {
+                drawBtn(pinShadowRect(), SnowAirIcon::Shadow,
+                        pinShadowEnabled ? QColor("#34c759") : Qt::white, pinHover == PinHover::Shadow);
+            }
             drawBtn(pinEditRect(), SnowAirIcon::Pen, Qt::white, pinHover == PinHover::Edit);
             drawBtn(pinCloseRect(), SnowAirIcon::Cancel, QColor("#ff383c"), pinHover == PinHover::Close);
         }

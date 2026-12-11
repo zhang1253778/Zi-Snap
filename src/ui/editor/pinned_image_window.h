@@ -1,5 +1,6 @@
 #pragma once
 
+#include "config/capture_preferences.h"
 #include "imaging/image_edit_document.h"
 
 #include <QList>
@@ -27,6 +28,7 @@ public:
     ~PinnedImageWindow() override;
 
 protected:
+    void paintEvent(QPaintEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
     void contextMenuEvent(QContextMenuEvent* event) override;
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -43,6 +45,8 @@ private:
     bool dismissPinOcr();
     void placePin(QPoint position, QRect work);
     void toggleThumbnail(QPoint anchor);
+    int shadowMargin() const;
+    void setPinShadow(bool enabled);
     void setPinFocus(bool enabled);
     void leavePinFocus();
     void setPinOnTop(bool enabled);
@@ -63,6 +67,7 @@ private:
     std::optional<QRect> thumbnailRestore_;
     bool cropZoomMode_ = false;
     bool opacityWheel_ = false;
+    CapturePreferences::ScreenshotShadow pinShadow_;
     bool pinEditing_ = false;
     Qt::Edges pinResizeEdges_;
     QPoint pinResizeOrigin_;

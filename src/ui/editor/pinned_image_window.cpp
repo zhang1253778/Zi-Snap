@@ -22,6 +22,7 @@
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QMouseEvent>
+#include <QPainter>
 #include <QScreen>
 #include <QShortcut>
 #include <QToolButton>
@@ -32,6 +33,8 @@
 #include <utility>
 
 namespace {
+
+constexpr int kPinShadowMargin = 12;
 
 QRect workAreaAt(QPoint point)
 {
@@ -45,7 +48,7 @@ void PinnedImageWindow::open(QImage image, QRectF screenRegion)
 {
     auto* pin = new PinnedImageWindow(ImageEditDocument(std::move(image)), screenRegion);
     pin->show();
-    refreshWindowShadow(*pin);
+    setWindowShadowEnabled(*pin, false);
     if (CapturePreferences::load().pinAutoOcr) {
         QTimer::singleShot(0, pin, [pin] { pin->startPinOcr(); });
     }
@@ -69,7 +72,9 @@ PinnedImageWindow::PinnedImageWindow(ImageEditDocument document, QRectF screenRe
     picture_->installEventFilter(this);
 
     const auto preferences = CapturePreferences::load();
+    pinShadow_ = CapturePreferences::loadScreenshotShadow();
     picture_->pinBorder = preferences.pinBorder;
+    picture_->pinShadowEnabled = pinShadow_.enabled;
     picture_->setMouseTracking(true);
     cropZoomMode_ = preferences.pinWheel == CapturePreferences::PinWheel::Crop;
     opacityWheel_ = preferences.pinWheel == CapturePreferences::PinWheel::Opacity;
@@ -87,7 +92,7 @@ PinnedImageWindow::PinnedImageWindow(ImageEditDocument document, QRectF screenRe
         baseSize_.scale(work.size(), Qt::KeepAspectRatio);
     }
     refreshPin();
-    placePin(screenRegion.topLeft().toPoint(), work);
+    placePin(screenRegion.topLeft().toPoint() - QPoint(shadowMargin(), shadowMargin()), work);
 
     new QShortcut(QKeySequence::Copy, this, [this] { copy(); });
     new QShortcut(QKeySequence::Save, this, [this] { save(); });
@@ -109,6 +114,14 @@ PinnedImageWindow::~PinnedImageWindow()
     delete canvas_;
 }
 
+void PinnedImageWindow::paintEvent(QPaintEvent*)
+{
+    if (!pinShadow_.enabled || thumbnailRestore_) return;
+    QPainter painter(this);
+    const int radius = picture_->pinBorder ? CapturePreferences::load().pinBorderRadius : 0;
+    ExportService::paintSelectionShadow(painter, QRectF(picture_->geometry()), radius, pinShadow_.color);
+}
+
 void PinnedImageWindow::closeEvent(QCloseEvent* event)
 {
     dismissPinOcr();
@@ -124,7 +137,7 @@ void PinnedImageWindow::contextMenuEvent(QContextMenuEvent* event)
     items.append({.text = QStringLiteral("保存图片"), .action = [this] { save(); }});
     items.append({.text = QStringLiteral("识别文字"), .action = [this] { startPinOcr(); }});
     items.append({.text = QStringLiteral("原位编辑"), .action = [this] {
-        if (thumbnailRestore_) toggleThumbnail(rect().center());
+        if (thumbnailRestore_) toggleThumbnail(picture_->rect().center());
         setPinEditing(!pinEditing_, true);
     }});
     items.append({.text = QStringLiteral("在图片编辑器中打开"), .action = [this] { showImageEditor(document_.renderedImage()); }});
@@ -136,7 +149,7 @@ void PinnedImageWindow::contextMenuEvent(QContextMenuEvent* event)
         {.text = QStringLiteral("垂直翻转"), .action = [this] { transformPin([this] { return document_.flipVertically(); }); }},
     }});
     items.append({.text = QStringLiteral("缩略图"), .checkable = true, .checked = thumbnailRestore_.has_value(),
-                  .action = [this] { toggleThumbnail(rect().center()); }});
+                  .action = [this] { toggleThumbnail(picture_->rect().center()); }});
     items.append({.text = QStringLiteral("专注模式"), .checkable = true, .checked = focusedPin_ == this,
                   .action = [this] { setPinFocus(focusedPin_ != this); }});
     items.append({.text = QStringLiteral("置顶"), .checkable = true, .checked = windowFlags().testFlag(Qt::WindowStaysOnTopHint),
@@ -146,11 +159,13 @@ void PinnedImageWindow::contextMenuEvent(QContextMenuEvent* event)
         picture_->pinLocked = !picture_->pinLocked;
         picture_->update();
     }});
+    items.append({.text = QStringLiteral("显示阴影"), .checkable = true, .checked = pinShadow_.enabled,
+                  .action = [this] { setPinShadow(!pinShadow_.enabled); }});
     items.append({.text = QStringLiteral("显示边框"), .checkable = true, .checked = picture_->pinBorder,
                   .action = [this] {
         picture_->pinBorder = !picture_->pinBorder;
         picture_->update();
-        refreshWindowShadow(*this);
+        update();
     }});
     items.append({.separator = true});
     items.append({.text = QStringLiteral("不透明度"), .slider = true,
@@ -219,6 +234,10 @@ bool PinnedImageWindow::handlePictureEvent(QEvent* event)
         if (hit == WorkspacePicture::PinHover::Lock) {
             picture_->pinLocked = !picture_->pinLocked;
             picture_->update();
+            return true;
+        }
+        if (hit == WorkspacePicture::PinHover::Shadow) {
+            setPinShadow(!pinShadow_.enabled);
             return true;
         }
         if (hit == WorkspacePicture::PinHover::Edit) {
@@ -408,11 +427,12 @@ void PinnedImageWindow::placePinEditBars()
 {
     if (!pinEditBar_ || !pinEditing_) return;
     pinEditBar_->adjustSize();
-    const QRect work = workAreaAt(geometry().center());
-    const int bx = qBound(work.left(), geometry().center().x() - pinEditBar_->width() / 2,
+    const QRect imageRect(mapToGlobal(picture_->pos()), picture_->size());
+    const QRect work = workAreaAt(imageRect.center());
+    const int bx = qBound(work.left(), imageRect.center().x() - pinEditBar_->width() / 2,
                           qMax(work.left(), work.right() - pinEditBar_->width() + 1));
-    int by = geometry().bottom() + 8;
-    if (by + pinEditBar_->height() > work.bottom()) by = geometry().top() - 8 - pinEditBar_->height();
+    int by = imageRect.bottom() + 8;
+    if (by + pinEditBar_->height() > work.bottom()) by = imageRect.top() - 8 - pinEditBar_->height();
     pinEditBar_->move(bx, qBound(work.top(), by, qMax(work.top(), work.bottom() - pinEditBar_->height() + 1)));
     pinEditBar_->show();
     pinEditBar_->raise();
@@ -440,8 +460,8 @@ void PinnedImageWindow::startPinOcr()
     if (!themes) return;
     const auto preferences = CapturePreferences::load();
     const QImage img = document_.renderedImage();
-    const QTransform toView = CoordinateMapper::between(QRectF(img.rect()), QRectF(picture_->rect()));
-    pinOcr_ = new CaptureOcrView(*this, *themes, picture_->rect(), img, toView, preferences.ocrEngine);
+    const QTransform toView = CoordinateMapper::between(QRectF(img.rect()), QRectF(picture_->geometry()));
+    pinOcr_ = new CaptureOcrView(*this, *themes, picture_->geometry(), img, toView, preferences.ocrEngine);
     connect(pinOcr_, &CaptureOcrView::dismissRequested, this, [this] { dismissPinOcr(); });
     connect(pinOcr_, &CaptureOcrView::finishRequested, this, [this] { dismissPinOcr(); });
 }
@@ -467,13 +487,31 @@ void PinnedImageWindow::toggleThumbnail(QPoint anchor)
     const auto previous = std::exchange(thumbnailRestore_, std::nullopt);
     if (previous) {
         refreshPin();
-        move(previous->topLeft());
+        move(previous->topLeft() - QPoint(shadowMargin(), shadowMargin()));
     } else {
-        const auto global = mapToGlobal(anchor);
-        thumbnailRestore_ = geometry();
+        const auto global = picture_->mapToGlobal(anchor);
+        thumbnailRestore_ = QRect(mapToGlobal(picture_->pos()), picture_->size());
         refreshPin();
         placePin(global - rect().center(), workAreaAt(global));
     }
+}
+
+int PinnedImageWindow::shadowMargin() const
+{
+    return (pinShadow_.enabled && !thumbnailRestore_) ? kPinShadowMargin : 0;
+}
+
+void PinnedImageWindow::setPinShadow(bool enabled)
+{
+    if (pinShadow_.enabled == enabled) return;
+    const QPoint pictureTopLeft = mapToGlobal(picture_->pos());
+    pinShadow_.enabled = enabled;
+    picture_->pinShadowEnabled = enabled;
+    refreshPin();
+    move(pictureTopLeft - QPoint(shadowMargin(), shadowMargin()));
+    update();
+    picture_->update();
+    showPinPill(enabled ? QStringLiteral("阴影已开启") : QStringLiteral("阴影已关闭"));
 }
 
 void PinnedImageWindow::setPinFocus(bool enabled)
@@ -516,7 +554,7 @@ void PinnedImageWindow::setPinOnTop(bool enabled)
     setGeometry(previous);
     setWindowOpacity(opacity);
     show();
-    refreshWindowShadow(*this);
+    setWindowShadowEnabled(*this, false);
 }
 
 void PinnedImageWindow::setCropZoomMode(bool crop)
@@ -569,8 +607,10 @@ void PinnedImageWindow::refreshPin()
     preview.setDevicePixelRatio(1);
     picture_->setPixmap(QPixmap::fromImage(std::move(preview)));
     picture_->setFixedSize(size);
-    setFixedSize(size);
-    if (isVisible()) refreshWindowShadow(*this);
+    const int margin = shadowMargin();
+    if (auto* box = layout()) box->setContentsMargins(margin, margin, margin, margin);
+    setFixedSize(size + QSize(margin * 2, margin * 2));
+    if (isVisible()) setWindowShadowEnabled(*this, false);
 }
 
 QImage PinnedImageWindow::renderedImage()
