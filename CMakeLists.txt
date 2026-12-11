@@ -108,6 +108,10 @@ add_library(zisnap_ui STATIC
     src/ui/editor/workspace_picture.cpp
     src/ui/capture/long_capture.cpp
     src/ui/overlay/region_overlay.cpp
+    src/ui/settings/settings_appearance_page.cpp
+    src/ui/settings/settings_features_page.cpp
+    src/ui/settings/settings_plugins_about_pages.cpp
+    src/ui/settings/settings_shortcuts_page.cpp
     src/ui/settings/settings_window.cpp
     src/ui/text/text_tools.cpp
     src/ui/theme/theme_manager.cpp

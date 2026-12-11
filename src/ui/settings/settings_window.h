@@ -71,6 +71,8 @@ private:
     void showMessage(const QString& error = {});
     void refreshControls();
     void refreshOcrEngines();
+    void buildGlobalShortcuts();
+    void buildSystemKeys();
     void buildAppearance(ThemeManager& themes);
     void buildFileOutput(QVBoxLayout& page, ThemeManager& themes);
     void buildHistory(ThemeManager& themes, ClipboardHistory& clipboardHistory);
