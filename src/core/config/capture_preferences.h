@@ -8,6 +8,7 @@
 
 #include <QVariantMap>
 
+class AnnotationDocument;
 class QScreen;
 
 struct CapturePreferences
@@ -28,24 +29,8 @@ struct CapturePreferences
         int textSize = 24;
         int numberSize = 32;
         int mosaicSize = 16;
+        void applyTo(AnnotationDocument& document) const;
         bool operator==(const InitialToolDefaults&) const = default;
-    };
-
-    struct LastToolStyle
-    {
-        bool valid = false;
-        QColor color = defaultAnnotationColor;
-        AnnotationShape rectShape = AnnotationShape::Rectangle;
-        ArrowForm arrowForm = ArrowForm::Default;
-        LineForm lineForm = LineForm::Plain;
-        PenForm penForm = PenForm::Regular;
-        NumberForm numberForm = NumberForm::Digits;
-        int lineWidth = 4;
-        int textSize = 24;
-        int numberSize = 32;
-        int mosaicSize = 16;
-        int mosaicBrushWidth = mosaicBrushWidths[1];
-        bool operator==(const LastToolStyle&) const = default;
     };
 
     struct ScreenshotShadow
@@ -86,7 +71,6 @@ struct CapturePreferences
     bool historyHoverPreview = true;
     bool featureTips = true;
     bool shortcutTips = true;
-    bool rememberToolStyle = true;
     bool pauseHotkeyInFullscreen = false;
     bool silentCapture = false;
     OcrEngine ocrEngine = OcrEngine::Automatic;
@@ -122,9 +106,6 @@ struct CapturePreferences
     static void setLastSelection(const QScreen& screen, const QRectF& region);
     static ScreenshotShadow loadScreenshotShadow();
     static void saveScreenshotShadow(const ScreenshotShadow& shadow);
-    static LastToolStyle loadLastToolStyle();
-    static void saveLastToolStyle(const LastToolStyle& style);
-    static void clearLastToolStyle();
     bool save() const;
     void reset(Section section);
     bool atDefaults(Section section) const;

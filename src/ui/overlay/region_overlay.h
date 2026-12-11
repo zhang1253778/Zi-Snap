@@ -96,7 +96,6 @@ private:
     QRect toolbarWorkArea() const;
     void moveToolbar(QPoint position, const QRect& workArea);
     void updateDemoAutoHide(bool hovered);
-    void persistToolStyle();
     void toggleToolbar();
     void hideToolbar();
     void placeToolbar();
@@ -189,7 +188,6 @@ private:
     QPropertyAnimation* demoEdgeAnim_ = nullptr;
     QPoint demoShownPos_;
     bool demoEdgeHidden_ = false;
-    bool toolStyleTouched_ = false;
     QPointF start_;
     QPointF end_;
     QRectF hovered_;

@@ -83,36 +83,7 @@ RegionOverlay::RegionOverlay(ThemeManager& themes, QScreen& screen, QImage image
 
     toolbar_->setAccessibleName(QStringLiteral("截图工具条"));
     toolbarLayout_ = CaptureToolbarWidgets::initialize(*toolbar_);
-    annotations_.style().shape = preferences_.initialTools.rectShape;
-    annotations_.style().arrowForm = preferences_.initialTools.arrowForm;
-    annotations_.style().doubleArrow = (preferences_.initialTools.arrowForm == ArrowForm::Double);
-    annotations_.style().lineForm = preferences_.initialTools.lineForm;
-    annotations_.style().penForm = preferences_.initialTools.penForm;
-    annotations_.style().numberForm = preferences_.initialTools.numberForm;
-    annotations_.style().letters = (preferences_.initialTools.numberForm == NumberForm::Letters);
-    annotations_.size(AnnotationTool::Rectangle) = preferences_.initialTools.lineWidth;
-    annotations_.size(AnnotationTool::Text) = preferences_.initialTools.textSize;
-    annotations_.size(AnnotationTool::Number) = preferences_.initialTools.numberSize;
-    annotations_.style().mosaicBlockSize = preferences_.initialTools.mosaicSize;
-    if (preferences_.rememberToolStyle) {
-        const auto remembered = CapturePreferences::loadLastToolStyle();
-        if (remembered.valid) {
-            annotations_.style().color = remembered.color;
-            annotations_.style().shape = remembered.rectShape;
-            annotations_.style().arrowForm = remembered.arrowForm;
-            annotations_.style().doubleArrow = (remembered.arrowForm == ArrowForm::Double);
-            annotations_.style().lineForm = remembered.lineForm;
-            annotations_.style().penForm = remembered.penForm;
-            annotations_.style().numberForm = remembered.numberForm;
-            annotations_.style().letters = (remembered.numberForm == NumberForm::Letters);
-            annotations_.size(AnnotationTool::Rectangle) = remembered.lineWidth;
-            annotations_.size(AnnotationTool::Text) = remembered.textSize;
-            annotations_.size(AnnotationTool::Number) = remembered.numberSize;
-            annotations_.style().mosaicBlockSize = remembered.mosaicSize;
-            annotations_.size(AnnotationTool::Mosaic) = remembered.mosaicBrushWidth;
-        }
-    }
-    canvas_ = new AnnotationCanvas(*this, screenImage_, annotations_, *annotationOptions_, !demo_);
+    canvas_ = new AnnotationCanvas(*this, screenImage_, annotations_, *annotationOptions_, !demo_, &preferences_.initialTools);
     floatingTip_ = new FloatingTip(this);
     if (!demo_) {
         toolPicker_ = new ToolPickerPopover(this);
@@ -136,14 +107,12 @@ RegionOverlay::RegionOverlay(ThemeManager& themes, QScreen& screen, QImage image
         });
     }
     connect(canvas_, &AnnotationCanvas::toolChanged, this, [this] {
-        toolStyleTouched_ = true;
         if (toolPicker_) toolPicker_->hide();
         if (demoLaser_) demoLaser_->setChecked(canvas_->tool() == AnnotationTool::Laser);
         if (canvas_->tool()) dismissOcr();
         placeToolbar();
         scanQrSelection();
     });
-    connect(canvas_, &AnnotationCanvas::changed, this, [this] { toolStyleTouched_ = true; });
     if (!demo_) {
         connect(canvas_, &AnnotationCanvas::selectionChanged, this, &RegionOverlay::placeToolbar);
         buildSelectionInfo();

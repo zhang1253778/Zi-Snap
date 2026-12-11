@@ -1,3 +1,4 @@
+#include "annotation/annotation_document.h"
 #include "config/capture_history.h"
 #include "config/capture_preferences.h"
 #include "imaging/collage_document.h"
@@ -652,25 +653,32 @@ private slots:
         QCOMPARE(saved, copied);
         QCOMPARE(savedCaptures().first().size, copied.size());
     }
-    void persistsLastToolStyleAndMultiFormatExport()
+    void appliesInitialToolDefaultsAndMultiFormatExport()
     {
-        CapturePreferences::clearLastToolStyle();
-        const auto initial = CapturePreferences::loadLastToolStyle();
-        QVERIFY(!initial.valid);
-        QCOMPARE(initial.color, QColor("#ff272c"));
-        CapturePreferences::LastToolStyle saved;
-        saved.valid = true;
-        saved.color = QColor("#1684fc");
-        saved.rectShape = AnnotationShape::Star;
-        saved.arrowForm = ArrowForm::Double;
-        saved.lineWidth = 9;
-        saved.textSize = 36;
-        saved.mosaicSize = 22;
-        saved.mosaicBrushWidth = mosaicBrushWidths.back();
-        CapturePreferences::saveLastToolStyle(saved);
-        const auto loaded = CapturePreferences::loadLastToolStyle();
-        QCOMPARE(loaded, saved);
-        CapturePreferences::clearLastToolStyle();
+        CapturePreferences::InitialToolDefaults defaults;
+        defaults.rectShape = AnnotationShape::Star;
+        defaults.arrowForm = ArrowForm::Double;
+        defaults.penForm = PenForm::Soft;
+        defaults.numberForm = NumberForm::Letters;
+        defaults.lineWidth = 9;
+        defaults.textSize = 36;
+        defaults.numberSize = 40;
+        defaults.mosaicSize = 22;
+
+        AnnotationDocument doc;
+        doc.style().color = QColor("#1684fc");
+        defaults.applyTo(doc);
+        QCOMPARE(doc.style().color, defaultAnnotationColor);
+        QCOMPARE(doc.style().shape, AnnotationShape::Star);
+        QCOMPARE(doc.style().arrowForm, ArrowForm::Double);
+        QVERIFY(doc.style().doubleArrow);
+        QCOMPARE(doc.style().penForm, PenForm::Soft);
+        QCOMPARE(doc.style().numberForm, NumberForm::Letters);
+        QVERIFY(doc.style().letters);
+        QCOMPARE(doc.size(AnnotationTool::Rectangle), 9);
+        QCOMPARE(doc.size(AnnotationTool::Text), 36);
+        QCOMPARE(doc.size(AnnotationTool::Number), 40);
+        QCOMPARE(doc.style().mosaicBlockSize, 22);
 
         QCOMPARE(ImageIO::formatForPath(QStringLiteral("/tmp/a.jpg")), QByteArrayLiteral("JPEG"));
         QCOMPARE(ImageIO::formatForPath(QStringLiteral("/tmp/a.PNG")), QByteArrayLiteral("PNG"));

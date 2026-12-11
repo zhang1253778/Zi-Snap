@@ -76,11 +76,13 @@ bool AnnotationCanvas::supportsStyleEditing(AnnotationTool tool)
 }
 
 AnnotationCanvas::AnnotationCanvas(QWidget& surface, const QImage& baseImage, AnnotationDocument& document,
-                                    QFrame& options, bool screenshotTools)
+                                    QFrame& options, bool screenshotTools,
+                                    const CapturePreferences::InitialToolDefaults* initialDefaults)
     : QObject(&surface), surface_(surface), baseImage_(baseImage), annotationOptions_(&options),
       textEditor_(new QLineEdit(&surface)),
       document_(document), screenshotTools_(screenshotTools)
 {
+    (initialDefaults ? *initialDefaults : CapturePreferences::load().initialTools).applyTo(document_);
     buildControls();
     textEditor_->setObjectName(QStringLiteral("annotationTextEditor"));
     textEditor_->setAccessibleName(QStringLiteral("标注文字"));
@@ -350,8 +352,12 @@ bool AnnotationCanvas::release(QPointF position, Qt::KeyboardModifiers modifiers
         document_.end(viewToDocument_.map(position), baseImage_);
         if (document_.annotations().size() > index) {
             const auto created = document_.annotations().at(index).tool;
-            if (created == AnnotationTool::Arrow) selectMembers({index});
-            else if (supportsStyleEditing(created)) recentStyleTarget_ = index;
+            if (created == AnnotationTool::Arrow) {
+                selectMembers({index});
+                selectionIsFresh_ = true;
+            } else if (supportsStyleEditing(created)) {
+                recentStyleTarget_ = index;
+            }
         }
     }
     refresh();

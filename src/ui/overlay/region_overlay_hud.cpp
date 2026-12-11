@@ -273,26 +273,6 @@ void RegionOverlay::updateDemoAutoHide(bool hovered)
     demoEdgeAnim_->start();
 }
 
-void RegionOverlay::persistToolStyle()
-{
-    if (!preferences_.rememberToolStyle || !toolStyleTouched_) return;
-    const auto& s = annotations_.style();
-    CapturePreferences::saveLastToolStyle({
-        .valid = true,
-        .color = s.color,
-        .rectShape = s.shape,
-        .arrowForm = s.arrowForm,
-        .lineForm = s.lineForm,
-        .penForm = s.penForm,
-        .numberForm = s.effectiveNumberForm(),
-        .lineWidth = annotations_.size(AnnotationTool::Rectangle),
-        .textSize = annotations_.size(AnnotationTool::Text),
-        .numberSize = annotations_.size(AnnotationTool::Number),
-        .mosaicSize = s.mosaicBlockSize,
-        .mosaicBrushWidth = annotations_.size(AnnotationTool::Mosaic),
-    });
-}
-
 void RegionOverlay::toggleToolbar()
 {
     if (confirmed_.isEmpty() || pressed_ || translation_ || saveDialog_) return;

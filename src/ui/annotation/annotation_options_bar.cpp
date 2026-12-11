@@ -127,7 +127,10 @@ void AnnotationCanvas::buildControls()
     connect(textStrokeButton_, &QToolButton::clicked, this, [this] {
         ensureNestedPopover()->openTextStroke(textStrokeButton_, popoverWorkArea(), document_.textStroke(textStrokeTarget()),
             [this](const TextStrokeStyle& stroke) {
-                if (document_.setTextStroke(textStrokeTarget(), stroke)) refresh();
+                const auto target = textStrokeTarget();
+                const bool syncDefaults = target && editingFreshMark();
+                if (document_.setTextStroke(target, stroke)) refresh();
+                if (syncDefaults) document_.setTextStroke(std::nullopt, stroke);
                 updateTextStrokeButton();
             });
         updateTextStrokeButton();
@@ -263,7 +266,13 @@ void AnnotationCanvas::buildControls()
             sizeSlider_->setValue(value);
         }
         if (const auto target = styleTarget()) {
+            const bool syncDefaults = editingFreshMark();
+            const auto markTool = document_.annotations().at(*target).tool;
             if (document_.setAnnotationSize(*target, value)) refresh();
+            if (syncDefaults) {
+                document_.size(markTool) = value;
+                if (tool_) surface_.setCursor(cursor());
+            }
             return;
         }
         document_.size(tool_.value_or(AnnotationTool::Rectangle)) = value;
@@ -663,18 +672,25 @@ void AnnotationCanvas::applyColor(const QColor& color)
 {
     if (colorPopover_) colorPopover_->hide();
     if (const auto target = styleTarget()) {
+        const bool syncDefaults = editingFreshMark();
         if (document_.setAnnotationColor(*target, color)) {
             if (editingIndex_) updateTextEditorColor(color);
             refresh();
         }
+        if (syncDefaults) {
+            document_.style().color = color;
+            if (tool_) surface_.setCursor(cursor());
+        }
     } else if (document_.editingText()) {
         document_.setTextDraftColor(color);
+        document_.style().color = color;
         updateTextEditorColor(color);
     } else if (tool_ == AnnotationTool::Watermark) {
         watermarkColor_ = color;
         applyWatermark();
     } else {
         document_.style().color = color;
+        if (tool_) surface_.setCursor(cursor());
     }
     updateColorButtons();
 }

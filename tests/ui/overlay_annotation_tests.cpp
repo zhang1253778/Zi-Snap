@@ -307,8 +307,8 @@ private slots:
         QCOMPARE(previewColor(firstInk), red);
 
         drag(overlay_, secondStart, secondEnd);
-        QCOMPARE(slider->value(), 4);
-        QCOMPARE(previewColor(secondInk), QColor(Qt::white));
+        QCOMPARE(slider->value(), firstWidth);
+        QCOMPARE(previewColor(secondInk), red);
         clickTool(QStringLiteral("箭头"));
         QVERIFY(!slider->isVisible());
         QTest::mouseClick(overlay_, Qt::LeftButton, {}, (firstStart + firstEnd) / 2);
@@ -334,7 +334,7 @@ private slots:
         expected.size(AnnotationTool::Arrow) = 1;
         expected.begin(AnnotationTool::Arrow, firstStart);
         expected.end(firstEnd, image);
-        expected.size(AnnotationTool::Arrow) = 4;
+        expected.size(AnnotationTool::Arrow) = firstWidth;
         expected.begin(AnnotationTool::Arrow, secondStart);
         expected.end(secondEnd, image);
         QCOMPARE(clipboardImage().convertToFormat(image.format()), expected.render(image, region));
@@ -500,7 +500,7 @@ private slots:
         QVERIFY(preview() != original);
 
         drawMark(next);
-        QCOMPARE(displayedColor(), green);
+        QCOMPARE(displayedColor(), blue);
         clickTool(toolName);
         QVERIFY(!colorButton->isVisible());
         QTest::mouseClick(overlay_, Qt::LeftButton, {}, hit);
@@ -531,6 +531,10 @@ private slots:
         QCOMPARE(preview(), beforeCustom);
         QTest::keyClick(overlay_, redo.key(), redo.keyboardModifiers());
         QCOMPARE(preview(), afterCustom);
+        // Reselecting an older mark does not overwrite the active drawing default (blue).
+        if (tool == AnnotationTool::Line) clickSubTool(CaptureToolbar::Item::Line);
+        else clickTool(toolName);
+        QCOMPARE(displayedColor(), blue);
         clickTool(QStringLiteral("复制图片"));
         QTRY_VERIFY(overlay_.isNull());
 
@@ -544,8 +548,18 @@ private slots:
             else expected.end((tool == AnnotationTool::Number ? start : end) + offset, image);
         };
         addMark({}, purple);
-        addMark(next, green);
+        addMark(next, blue);
         QCOMPARE(clipboardImage().convertToFormat(image.format()), expected.render(image, region));
+
+        // Opening a fresh overlay always resets color to default red.
+        showOverlay(image);
+        overlay_->selectRegion(region);
+        if (tool == AnnotationTool::Line) clickSubTool(CaptureToolbar::Item::Line);
+        else clickTool(toolName);
+        auto* freshColorButton = overlay_->findChild<QToolButton*>(QStringLiteral("annotationColorPicker"));
+        QVERIFY(freshColorButton && freshColorButton->isVisible());
+        const auto freshSwatch = freshColorButton->icon().pixmap(freshColorButton->iconSize()).toImage();
+        QCOMPARE(freshSwatch.pixelColor(freshSwatch.rect().center()), defaultAnnotationColor);
     }
 
     void recolorsTheSelectedTextStrokeAndKeepsTheNextStrokeWhite()

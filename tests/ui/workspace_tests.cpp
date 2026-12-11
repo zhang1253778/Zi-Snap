@@ -996,9 +996,7 @@ private slots:
 
     void polishesRuntimePreferencesBubbleSliderAndCollageLock()
     {
-        CapturePreferences::clearLastToolStyle();
         CapturePreferences prefs;
-        prefs.rememberToolStyle = true;
         prefs.demoDefaultTool = 1; // Pen
         prefs.demoEdgeBehavior = 2; // Off
 
@@ -1018,8 +1016,16 @@ private slots:
             slider->setValue(11);
             demo->close();
         }
-        QCOMPARE(CapturePreferences::loadLastToolStyle().lineWidth, 11);
-        CapturePreferences::clearLastToolStyle();
+        {
+            // Opening a fresh demo canvas resets back to configured initial defaults (never carries over across sessions).
+            auto* fresh = new RegionOverlay(themes_, screen, blank, {}, prefs, {}, {}, true);
+            fresh->show();
+            QTRY_VERIFY(fresh->isActiveWindow());
+            auto* slider = fresh->findChild<PropSlider*>(QStringLiteral("annotationSizeSlider"));
+            QVERIFY(slider && slider->isVisible());
+            QCOMPARE(slider->value(), prefs.initialTools.lineWidth);
+            fresh->close();
+        }
 
         // Collage layout lock & grid rows/cols controls
         showImageEditor();

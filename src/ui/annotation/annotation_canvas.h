@@ -2,6 +2,7 @@
 
 #include "actions/capture_toolbar.h"
 #include "annotation/annotation_document.h"
+#include "config/capture_preferences.h"
 
 #include <QCursor>
 #include <QHash>
@@ -32,7 +33,8 @@ class AnnotationCanvas final : public QObject
 
 public:
     AnnotationCanvas(QWidget& surface, const QImage& baseImage, AnnotationDocument& document,
-                     QFrame& options, bool screenshotTools = false);
+                     QFrame& options, bool screenshotTools = false,
+                     const CapturePreferences::InitialToolDefaults* initialDefaults = nullptr);
 
     void addToolButtons(QBoxLayout& toolbar, Qt::ToolButtonStyle style = Qt::ToolButtonTextOnly,
                         const CaptureToolbar::Layout* customLayout = nullptr,
@@ -95,6 +97,7 @@ private:
     void selectMembers(const QList<qsizetype>& indices);
     std::optional<qsizetype> styleTarget() const;
     std::optional<qsizetype> textStrokeTarget() const;
+    bool editingFreshMark() const;
     void syncOptions();
     void syncSizeControls(AnnotationTool tool, int size);
     void syncWatermark();
@@ -154,6 +157,7 @@ private:
     std::optional<LinkHint> linkHint_;
     std::optional<qsizetype> hoveredText_;
     QList<qsizetype> selected_;
+    bool selectionIsFresh_ = false;
     std::optional<qsizetype> recentStyleTarget_;
     std::optional<qsizetype> editingIndex_;
     QPolygonF groupOutline_;

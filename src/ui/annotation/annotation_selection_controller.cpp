@@ -51,6 +51,7 @@ QPointF AnnotationCanvas::rotationHandle(const QPolygonF& outline) const
 
 void AnnotationCanvas::selectMembers(const QList<qsizetype>& indices)
 {
+    selectionIsFresh_ = false;
     auto selection = document_.expandGroups(indices);
     if (selection != selected_) {
         groupOutline_.clear();
@@ -78,6 +79,12 @@ std::optional<qsizetype> AnnotationCanvas::textStrokeTarget() const
     const auto target = styleTarget();
     if (target && document_.annotations().at(*target).tool == AnnotationTool::Text) return target;
     return {};
+}
+
+bool AnnotationCanvas::editingFreshMark() const
+{
+    return (selected_.isEmpty() && recentStyleTarget_.has_value())
+        || (selected_.size() == 1 && selectionIsFresh_);
 }
 
 std::optional<Qt::CursorShape> AnnotationCanvas::existingCursor(QPointF position) const

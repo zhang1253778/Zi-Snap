@@ -293,7 +293,6 @@ void RegionOverlay::writeSelection(const QString& path)
 
 void RegionOverlay::closeEvent(QCloseEvent* event)
 {
-    persistToolStyle();
     invalidateQr();
     dismissOcr();
     dismissTranslation();

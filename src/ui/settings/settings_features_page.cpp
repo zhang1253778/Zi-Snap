@@ -118,7 +118,6 @@ void SettingsWindow::buildOther(QVBoxLayout& page, ThemeManager& themes)
     option(*grid, QStringLiteral("悬停预览"), preferenceToggle(themes, "historyHoverPreview", &CapturePreferences::historyHoverPreview),
         QStringLiteral("悬停在历史记录或剪贴板卡片上时显示大图或文字预览。"));
     option(*grid, QStringLiteral("快捷键提示"), preferenceToggle(themes, "shortcutTips", &CapturePreferences::shortcutTips));
-    option(*grid, QStringLiteral("记忆工具样式"), preferenceToggle(themes, "rememberToolStyle", &CapturePreferences::rememberToolStyle));
     option(*grid, QStringLiteral("全屏时暂停热键"), preferenceToggle(themes, "pauseHotkeyInFullscreen", &CapturePreferences::pauseHotkeyInFullscreen));
     option(*grid, QStringLiteral("静默截图"), preferenceToggle(themes, "silentCapture", &CapturePreferences::silentCapture));
     toolbarAlignment_ = new SettingsComboBox;

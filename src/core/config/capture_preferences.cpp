@@ -1,5 +1,6 @@
 #include "capture_preferences.h"
 
+#include "annotation/annotation_document.h"
 #include "capture_history.h"
 
 #include <QScreen>
@@ -67,51 +68,21 @@ void CapturePreferences::saveScreenshotShadow(const ScreenshotShadow& shadow)
     settings.sync();
 }
 
-CapturePreferences::LastToolStyle CapturePreferences::loadLastToolStyle()
+void CapturePreferences::InitialToolDefaults::applyTo(AnnotationDocument& document) const
 {
-    const QSettings settings;
-    LastToolStyle style;
-    if (!settings.value(QStringLiteral("lastToolStyle/valid"), false).toBool()) return style;
-    style.valid = true;
-    const auto color = settings.value(QStringLiteral("lastToolStyle/color"), style.color).value<QColor>();
-    if (color.isValid()) style.color = color;
-    style.rectShape = AnnotationShape(qBound(0, settings.value(QStringLiteral("lastToolStyle/rectShape"), int(style.rectShape)).toInt(), 3));
-    style.arrowForm = ArrowForm(qBound(0, settings.value(QStringLiteral("lastToolStyle/arrowForm"), int(style.arrowForm)).toInt(), 4));
-    style.lineForm = LineForm(qBound(0, settings.value(QStringLiteral("lastToolStyle/lineForm"), int(style.lineForm)).toInt(), 5));
-    style.penForm = PenForm(qBound(0, settings.value(QStringLiteral("lastToolStyle/penForm"), int(style.penForm)).toInt(), 2));
-    style.numberForm = NumberForm(qBound(0, settings.value(QStringLiteral("lastToolStyle/numberForm"), int(style.numberForm)).toInt(), 2));
-    style.lineWidth = qBound(1, settings.value(QStringLiteral("lastToolStyle/lineWidth"), style.lineWidth).toInt(), 32);
-    style.textSize = qBound(10, settings.value(QStringLiteral("lastToolStyle/textSize"), style.textSize).toInt(), 96);
-    style.numberSize = qBound(14, settings.value(QStringLiteral("lastToolStyle/numberSize"), style.numberSize).toInt(), 96);
-    style.mosaicSize = qBound(4, settings.value(QStringLiteral("lastToolStyle/mosaicSize"), style.mosaicSize).toInt(), 48);
-    const int brushWidth = settings.value(QStringLiteral("lastToolStyle/mosaicBrushWidth"), style.mosaicBrushWidth).toInt();
-    if (std::ranges::find(mosaicBrushWidths, brushWidth) != mosaicBrushWidths.end()) style.mosaicBrushWidth = brushWidth;
-    return style;
-}
-
-void CapturePreferences::saveLastToolStyle(const LastToolStyle& style)
-{
-    QSettings settings;
-    settings.setValue(QStringLiteral("lastToolStyle/valid"), true);
-    settings.setValue(QStringLiteral("lastToolStyle/color"), style.color);
-    settings.setValue(QStringLiteral("lastToolStyle/rectShape"), int(style.rectShape));
-    settings.setValue(QStringLiteral("lastToolStyle/arrowForm"), int(style.arrowForm));
-    settings.setValue(QStringLiteral("lastToolStyle/lineForm"), int(style.lineForm));
-    settings.setValue(QStringLiteral("lastToolStyle/penForm"), int(style.penForm));
-    settings.setValue(QStringLiteral("lastToolStyle/numberForm"), int(style.numberForm));
-    settings.setValue(QStringLiteral("lastToolStyle/lineWidth"), style.lineWidth);
-    settings.setValue(QStringLiteral("lastToolStyle/textSize"), style.textSize);
-    settings.setValue(QStringLiteral("lastToolStyle/numberSize"), style.numberSize);
-    settings.setValue(QStringLiteral("lastToolStyle/mosaicSize"), style.mosaicSize);
-    settings.setValue(QStringLiteral("lastToolStyle/mosaicBrushWidth"), style.mosaicBrushWidth);
-    settings.sync();
-}
-
-void CapturePreferences::clearLastToolStyle()
-{
-    QSettings settings;
-    settings.remove(QStringLiteral("lastToolStyle"));
-    settings.sync();
+    auto& style = document.style();
+    style.color = defaultAnnotationColor;
+    style.shape = rectShape;
+    style.arrowForm = arrowForm;
+    style.doubleArrow = (arrowForm == ArrowForm::Double);
+    style.lineForm = lineForm;
+    style.penForm = penForm;
+    style.numberForm = numberForm;
+    style.letters = (numberForm == NumberForm::Letters);
+    style.mosaicBlockSize = mosaicSize;
+    document.size(AnnotationTool::Rectangle) = lineWidth;
+    document.size(AnnotationTool::Text) = textSize;
+    document.size(AnnotationTool::Number) = numberSize;
 }
 
 CapturePreferences CapturePreferences::load()
@@ -149,7 +120,6 @@ CapturePreferences CapturePreferences::load()
     state.historyHoverPreview = settings.value(QStringLiteral("history/hoverPreview"), state.historyHoverPreview).toBool();
     state.featureTips = settings.value(QStringLiteral("appearance/featureTips"), state.featureTips).toBool();
     state.shortcutTips = settings.value(QStringLiteral("appearance/shortcutTips"), state.shortcutTips).toBool();
-    state.rememberToolStyle = settings.value(QStringLiteral("capture/rememberToolStyle"), state.rememberToolStyle).toBool();
     state.pauseHotkeyInFullscreen = settings.value(QStringLiteral("capture/pauseHotkeyInFullscreen"), state.pauseHotkeyInFullscreen).toBool();
     state.silentCapture = settings.value(QStringLiteral("capture/silentCapture"), state.silentCapture).toBool();
     state.initialTools.rectShape = AnnotationShape(qBound(0, settings.value(QStringLiteral("initialTools/rectShape"), int(state.initialTools.rectShape)).toInt(), 3));
@@ -253,7 +223,6 @@ void CapturePreferences::reset(Section section)
         historyHoverPreview = defaults.historyHoverPreview;
         featureTips = defaults.featureTips;
         shortcutTips = defaults.shortcutTips;
-        rememberToolStyle = defaults.rememberToolStyle;
         pauseHotkeyInFullscreen = defaults.pauseHotkeyInFullscreen;
         silentCapture = defaults.silentCapture;
         break;
@@ -317,7 +286,6 @@ bool CapturePreferences::save() const
     settings.setValue(QStringLiteral("history/hoverPreview"), historyHoverPreview);
     settings.setValue(QStringLiteral("appearance/featureTips"), featureTips);
     settings.setValue(QStringLiteral("appearance/shortcutTips"), shortcutTips);
-    settings.setValue(QStringLiteral("capture/rememberToolStyle"), rememberToolStyle);
     settings.setValue(QStringLiteral("capture/pauseHotkeyInFullscreen"), pauseHotkeyInFullscreen);
     settings.setValue(QStringLiteral("capture/silentCapture"), silentCapture);
     settings.setValue(QStringLiteral("initialTools/rectShape"), int(initialTools.rectShape));
