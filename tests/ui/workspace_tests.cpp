@@ -110,13 +110,13 @@ private slots:
         auto* picture = pin->findChild<QLabel*>(QStringLiteral("workspaceImage"));
         QVERIFY(picture);
         const auto geometry = pin->geometry();
-        const auto bordered = picture->grab().toImage();
-        QCOMPARE(bordered.pixelColor(bordered.width() / 2, 1), QColor("#34c759"));
-        pinAction(*pin, QStringLiteral("显示边框"));
         const auto unbordered = picture->grab().toImage();
         QCOMPARE(unbordered.pixelColor(unbordered.width() / 2, 1), QColor(Qt::white));
         pinAction(*pin, QStringLiteral("显示边框"));
-        QCOMPARE(picture->grab().toImage(), bordered);
+        const auto bordered = picture->grab().toImage();
+        QCOMPARE(bordered.pixelColor(bordered.width() / 2, 1), QColor("#34c759"));
+        pinAction(*pin, QStringLiteral("显示边框"));
+        QCOMPARE(picture->grab().toImage(), unbordered);
 
         QVERIFY(pin->windowFlags().testFlag(Qt::WindowStaysOnTopHint));
         pin->setWindowOpacity(0.8);

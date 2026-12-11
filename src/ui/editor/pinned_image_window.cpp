@@ -9,6 +9,7 @@
 #include "editor/workspace_picture.h"
 #include "imaging/coordinate_mapper.h"
 #include "imaging/export_service.h"
+#include "platform/screen_capture.h"
 #include "text/capture_ocr_view.h"
 #include "theme/snowair_icons.h"
 #include "theme/theme_manager.h"
@@ -44,6 +45,7 @@ void PinnedImageWindow::open(QImage image, QRectF screenRegion)
 {
     auto* pin = new PinnedImageWindow(ImageEditDocument(std::move(image)), screenRegion);
     pin->show();
+    refreshWindowShadow(*pin);
     if (CapturePreferences::load().pinAutoOcr) {
         QTimer::singleShot(0, pin, [pin] { pin->startPinOcr(); });
     }
@@ -148,6 +150,7 @@ void PinnedImageWindow::contextMenuEvent(QContextMenuEvent* event)
                   .action = [this] {
         picture_->pinBorder = !picture_->pinBorder;
         picture_->update();
+        refreshWindowShadow(*this);
     }});
     items.append({.separator = true});
     items.append({.text = QStringLiteral("不透明度"), .slider = true,
@@ -513,6 +516,7 @@ void PinnedImageWindow::setPinOnTop(bool enabled)
     setGeometry(previous);
     setWindowOpacity(opacity);
     show();
+    refreshWindowShadow(*this);
 }
 
 void PinnedImageWindow::setCropZoomMode(bool crop)
@@ -566,6 +570,7 @@ void PinnedImageWindow::refreshPin()
     picture_->setPixmap(QPixmap::fromImage(std::move(preview)));
     picture_->setFixedSize(size);
     setFixedSize(size);
+    if (isVisible()) refreshWindowShadow(*this);
 }
 
 QImage PinnedImageWindow::renderedImage()

@@ -55,7 +55,7 @@ struct CapturePreferences
     PinWheel pinWheel = PinWheel::Zoom;
     bool pinCloseOnDoubleClick = false;
     bool pinAutoFit = true;
-    bool pinBorder = true;
+    bool pinBorder = false;
     QColor pinBorderColor = QColor("#34c759");
     int pinBorderWidth = 2;
     int pinBorderRadius = 7;

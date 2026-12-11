@@ -107,7 +107,7 @@ CapturePreferences CapturePreferences::load()
     state.pinWheel = PinWheel(settings.value(QStringLiteral("pin/wheel"), int(state.pinWheel)).toInt());
     state.pinCloseOnDoubleClick = settings.value(QStringLiteral("pin/closeOnDoubleClick"), state.pinCloseOnDoubleClick).toBool();
     state.pinAutoFit = settings.value(QStringLiteral("pin/autoFit"), state.pinAutoFit).toBool();
-    state.pinBorder = settings.value(QStringLiteral("pin/border"), state.pinBorder).toBool();
+    state.pinBorder = settings.value(QStringLiteral("pin/showBorder"), state.pinBorder).toBool();
     state.pinBorderColor = settings.value(QStringLiteral("pin/borderColor"), state.pinBorderColor).value<QColor>();
     state.pinBorderWidth = settings.value(QStringLiteral("pin/borderWidth"), state.pinBorderWidth).toInt();
     state.pinBorderRadius = settings.value(QStringLiteral("pin/borderRadius"), state.pinBorderRadius).toInt();
@@ -273,7 +273,7 @@ bool CapturePreferences::save() const
     settings.setValue(QStringLiteral("pin/wheel"), int(pinWheel));
     settings.setValue(QStringLiteral("pin/closeOnDoubleClick"), pinCloseOnDoubleClick);
     settings.setValue(QStringLiteral("pin/autoFit"), pinAutoFit);
-    settings.setValue(QStringLiteral("pin/border"), pinBorder);
+    settings.setValue(QStringLiteral("pin/showBorder"), pinBorder);
     settings.setValue(QStringLiteral("pin/borderColor"), pinBorderColor);
     settings.setValue(QStringLiteral("pin/borderWidth"), pinBorderWidth);
     settings.setValue(QStringLiteral("pin/borderRadius"), pinBorderRadius);

@@ -3,6 +3,7 @@
 #include "common/popup_menu.h"
 #include "common/prop_slider.h"
 #include "editor/image_workspace.h"
+#include "imaging/export_service.h"
 #include "settings/toolbar_appearance.h"
 #include "theme/snowair_icons.h"
 #include "theme/theme_manager.h"
@@ -45,7 +46,10 @@ protected:
         content.drawText(sample.rect(), Qt::AlignCenter, QStringLiteral("Zi-Snap\n贴图边框预览"));
         content.end();
         QPainter painter(this);
-        paintPinnedImage(painter, QRectF((width() - 240) / 2.0, 12, 240, 96), sample, preferences_());
+        const auto prefs = preferences_();
+        const QRectF previewRect((width() - 240) / 2.0, 12, 240, 96);
+        ExportService::paintSelectionShadow(painter, previewRect, prefs.pinBorder ? prefs.pinBorderRadius : 0, QColor(0, 0, 0, 64));
+        paintPinnedImage(painter, previewRect, sample, prefs);
     }
 private:
     std::function<CapturePreferences()> preferences_;

@@ -38,7 +38,7 @@ private slots:
         preferences.pinWheel = CapturePreferences::PinWheel::Opacity;
         preferences.pinCloseOnDoubleClick = true;
         preferences.pinAutoFit = false;
-        preferences.pinBorder = false;
+        preferences.pinBorder = true;
         preferences.pinBorderColor = QColor("#aabbcc");
         preferences.pinBorderWidth = 5;
         preferences.pinBorderRadius = 18;

@@ -59,6 +59,8 @@ bool excludeCaptureControls(QWidget&) { return true; }
 
 bool setWindowMouseThrough(QWidget&, bool) { return true; }
 
+void refreshWindowShadow(QWidget&) {}
+
 bool isForegroundAppFullscreen() { return false; }
 
 bool scrollCaptureTarget()

@@ -1181,6 +1181,7 @@ private slots:
     void usesConfiguredPinAppearanceWheelAndDoubleClick()
     {
         CapturePreferences preferences;
+        preferences.pinBorder = true;
         preferences.pinBorderColor = Qt::red;
         preferences.pinBorderWidth = 4;
         preferences.pinWheel = CapturePreferences::PinWheel::Opacity;

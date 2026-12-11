@@ -154,6 +154,16 @@ bool setWindowMouseThrough(QWidget& window, bool enabled)
     return true;
 }
 
+void refreshWindowShadow(QWidget& window)
+{
+    if (QGuiApplication::platformName() != QLatin1String("cocoa")) return;
+    if (!window.testAttribute(Qt::WA_WState_Created)) return;
+    NSWindow* nsWindow = nativeWindow(window);
+    if (!nsWindow) return;
+    [nsWindow setHasShadow:YES];
+    [nsWindow invalidateShadow];
+}
+
 bool isForegroundAppFullscreen()
 {
     const pid_t active = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
