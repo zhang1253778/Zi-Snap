@@ -520,6 +520,7 @@ void RegionOverlay::mousePressEvent(QMouseEvent* event)
         return;
     }
     if (inside && !edges && annotations_.hasVisibleAnnotations()) return;
+    if (canvas_->editingText()) canvas_->finishText();
     invalidateQr();
     start_ = end_ = position;
     pressed_ = true;

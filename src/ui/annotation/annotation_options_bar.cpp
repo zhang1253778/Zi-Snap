@@ -120,6 +120,7 @@ void AnnotationCanvas::buildControls()
     textStrokeButton_->setAccessibleName(QStringLiteral("文字描边"));
     textStrokeButton_->setToolTip(textStrokeButton_->accessibleName());
     textStrokeButton_->setCursor(Qt::PointingHandCursor);
+    textStrokeButton_->setFocusPolicy(Qt::NoFocus);
     textStrokeButton_->setCheckable(true);
     textStrokeButton_->setFixedSize(28, 28);
     textStrokeButton_->setIconSize(QSize(18, 18));
@@ -152,6 +153,7 @@ void AnnotationCanvas::buildControls()
         button->setAccessibleName(name);
         button->setToolTip(name);
         button->setCursor(Qt::PointingHandCursor);
+        button->setFocusPolicy(Qt::NoFocus);
         button->setFixedSize(20, 20);
         button->setCheckable(true);
         // arch-guard: allow-dynamic-style
@@ -184,6 +186,7 @@ void AnnotationCanvas::buildControls()
     customColorButton->setIconSize(QSize(18, 18));
     customColorButton->setIcon(rainbowSwatchIcon());
     customColorButton->setCursor(Qt::PointingHandCursor);
+    customColorButton->setFocusPolicy(Qt::NoFocus);
     connect(customColorButton, &QToolButton::clicked, this, [toggleColors, customColorButton] { toggleColors(customColorButton); });
     palette->addWidget(customColorButton);
     connect(laserColorButtons_, &QButtonGroup::buttonClicked, this, [this](QAbstractButton* button) {
@@ -192,6 +195,7 @@ void AnnotationCanvas::buildControls()
     colorButton_ = new QToolButton(optionsHost);
     colorButton_->setObjectName(QStringLiteral("annotationColorPicker"));
     colorButton_->setCursor(Qt::PointingHandCursor);
+    colorButton_->setFocusPolicy(Qt::NoFocus);
     colorButton_->setFixedSize(28, 28);
     colorButton_->setIconSize(QSize(24, 24));
     annotationOptionsLayout_->addWidget(colorButton_);
@@ -264,6 +268,18 @@ void AnnotationCanvas::buildControls()
         if (sizeSlider_ && sizeSlider_->value() != value) {
             const QSignalBlocker block(sizeSlider_);
             sizeSlider_->setValue(value);
+        }
+        if (editingIndex_) {
+            if (document_.setAnnotationSize(*editingIndex_, value)) refresh();
+            if (editingFreshMark()) document_.size(AnnotationTool::Text) = value;
+            syncTextEditorAppearance();
+            return;
+        }
+        if (document_.editingText()) {
+            document_.setTextDraftSize(value);
+            document_.size(AnnotationTool::Text) = value;
+            syncTextEditorAppearance();
+            return;
         }
         if (const auto target = styleTarget()) {
             const bool syncDefaults = editingFreshMark();
@@ -401,6 +417,7 @@ void AnnotationCanvas::rebuildToolForms()
         btn->setToolTip(tip);
         btn->setAccessibleName(tip);
         btn->setCursor(Qt::PointingHandCursor);
+        btn->setFocusPolicy(Qt::NoFocus);
         connect(btn, &QToolButton::clicked, this, [btn, onClick = std::move(onClick)] {
             if (onClick) onClick(btn);
         });
@@ -523,12 +540,47 @@ void AnnotationCanvas::rebuildToolForms()
         break;
     }
     case AnnotationTool::Text: {
-        addIcon("textBold", L'\ue62e', QStringLiteral("粗体"), document_.style().bold, [this](QToolButton*) {
-            document_.style().bold = !document_.style().bold;
+        const auto activeTextTarget = [this]() -> std::optional<qsizetype> {
+            if (editingIndex_) return editingIndex_;
+            if (const auto target = styleTarget();
+                target && document_.annotations().at(*target).tool == AnnotationTool::Text) {
+                return target;
+            }
+            return {};
+        };
+        const auto initialTarget = activeTextTarget();
+        const bool curBold = initialTarget ? document_.annotations().at(*initialTarget).bold : document_.style().bold;
+        const bool curItalic = initialTarget ? document_.annotations().at(*initialTarget).italic : document_.style().italic;
+        addIcon("textBold", L'\ue62e', QStringLiteral("粗体"), curBold, [this, activeTextTarget](QToolButton*) {
+            const auto target = activeTextTarget();
+            const bool next = !(target ? document_.annotations().at(*target).bold : document_.style().bold);
+            if (target) {
+                const bool syncDefaults = editingFreshMark();
+                if (document_.setAnnotationBold(*target, next)) refresh();
+                if (syncDefaults) document_.style().bold = next;
+            } else if (document_.editingText()) {
+                document_.setTextDraftBold(next);
+                document_.style().bold = next;
+            } else {
+                document_.style().bold = next;
+            }
+            syncTextEditorAppearance();
             rebuildToolForms();
         });
-        addIcon("textItalic", L'\ue625', QStringLiteral("斜体"), document_.style().italic, [this](QToolButton*) {
-            document_.style().italic = !document_.style().italic;
+        addIcon("textItalic", L'\ue625', QStringLiteral("斜体"), curItalic, [this, activeTextTarget](QToolButton*) {
+            const auto target = activeTextTarget();
+            const bool next = !(target ? document_.annotations().at(*target).italic : document_.style().italic);
+            if (target) {
+                const bool syncDefaults = editingFreshMark();
+                if (document_.setAnnotationItalic(*target, next)) refresh();
+                if (syncDefaults) document_.style().italic = next;
+            } else if (document_.editingText()) {
+                document_.setTextDraftItalic(next);
+                document_.style().italic = next;
+            } else {
+                document_.style().italic = next;
+            }
+            syncTextEditorAppearance();
             rebuildToolForms();
         });
         break;
@@ -630,6 +682,7 @@ void AnnotationCanvas::syncOptions()
     const bool laser = showToolStyle && tool_ == AnnotationTool::Laser;
     const bool showColors = mark || (showToolStyle && tool_ != AnnotationTool::Eraser && tool_ != AnnotationTool::Mosaic);
     const bool showForms = showToolStyle && tool_ != AnnotationTool::Eraser && tool_ != AnnotationTool::Laser;
+    if (showForms && tool_ == AnnotationTool::Text) rebuildToolForms();
     formControls_->setVisible(showForms);
     textStrokeButton_->setVisible((mark && mark->tool == AnnotationTool::Text) || (showToolStyle && tool_ == AnnotationTool::Text));
     updateTextStrokeButton();
@@ -674,7 +727,7 @@ void AnnotationCanvas::applyColor(const QColor& color)
     if (const auto target = styleTarget()) {
         const bool syncDefaults = editingFreshMark();
         if (document_.setAnnotationColor(*target, color)) {
-            if (editingIndex_) updateTextEditorColor(color);
+            if (editingIndex_) syncTextEditorAppearance();
             refresh();
         }
         if (syncDefaults) {
@@ -684,13 +737,16 @@ void AnnotationCanvas::applyColor(const QColor& color)
     } else if (document_.editingText()) {
         document_.setTextDraftColor(color);
         document_.style().color = color;
-        updateTextEditorColor(color);
+        syncTextEditorAppearance();
     } else if (tool_ == AnnotationTool::Watermark) {
         watermarkColor_ = color;
         applyWatermark();
     } else {
         document_.style().color = color;
         if (tool_) surface_.setCursor(cursor());
+    }
+    if (editingText() && textEditor_->isVisible() && !textEditor_->hasFocus()) {
+        textEditor_->setFocus(Qt::OtherFocusReason);
     }
     updateColorButtons();
 }

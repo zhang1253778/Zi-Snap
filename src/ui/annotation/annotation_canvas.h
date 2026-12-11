@@ -110,8 +110,9 @@ private:
     void applyColor(const QColor& color);
     void updateColorButtons();
     void openTextEditor(QPointF position, const CaptureAnnotation& style, int size);
+    void syncTextEditorAppearance();
     void updateTextEditorWidth();
-    void updateTextEditorColor(const QColor& color);
+    void updateTextEditorStyle(const QColor& color, int pixelSize, bool bold, bool italic);
     void paintSelection(QPainter& painter) const;
     void buildControls();
     QRect popoverWorkArea() const;

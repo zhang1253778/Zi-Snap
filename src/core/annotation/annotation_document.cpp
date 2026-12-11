@@ -148,7 +148,28 @@ std::optional<QColor> AnnotationDocument::textDraftColor() const
 
 void AnnotationDocument::setTextDraftColor(const QColor& color)
 {
-    draft_->color = color;
+    if (editingText()) draft_->color = color;
+}
+
+std::optional<int> AnnotationDocument::textDraftSize() const
+{
+    if (editingText()) return draft_->size;
+    return {};
+}
+
+void AnnotationDocument::setTextDraftSize(int size)
+{
+    if (editingText()) draft_->size = size;
+}
+
+void AnnotationDocument::setTextDraftBold(bool bold)
+{
+    if (editingText()) draft_->bold = bold;
+}
+
+void AnnotationDocument::setTextDraftItalic(bool italic)
+{
+    if (editingText()) draft_->italic = italic;
 }
 
 void AnnotationDocument::append(CaptureAnnotation annotation)
@@ -465,6 +486,22 @@ bool AnnotationDocument::setAnnotationColor(qsizetype index, const QColor& color
     if (annotations_.at(index).color == color) return false;
     record({.type = Step::Edit, .snapshots = snapshot({index})});
     annotations_[index].color = color;
+    return true;
+}
+
+bool AnnotationDocument::setAnnotationBold(qsizetype index, bool bold)
+{
+    if (annotations_.at(index).bold == bold) return false;
+    record({.type = Step::Edit, .snapshots = snapshot({index})});
+    annotations_[index].bold = bold;
+    return true;
+}
+
+bool AnnotationDocument::setAnnotationItalic(qsizetype index, bool italic)
+{
+    if (annotations_.at(index).italic == italic) return false;
+    record({.type = Step::Edit, .snapshots = snapshot({index})});
+    annotations_[index].italic = italic;
     return true;
 }
 

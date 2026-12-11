@@ -34,7 +34,7 @@ public:
         setFixedSize(kDefaultSliderWidth, kDefaultHeight);
         setCursor(Qt::PointingHandCursor);
         setMouseTracking(true);
-        setFocusPolicy(Qt::StrongFocus);
+        setFocusPolicy(owner_.useToolbarTheme_ ? Qt::NoFocus : Qt::StrongFocus);
     }
 
 protected:
@@ -238,6 +238,7 @@ void PropSlider::setUseToolbarTheme(bool useToolbar)
 {
     if (useToolbarTheme_ == useToolbar) return;
     useToolbarTheme_ = useToolbar;
+    track_->setFocusPolicy(useToolbarTheme_ ? Qt::NoFocus : Qt::StrongFocus);
     track_->update();
     syncValueLabel();
 }

@@ -1222,8 +1222,41 @@ private slots:
 
         const QFontMetrics metrics(input->font());
         const int expectedInitial = metrics.horizontalAdvance(QStringLiteral("输入文字")) + 18;
+        QCOMPARE(input->font().pixelSize(), 24);
+        QVERIFY(input->styleSheet().contains(QStringLiteral("font-size: 24px")));
         QCOMPARE(input->width(), expectedInitial);
         QVERIFY(input->width() < qFloor(region.right()) - input->x());
+
+        // Adjusting size, bold, and italic before typing keeps the text box open and updates it live.
+        auto* slider = overlay_->findChild<PropSlider*>(QStringLiteral("annotationSizeSlider"));
+        QVERIFY(slider && slider->isVisible());
+        QCOMPARE(slider->value(), 24);
+        auto* track = slider->childAt(QPoint(8, slider->height() / 2));
+        QVERIFY(track);
+        QTest::mouseClick(track, Qt::LeftButton, {}, track->rect().center());
+        QVERIFY(input->isVisible());
+        const int resizedValue = slider->value();
+        QVERIFY(resizedValue > 24);
+        QCOMPARE(input->font().pixelSize(), resizedValue);
+        QVERIFY(input->styleSheet().contains(QStringLiteral("font-size: %1px").arg(resizedValue)));
+        QVERIFY(input->width() > expectedInitial);
+
+        auto* boldBtn = overlay_->findChild<QToolButton*>(QStringLiteral("textBold"));
+        auto* italicBtn = overlay_->findChild<QToolButton*>(QStringLiteral("textItalic"));
+        QVERIFY(boldBtn && italicBtn);
+        QTest::mouseClick(boldBtn, Qt::LeftButton);
+        QVERIFY(input->isVisible());
+        QVERIFY(input->font().bold());
+        QTest::mouseClick(italicBtn, Qt::LeftButton);
+        QVERIFY(input->isVisible());
+        QVERIFY(input->font().italic());
+
+        // Reset back to 24px normal for width-growth assertions.
+        slider->setValue(24);
+        QTest::mouseClick(overlay_->findChild<QToolButton*>(QStringLiteral("textBold")), Qt::LeftButton);
+        QTest::mouseClick(overlay_->findChild<QToolButton*>(QStringLiteral("textItalic")), Qt::LeftButton);
+        QCOMPARE(input->font().pixelSize(), 24);
+        QCOMPARE(input->width(), expectedInitial);
 
         // Typing within 4 CJK characters keeps the minimum 4-char width.
         input->setText(QStringLiteral("测试"));

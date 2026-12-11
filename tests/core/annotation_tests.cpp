@@ -590,6 +590,33 @@ private slots:
         trail.prune(2000);
         QVERIFY(!trail.visible(2000));
     }
+
+    void updatesLiveTextDraftAndExistingTextTypography()
+    {
+        AnnotationDocument doc;
+        doc.setGeometry(QRectF(0, 0, 320, 200), QRectF(0, 0, 320, 200));
+        QCOMPARE(doc.size(AnnotationTool::Text), 24);
+        doc.begin(AnnotationTool::Text, QPointF(40, 60), false);
+        QCOMPARE(doc.textDraftSize(), std::optional<int>(24));
+        doc.setTextDraftSize(36);
+        doc.setTextDraftBold(true);
+        doc.setTextDraftItalic(true);
+        QCOMPARE(doc.textDraftSize(), std::optional<int>(36));
+        doc.finishText(QStringLiteral("Hello"));
+        QCOMPARE(doc.annotations().size(), 1);
+        QCOMPARE(doc.annotations().first().size, 36);
+        QVERIFY(doc.annotations().first().bold);
+        QVERIFY(doc.annotations().first().italic);
+
+        QVERIFY(doc.setAnnotationBold(0, false));
+        QVERIFY(doc.setAnnotationItalic(0, false));
+        QVERIFY(!doc.annotations().first().bold);
+        QVERIFY(!doc.annotations().first().italic);
+        QVERIFY(doc.undo());
+        QVERIFY(doc.annotations().first().italic);
+        QVERIFY(doc.undo());
+        QVERIFY(doc.annotations().first().bold);
+    }
 };
 
 } // namespace

@@ -90,7 +90,7 @@ AnnotationCanvas::AnnotationCanvas(QWidget& surface, const QImage& baseImage, An
     textEditor_->setPlaceholderText(QStringLiteral("输入文字"));
     textEditor_->installEventFilter(this);
     textEditor_->hide();
-    connect(textEditor_, &QLineEdit::editingFinished, this, [this] { finishText(); });
+    connect(textEditor_, &QLineEdit::returnPressed, this, [this] { finishText(); });
     connect(textEditor_, &QLineEdit::textChanged, this, [this] { updateTextEditorWidth(); });
 
     laserTimer_.setInterval(16);
@@ -285,12 +285,12 @@ bool AnnotationCanvas::press(QPointF position)
 
 void AnnotationCanvas::openTextEditor(QPointF position, const CaptureAnnotation& style, int size)
 {
+    textPreedit_.clear();
+    const int pixelSize = qMax(1, qRound(size * documentToView_.m22()));
     QFont inputFont = surface_.font();
-    inputFont.setPixelSize(qMax(1, qRound(size * documentToView_.m22())));
+    inputFont.setPixelSize(pixelSize);
     inputFont.setBold(style.bold);
     inputFont.setItalic(style.italic);
-    textEditor_->setFont(inputFont);
-    textPreedit_.clear();
     const QFontMetrics metrics(inputFont);
     const int fieldHeight = metrics.height() + 8;
     const int minWidth = metrics.horizontalAdvance(QStringLiteral("输入文字")) + 18;
@@ -300,14 +300,40 @@ void AnnotationCanvas::openTextEditor(QPointF position, const CaptureAnnotation&
     const int x = qBound(left, qFloor(position.x()), qMax(left, right - minWidth));
     const int y = qBound(top, qFloor(position.y()), qMax(top, qFloor(clip_.bottom()) - fieldHeight));
     if (!editingIndex_) document_.begin(AnnotationTool::Text, viewToDocument_.map(QPointF(x + 4, y + 4)));
-    updateTextEditorColor(style.color);
     textEditor_->move(x, y);
     textEditor_->setText(editingIndex_ ? style.text : QString{});
-    updateTextEditorWidth();
+    syncTextEditorAppearance();
     textEditor_->show();
     textEditor_->raise();
     textEditor_->setFocus(Qt::OtherFocusReason);
     textEditor_->selectAll();
+}
+
+void AnnotationCanvas::syncTextEditorAppearance()
+{
+    if (!textEditor_ || !editingText()) return;
+    QColor color = document_.style().color;
+    int size = document_.size(AnnotationTool::Text);
+    bool bold = document_.style().bold;
+    bool italic = document_.style().italic;
+    if (editingIndex_) {
+        const auto& mark = document_.annotations().at(*editingIndex_);
+        color = mark.color;
+        size = mark.size;
+        bold = mark.bold;
+        italic = mark.italic;
+    } else {
+        if (const auto draftColor = document_.textDraftColor()) color = *draftColor;
+        if (const auto draftSize = document_.textDraftSize()) size = *draftSize;
+    }
+    const int pixelSize = qMax(1, qRound(size * documentToView_.m22()));
+    QFont inputFont = surface_.font();
+    inputFont.setPixelSize(pixelSize);
+    inputFont.setBold(bold);
+    inputFont.setItalic(italic);
+    updateTextEditorStyle(color, pixelSize, bold, italic);
+    textEditor_->setFont(inputFont);
+    updateTextEditorWidth();
 }
 
 void AnnotationCanvas::updateTextEditorWidth()
@@ -320,19 +346,29 @@ void AnnotationCanvas::updateTextEditorWidth()
     const int textWidth = qMax(metrics.horizontalAdvance(display), metrics.boundingRect(display).width());
     const int contentWidth = qMax(minContentWidth, textWidth);
     constexpr int horizontalPadding = 18;
+    const int left = qCeil(clip_.left());
+    const int top = qCeil(clip_.top());
     const int right = qFloor(clip_.right());
-    const int maxWidth = qMax(28, right - textEditor_->x());
+    const int bottom = qFloor(clip_.bottom());
+    const int x = qBound(left, textEditor_->x(), qMax(left, right - 28));
+    const int y = qBound(top, textEditor_->y(), qMax(top, bottom - fieldHeight));
+    const int maxWidth = qMax(28, right - x);
     const int minWidth = qMin(minContentWidth + horizontalPadding, maxWidth);
     const int width = qBound(minWidth, contentWidth + horizontalPadding, maxWidth);
-    textEditor_->resize(width, fieldHeight);
+    textEditor_->setGeometry(x, y, width, fieldHeight);
 }
 
-void AnnotationCanvas::updateTextEditorColor(const QColor& color)
+void AnnotationCanvas::updateTextEditorStyle(const QColor& color, int pixelSize, bool bold, bool italic)
 {
     const QColor background = color.lightness() > 158 ? QColor("#262626") : QColor("#ffffff");
     // arch-guard: allow-dynamic-style
-    textEditor_->setStyleSheet(QStringLiteral("QLineEdit { color: %1; background: %2; border: 1px solid #34c759; padding: 0 3px; }")
-                               .arg(color.name(), background.name()));
+    textEditor_->setStyleSheet(QStringLiteral(
+        "QLineEdit { color: %1; background: %2; border: 1px solid #34c759; padding: 0 3px;"
+        " font-size: %3px; font-weight: %4; font-style: %5; }")
+        .arg(color.name(), background.name())
+        .arg(pixelSize)
+        .arg(bold ? QStringLiteral("bold") : QStringLiteral("normal"),
+             italic ? QStringLiteral("italic") : QStringLiteral("normal")));
 }
 
 bool AnnotationCanvas::move(QPointF position, Qt::KeyboardModifiers modifiers)

@@ -43,6 +43,10 @@ public:
     void finishText(const QString& text);
     std::optional<QColor> textDraftColor() const;
     void setTextDraftColor(const QColor& color);
+    std::optional<int> textDraftSize() const;
+    void setTextDraftSize(int size);
+    void setTextDraftBold(bool bold);
+    void setTextDraftItalic(bool italic);
     void beginEdit(qsizetype index);
     void beginEdit(const QList<qsizetype>& indices);
     void moveEdit(QPointF delta, const QImage& baseImage, Qt::Edges edges = {}, std::optional<bool> arrowEnd = {});
@@ -50,6 +54,8 @@ public:
     void finishEdit(bool commit = true);
     bool setAnnotationSize(qsizetype index, int size);
     bool setAnnotationColor(qsizetype index, const QColor& color);
+    bool setAnnotationBold(qsizetype index, bool bold);
+    bool setAnnotationItalic(qsizetype index, bool italic);
     const TextStrokeStyle& textStroke(std::optional<qsizetype> index) const;
     bool setTextStroke(std::optional<qsizetype> index, const TextStrokeStyle& stroke);
     void replaceText(qsizetype index, const QString& text);
