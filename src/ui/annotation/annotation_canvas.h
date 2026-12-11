@@ -110,6 +110,7 @@ private:
     void applyColor(const QColor& color);
     void updateColorButtons();
     void openTextEditor(QPointF position, const CaptureAnnotation& style, int size);
+    void updateTextEditorWidth();
     void updateTextEditorColor(const QColor& color);
     void paintSelection(QPainter& painter) const;
     void buildControls();
@@ -131,6 +132,7 @@ private:
     PropSlider* sizeSlider_ = nullptr;
     QToolButton* groupButton_;
     QLineEdit* textEditor_;
+    QString textPreedit_;
     QWidget* watermarkOptions_;
     PropSlider* watermarkOpacity_;
     QLineEdit* watermarkText_;

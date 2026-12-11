@@ -33,6 +33,8 @@
 #include <QCheckBox>
 #include <QClipboard>
 #include <QColorDialog>
+#include <QFontMetrics>
+#include <QInputMethodEvent>
 #include <QComboBox>
 #include <QContextMenuEvent>
 #include <QCursor>
@@ -1201,6 +1203,52 @@ private slots:
         emojiBtn->click();
         QVERIFY(nested->isVisible());
         QCOMPARE(nested->findChildren<QToolButton*>().size(), 28);
+    }
+
+    void sizesTextEditorToFourCjkCharsAndGrowsWithInput()
+    {
+        QImage image(QApplication::primaryScreen()->size(), QImage::Format_RGB32);
+        image.fill(Qt::white);
+        showOverlay(image);
+        const QRectF region(80, 80, 620, 260);
+        overlay_->selectRegion(region);
+        QTRY_VERIFY(overlay_->isActiveWindow());
+        clickTool(QStringLiteral("文字"));
+
+        const QPoint origin(120, 135);
+        QTest::mouseClick(overlay_, Qt::LeftButton, {}, origin);
+        auto* input = overlay_->findChild<QLineEdit*>(QStringLiteral("annotationTextEditor"));
+        QVERIFY(input && input->isVisible());
+
+        const QFontMetrics metrics(input->font());
+        const int expectedInitial = metrics.horizontalAdvance(QStringLiteral("输入文字")) + 18;
+        QCOMPARE(input->width(), expectedInitial);
+        QVERIFY(input->width() < qFloor(region.right()) - input->x());
+
+        // Typing within 4 CJK characters keeps the minimum 4-char width.
+        input->setText(QStringLiteral("测试"));
+        QCOMPARE(input->width(), expectedInitial);
+
+        // Typing beyond 4 CJK characters expands smoothly.
+        input->setText(QStringLiteral("这是一段会自动变宽的中文标注文字"));
+        const int expandedWidth = input->width();
+        QVERIFY(expandedWidth > expectedInitial);
+        QVERIFY(expandedWidth <= qFloor(region.right()) - input->x());
+
+        // IME preedit expands before commit.
+        QInputMethodEvent ime(QStringLiteral("zhongwen"), {});
+        QCoreApplication::sendEvent(input, &ime);
+        QVERIFY(input->width() > expandedWidth);
+
+        // Clearing shrinks back to the 4-CJK-character minimum width.
+        QInputMethodEvent clearIme(QString{}, {});
+        QCoreApplication::sendEvent(input, &clearIme);
+        input->clear();
+        QCOMPARE(input->width(), expectedInitial);
+
+        // Very long text clamps inside the selection right border.
+        input->setText(QString(60, QChar(0x6D4B)));
+        QCOMPARE(input->width(), qFloor(region.right()) - input->x());
     }
 };
 
