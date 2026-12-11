@@ -36,7 +36,7 @@ private slots:
         CapturePreferences preferences;
         preferences.finishAction = CapturePreferences::FinishAction::SaveCopyFile;
         preferences.pinWheel = CapturePreferences::PinWheel::Opacity;
-        preferences.pinCloseOnDoubleClick = true;
+        preferences.pinCloseOnDoubleClick = false;
         preferences.pinAutoFit = false;
         preferences.pinBorder = true;
         preferences.pinBorderColor = QColor("#aabbcc");

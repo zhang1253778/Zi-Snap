@@ -318,7 +318,8 @@ bool PinnedImageWindow::handlePictureEvent(QEvent* event)
         const auto* mouse = static_cast<QMouseEvent*>(event);
         if (mouse->button() != Qt::LeftButton) return false;
         if (picture_->hitPinButton(mouse->position()) != WorkspacePicture::PinHover::None) return true;
-        if (CapturePreferences::load().pinCloseOnDoubleClick) close();
+        if (thumbnailRestore_) toggleThumbnail(mouse->position().toPoint());
+        else if (CapturePreferences::load().pinCloseOnDoubleClick) close();
         else toggleThumbnail(mouse->position().toPoint());
         return true;
     }

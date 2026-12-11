@@ -1133,16 +1133,16 @@ private slots:
         QVERIFY(finish && wheel && doubleClick);
         finish->setCurrentIndex(1);
         wheel->setCurrentIndex(2);
-        doubleClick->setCurrentIndex(1);
+        doubleClick->setCurrentIndex(0);
         QCOMPARE(CapturePreferences::load().finishAction, CapturePreferences::FinishAction::SaveCopyImage);
         QCOMPARE(CapturePreferences::load().pinWheel, CapturePreferences::PinWheel::Opacity);
-        QVERIFY(CapturePreferences::load().pinCloseOnDoubleClick);
+        QVERIFY(!CapturePreferences::load().pinCloseOnDoubleClick);
         auto* reset = window.findChild<QPushButton*>(QStringLiteral("resetFeatureTab"));
         QVERIFY(reset->isEnabled());
         reset->click();
         QVERIFY(!reset->isEnabled());
         QCOMPARE(wheel->currentIndex(), 0);
-        QCOMPARE(doubleClick->currentIndex(), 0);
+        QCOMPARE(doubleClick->currentIndex(), 1);
 
         navigate(QStringLiteral("外观设置"));
         auto* size = window.findChild<QComboBox*>(QStringLiteral("toolbarSize"));
@@ -1227,7 +1227,7 @@ private slots:
         custom.finishAction = CapturePreferences::FinishAction::SaveCopyImage;
         custom.pinWheel = CapturePreferences::PinWheel::Opacity;
         custom.pinAutoFit = false;
-        custom.pinCloseOnDoubleClick = true;
+        custom.pinCloseOnDoubleClick = false;
         custom.recordingFormat = RecordingFormat::Gif;
         custom.recordSystemAudio = true;
         custom.recordMicrophone = true;

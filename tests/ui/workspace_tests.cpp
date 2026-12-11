@@ -355,6 +355,10 @@ private slots:
         pinAction(*pin, QStringLiteral("显示阴影"));
         QCOMPARE(pin->size(), image.size() + QSize(40, 40));
         QCOMPARE(pin->mapToGlobal(picture->pos()), imageTopLeft);
+
+        // Left double-click closes the pinned image by default.
+        QTest::mouseDClick(picture, Qt::LeftButton, {}, picture->rect().center());
+        QTRY_VERIFY(pin.isNull());
     }
 
     void editsAndExportsCollageAlongsideSingleImage()

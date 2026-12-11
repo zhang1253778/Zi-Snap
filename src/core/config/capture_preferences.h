@@ -53,7 +53,7 @@ struct CapturePreferences
     int demoEdgeBehavior = 0; // 0 = snap, 1 = auto-hide, 2 = off
     FinishAction finishAction = FinishAction::CopyImage;
     PinWheel pinWheel = PinWheel::Zoom;
-    bool pinCloseOnDoubleClick = false;
+    bool pinCloseOnDoubleClick = true;
     bool pinAutoFit = true;
     bool pinBorder = false;
     QColor pinBorderColor = QColor("#34c759");
