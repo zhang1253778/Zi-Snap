@@ -1,0 +1,318 @@
+#include "history_entry_card.h"
+
+#include "config/history_tags.h"
+#include "imaging/image_io.h"
+#include "recording_thumbnail.h"
+#include "settings/settings_controls.h"
+#include "theme/theme_manager.h"
+
+#include <QContextMenuEvent>
+#include <QDate>
+#include <QFileInfo>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QMenu>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPushButton>
+#include <QResizeEvent>
+#include <QToolButton>
+#include <QVBoxLayout>
+
+#include <utility>
+
+namespace {
+
+class ColorSwatch final : public QLabel
+{
+public:
+    ColorSwatch(QColor color, const QString& value) : QLabel(value.trimmed()), color_(color)
+    {
+        setObjectName(QStringLiteral("clipboardColorSwatch"));
+        setTextFormat(Qt::PlainText);
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        auto color = color_;
+        if (color.alpha() < 255) {
+            const auto base = palette().color(QPalette::Base);
+            const auto alpha = color.alphaF();
+            color = QColor::fromRgbF(color.redF() * alpha + base.redF() * (1 - alpha),
+                                     color.greenF() * alpha + base.greenF() * (1 - alpha),
+                                     color.blueF() * alpha + base.blueF() * (1 - alpha));
+        }
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setBrush(color);
+        painter.setPen(Qt::NoPen);
+        painter.drawRoundedRect(rect(), 7, 7);
+        painter.setPen(qGray(color.rgb()) > 145 ? Qt::black : Qt::white);
+        painter.drawText(rect().adjusted(8, 8, -8, -8), Qt::AlignCenter, text());
+    }
+
+private:
+    QColor color_;
+};
+
+} // namespace
+
+namespace HistoryMedia {
+
+QImage readForDisplay(CaptureOutputKind kind, const QString& path, QSize bounds, qreal dpr)
+{
+    auto image = kind == CaptureOutputKind::Recording ? RecordingThumbnail::read(path, bounds * dpr)
+                                                      : ImageIO::read(path, bounds * dpr);
+    image.setDevicePixelRatio(dpr);
+    return image;
+}
+
+QImage readClipboardImage(const ClipboardHistoryEntry& entry, QSize bounds, qreal dpr, bool thumbnail)
+{
+    if (entry.isImage()) {
+        if (thumbnail) {
+            auto image = ClipboardHistory::thumbnail(entry);
+            if (!image.isNull()) {
+                image.setDevicePixelRatio(dpr);
+                return image;
+            }
+        }
+        return readForDisplay(CaptureOutputKind::Screenshot, entry.path, bounds, dpr);
+    }
+    for (const auto& path : entry.files) {
+        auto image = readForDisplay(CaptureOutputKind::Screenshot, path, bounds, dpr);
+        if (!image.isNull()) return image;
+    }
+    return {};
+}
+
+QString clipboardDetails(const ClipboardHistoryEntry& entry)
+{
+    return entry.hasFiles() ? entry.files.join(u'\n') : entry.text;
+}
+
+QLabel* secondaryLabel(const QString& text)
+{
+    auto* label = new QLabel(text);
+    label->setObjectName(QStringLiteral("secondary"));
+    label->setTextFormat(Qt::PlainText);
+    return label;
+}
+
+} // namespace HistoryMedia
+
+CaptureHistoryPage::Card::Card(CaptureHistoryPage& page, Entry entry)
+    : page_(page), entry_(std::move(entry)),
+      fileName_(entry_.clipboard ? entry_.clipboard->typeLabel() : QFileInfo(entry_.media.path).fileName())
+{
+    setObjectName(QStringLiteral("captureHistoryCard"));
+    setAccessibleName(fileName_);
+    setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    auto* layout = new QVBoxLayout(this);
+    layout->setContentsMargins(8, 8, 8, 7);
+    layout->setSpacing(4);
+
+    const auto date = entry_.media.savedAt.toLocalTime();
+    const auto stamp = date.isValid() ? date.toString(QStringLiteral("yyyy-MM-dd HH:mm")) : QStringLiteral("时间未知");
+    if (entry_.clipboard) {
+        auto* heading = new QHBoxLayout;
+        auto* kind = HistoryMedia::secondaryLabel(fileName_);
+        kind->setObjectName(QStringLiteral("clipboardCardType"));
+        heading->addWidget(kind);
+        auto* timestamp = HistoryMedia::secondaryLabel(date.toString(date.date() == QDate::currentDate() ? QStringLiteral("HH:mm")
+                                                                                                         : QStringLiteral("MM-dd")));
+        timestamp->setToolTip(stamp);
+        heading->addWidget(timestamp);
+        heading->addStretch();
+        auto* copy = addButton(*heading, Action::Copy, QStringLiteral("复制到剪贴板"), "historyRestoreClipboard", L'\ue647');
+        copy->setText(QStringLiteral("复制"));
+        copy->setToolButtonStyle(Qt::ToolButtonTextOnly);
+        copy->setFixedSize(43, 23);
+        layout->addLayout(heading);
+        setAccessibleDescription(QStringLiteral("双击查看详情"));
+    }
+
+    const auto color = entry_.clipboard ? entry_.clipboard->color() : QColor{};
+    image_ = color.isValid() ? static_cast<QLabel*>(new ColorSwatch(color, entry_.clipboard->text)) : new QLabel;
+    if (!color.isValid()) image_->setObjectName(QStringLiteral("historyThumbnail"));
+    image_->setAlignment(Qt::AlignCenter);
+    image_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    image_->setFixedHeight(HistoryMedia::kThumbnailLimit.height());
+    if (entry_.clipboard && !entry_.clipboard->isImage()) {
+        const auto& clip = *entry_.clipboard;
+        loaded_ = !clip.hasImageFiles();
+        if (!color.isValid()) {
+            image_->setObjectName(loaded_ ? QStringLiteral("clipboardCardText") : QStringLiteral("historyThumbnail"));
+            image_->setTextFormat(Qt::PlainText);
+            image_->setWordWrap(true);
+            image_->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+            image_->setContentsMargins(9, 4, 9, 4);
+            if (clip.hasFiles()) {
+                const auto names = clip.fileNames();
+                fallback_ = names.mid(0, 3).join(u'\n');
+                if (names.size() > 3) fallback_ += QStringLiteral("\n另有 %1 个文件").arg(names.size() - 3);
+            } else {
+                fallback_ = clip.text.simplified();
+            }
+            if (loaded_) setExcerpt(fallback_);
+        }
+    }
+    layout->addWidget(image_);
+
+    if (!entry_.clipboard) {
+        name_ = new QLabel;
+        name_->setObjectName(QStringLiteral("historyCardName"));
+        name_->setTextFormat(Qt::PlainText);
+        name_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        name_->setToolTip(fileName_);
+        layout->addWidget(name_);
+        layout->addWidget(HistoryMedia::secondaryLabel(stamp));
+        addMediaActions(*layout);
+    }
+    auto* tagRow = new QHBoxLayout;
+    tagRow->setSpacing(3);
+    auto* edit = historyTagButton(entry_.media.tags, entry_.clipboard ? 64 : 132);
+    tagRow->addWidget(edit);
+    tagRow->addStretch();
+    if (entry_.clipboard) {
+        if (entry_.clipboard->hasFiles()) {
+            addButton(*tagRow, Action::Folder, QStringLiteral("打开所在目录"), "historyOpenClipboardFolder", L'\ue61c');
+        } else if (!entry_.clipboard->webUrl().isEmpty()) {
+            addButton(*tagRow, Action::Open, QStringLiteral("打开链接"), "historyOpenLink", L'\ue67e');
+        }
+        addButton(*tagRow, Action::Preview, QStringLiteral("查看详情"), "historyClipboardDetails", L'\ue675');
+    }
+    addButton(*tagRow, Action::Remove, QStringLiteral("删除记录"), "historyRemove", L'\ue65b');
+    layout->addLayout(tagRow);
+    connect(edit, &QPushButton::clicked, &page_, [&page, path = entry_.media.path,
+                                                 tags = entry_.media.tags, clip = entry_.clipboard.has_value()] {
+        page.clearPreview();
+        editHistoryTags(page, tags, [&page, path, clip](const QStringList& updated) {
+            if (clip) return page.clipboard_.setTags(path, updated);
+            if (!setCaptureHistoryTags(path, updated)) return false;
+            const auto normalized = normalizedHistoryTags(updated);
+            for (auto* records : {&page.indexed_, &page.other_}) {
+                for (auto& record : *records) {
+                    if (record.path == path) record.tags = normalized;
+                }
+            }
+            if (page.directoryScan_.isRunning()) page.rescanPending_ = true;
+            page.refreshTags();
+            page.refresh();
+            return true;
+        });
+    });
+}
+
+void CaptureHistoryPage::Card::setThumbnail(const QImage& image)
+{
+    loaded_ = true;
+    thumb_ = QPixmap::fromImage(image);
+    if (thumb_.isNull()) {
+        if (!fallback_.isEmpty()) setExcerpt(fallback_);
+        else image_->setText(entry_.media.kind == CaptureOutputKind::Recording ? QStringLiteral("封面不可用")
+                                                                                : QStringLiteral("图片不可用"));
+        return;
+    }
+    image_->setAlignment(Qt::AlignCenter);
+    image_->setContentsMargins(0, 0, 0, 0);
+    fitThumbnail();
+}
+
+void CaptureHistoryPage::Card::resizeEvent(QResizeEvent* event)
+{
+    QFrame::resizeEvent(event);
+    if (name_) name_->setText(name_->fontMetrics().elidedText(fileName_, Qt::ElideMiddle, width() - 18));
+    if (!fallback_.isEmpty() && loaded_ && thumb_.isNull()) setExcerpt(fallback_);
+    fitThumbnail();
+}
+
+void CaptureHistoryPage::Card::enterEvent(QEnterEvent*)
+{
+    page_.startPreview(*this);
+}
+
+void CaptureHistoryPage::Card::leaveEvent(QEvent*)
+{
+    page_.leavePreview(*this);
+}
+
+void CaptureHistoryPage::Card::mouseDoubleClickEvent(QMouseEvent* event)
+{
+    if (event->button() == Qt::LeftButton) page_.runAction(entry_, entry_.clipboard ? Action::Preview : Action::Open, *this);
+    else QFrame::mouseDoubleClickEvent(event);
+}
+
+void CaptureHistoryPage::Card::contextMenuEvent(QContextMenuEvent* event)
+{
+    page_.clearPreview();
+    auto* menu = new QMenu(this);
+    if (entry_.clipboard) {
+        menu->addAction(QStringLiteral("查看详情"), this, [this] { page_.runAction(entry_, Action::Preview, *this); });
+        menu->addAction(QStringLiteral("复制到剪贴板"), this, [this] { page_.runAction(entry_, Action::Copy, *this); });
+    } else {
+        menu->addAction(QStringLiteral("打开所在目录"), this, [this] { page_.runAction(entry_, Action::Folder, *this); });
+    }
+    connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
+    menu->popup(event->globalPos());
+}
+
+QToolButton* CaptureHistoryPage::Card::addButton(QHBoxLayout& controls, Action action, const QString& title, const char* object, wchar_t glyph)
+{
+    auto* button = new QToolButton(this);
+    button->setObjectName(QString::fromLatin1(object));
+    button->setAccessibleName(title);
+    button->setToolTip(title);
+    button->setFixedSize(27, 27);
+    button->setIconSize(QSize(17, 17));
+    page_.themes_.bindIcon(button, glyph, 17, ThemeManager::IconRole::Secondary);
+    controls.addWidget(button);
+    const auto delivery = action == Action::Remove && entry_.clipboard ? Qt::QueuedConnection : Qt::AutoConnection;
+    connect(button, &QToolButton::clicked, this, [this, action, button] { page_.runAction(entry_, action, *button); }, delivery);
+    return button;
+}
+
+void CaptureHistoryPage::Card::addMediaActions(QVBoxLayout& layout)
+{
+    auto* footer = new QHBoxLayout;
+    footer->setSpacing(3);
+    const bool recording = entry_.media.kind == CaptureOutputKind::Recording;
+    if (recording) {
+        footer->addWidget(HistoryMedia::secondaryLabel(QFileInfo(entry_.media.path).suffix().toUpper()));
+    } else if (page_.category_ == Category::All) {
+        footer->addWidget(HistoryMedia::secondaryLabel(QStringLiteral("图片")));
+    } else if (entry_.media.size.isValid()) {
+        footer->addWidget(HistoryMedia::secondaryLabel(QStringLiteral("%1 × %2").arg(entry_.media.size.width()).arg(entry_.media.size.height())));
+    }
+    footer->addStretch();
+    if (recording) {
+        addButton(*footer, Action::Open, QStringLiteral("打开视频"), "historyOpenRecording", L'\ue646');
+        addButton(*footer, Action::Folder, QStringLiteral("打开所在目录"), "historyOpenRecordingFolder", L'\ue61c');
+    } else {
+        addButton(*footer, Action::Copy, QStringLiteral("复制图片"), "historyCopy", L'\ue647');
+        addButton(*footer, Action::Pin, QStringLiteral("贴图"), "historyPin", L'\ue612');
+        addButton(*footer, Action::Open, QStringLiteral("打开图片"), "historyOpen", L'\ue675');
+    }
+    layout.addLayout(footer);
+}
+
+void CaptureHistoryPage::Card::setExcerpt(const QString& value)
+{
+    const auto metrics = image_->fontMetrics();
+    const int width = qMax(40, this->width() - 36);
+    if (entry_.clipboard->hasFiles()) {
+        auto lines = value.split(u'\n');
+        for (auto& line : lines) line = metrics.elidedText(line, Qt::ElideMiddle, width);
+        image_->setText(lines.join(u'\n'));
+    } else {
+        image_->setText(metrics.elidedText(value.left(256), Qt::ElideRight, 4 * width));
+    }
+}
+
+void CaptureHistoryPage::Card::fitThumbnail()
+{
+    if (thumb_.isNull()) return;
+    const auto limit = (image_->size() * thumb_.devicePixelRatio()).boundedTo(thumb_.size());
+    image_->setPixmap(thumb_.scaled(limit, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+}

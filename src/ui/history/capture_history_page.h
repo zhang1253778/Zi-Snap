@@ -11,13 +11,12 @@
 #include <functional>
 #include <optional>
 
+class HistoryPreviewPopup;
 class QComboBox;
 class QDateEdit;
-class QFrame;
 class QGridLayout;
 class QLabel;
 class QLineEdit;
-class QPlainTextEdit;
 class QPushButton;
 class QScrollArea;
 class QStackedWidget;
@@ -51,10 +50,8 @@ private:
     void arrangeCards();
     void loadThumbnail();
     void startPreview(Card& card);
+    void leavePreview(const Card& card);
     void clearPreview();
-    void loadPreview();
-    void placePreview(const Card& card, const QRect& area);
-    void showClipboardDetails(const ClipboardHistoryEntry& entry);
     void runAction(const Entry& entry, Action action, QWidget& anchor);
     void openDirectory(const QString& path);
     void openDirectories(QStringList directories, QWidget& anchor);
@@ -75,21 +72,16 @@ private:
     QLabel* empty_;
     QLabel* status_;
     QPushButton* clear_;
-    QFrame* preview_;
-    QLabel* previewImage_;
-    QPlainTextEdit* previewText_;
+    HistoryPreviewPopup* preview_;
     QList<SavedCapture> indexed_;
     QList<SavedCapture> other_;
     QList<Entry> records_;
     QList<Card*> cards_;
     int columns_ = 0;
     QTimer layoutTimer_;
-    QTimer previewTimer_;
     QFutureWatcher<QImage> thumbnail_;
     QFutureWatcher<QList<SavedCapture>> directoryScan_;
     QPointer<Card> thumbnailTarget_;
-    QPointer<Card> hovered_;
-    quint64 previewRequest_ = 0;
     bool loadingThumbnail_ = false;
     bool rescanPending_ = false;
 };

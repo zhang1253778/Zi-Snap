@@ -114,9 +114,12 @@ add_library(zisnap_ui STATIC
     src/ui/annotation/annotation_canvas.cpp
     src/ui/annotation/annotation_popovers.cpp
     src/ui/history/capture_history_page.cpp
+    src/ui/history/history_entry_card.cpp
+    src/ui/history/history_preview_popup.cpp
     src/ui/text/capture_ocr_view.cpp
     src/ui/overlay/capture_toolbar_widgets.cpp
     src/ui/text/capture_translation_view.cpp
+    src/ui/editor/collage_canvas.cpp
     src/ui/editor/collage_workspace.cpp
     src/ui/text/dict_popover.cpp
     src/ui/editor/document_merge_workspace.cpp
