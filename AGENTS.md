@@ -9,10 +9,10 @@
 
 在动手写任何新功能或修 Bug 之前，必须完成以下三步：
 1. **必读地图**：先阅读 `docs/CAPABILITY_MAP.md`，确认该能力是否已有权威实现（SSOT）。
-2. **全局检索**：使用搜索工具检查 `src/core/`、`src/platform/` 和 `src/ui/widgets/` 中是否已有相似函数或组件。
+2. **全局检索**：使用搜索工具检查 `src/core/`、`src/platform/` 和 `src/ui/`（含 `src/ui/common/` 及各功能子目录）中是否已有相似函数或组件。
 3. **复用优先**：
    - 若能力已存在，**必须直接复用**，禁止复制粘贴或在当前窗口写第二套实现。
-   - 若能力已存在但耦合在某个具体窗口（如 `RegionOverlay`）中，**必须先将其抽离**到 `src/core/` 或 `src/ui/widgets/`，再让新旧两处调用方共同调用。
+   - 若能力已存在但耦合在某个具体窗口（如 `RegionOverlay`）中，**必须先将其抽离**到 `src/core/`、`src/ui/common/` 或对应功能域子目录，再让新旧两处调用方共同调用。
    - 若属于 SnowAir 原版能力（二维码、PDF/PPTX、拼图、离线模型管理等），在重写前必须先通过 `git log snowair-native-ref -- Native/` 检查历史原生实现是否可直接抽离纯 C++ 核心复用。
 
 ---
