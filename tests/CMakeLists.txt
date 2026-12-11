@@ -2,10 +2,10 @@ find_package(Qt6 6.5 REQUIRED COMPONENTS Test)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
 qt_add_executable(ZiSnapTests capture_tests.cpp)
-target_link_libraries(ZiSnapTests PRIVATE Qt6::Test zisnap_ui zisnap_platform zisnap_core)
+target_link_libraries(ZiSnapTests PRIVATE Qt6::Test Qt6::Network zisnap_ui zisnap_platform zisnap_core)
 qt_add_executable(ZiSnapCoreTests core_tests.cpp)
 # Check every core object for Widgets references, including objects the tests never call.
-target_link_libraries(ZiSnapCoreTests PRIVATE Qt6::Test "$<LINK_LIBRARY:WHOLE_ARCHIVE,zisnap_core>")
+target_link_libraries(ZiSnapCoreTests PRIVATE Qt6::Test Qt6::Network "$<LINK_LIBRARY:WHOLE_ARCHIVE,zisnap_core>")
 add_executable(ZiSnapOcrFixture tesseract_fixture.cpp)
 target_compile_features(ZiSnapOcrFixture PRIVATE cxx_std_17)
 add_dependencies(ZiSnapCoreTests ZiSnapOcrFixture)

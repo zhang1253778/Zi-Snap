@@ -22,6 +22,7 @@ public:
     static QString engineName(OcrEngine engine);
     QList<OcrEngineStatus> engines() const;
     TextRecognition recognize(const QImage& image, OcrEngine preference) const;
+    static QList<OcrTextBlock> paragraphs(const QList<OcrTextBlock>& lines);
 
 private:
     std::array<const OcrBackend*, 2> backends_;

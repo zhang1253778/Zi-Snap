@@ -3,5 +3,6 @@
 #include <QRectF>
 
 class QWidget;
+class ThemeManager;
 
-QWidget* showCaptureSession(QRectF region, bool recording, int framesPerSecond);
+QWidget* showRecordingSession(ThemeManager& themes, QRectF region, int framesPerSecond);

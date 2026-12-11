@@ -1,26 +1,31 @@
 #include "capture_session.h"
 
 #include "config/capture_history.h"
+#include "config/capture_preferences.h"
 #include "capture_recording.h"
-#include "image_workspace.h"
 #include "platform/screen_capture.h"
+#include "theme/theme_manager.h"
+#include "widgets/capture_toolbar_widgets.h"
+#include "widgets/floating_tip.h"
+#include "widgets/recording_annotation_overlay.h"
+#include "widgets/settings_controls.h"
 
 #include <QApplication>
-#include <QCheckBox>
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QCoreApplication>
-#include <QCursor>
-#include <QDir>
 #include <QFileDialog>
+#include <QFontDatabase>
+#include <QFrame>
 #include <QLabel>
 #include <QMessageBox>
-#include <QPixmap>
+#include <QMoveEvent>
 #include <QPointer>
 #include <QPushButton>
 #include <QScopedValueRollback>
 #include <QScreen>
-#include <QSignalBlocker>
+#include <QShortcut>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 #include <array>
@@ -28,151 +33,191 @@
 
 namespace {
 
-class CaptureSession final : public QWidget
+class RecordingControls final : public QWidget
 {
     using Controller = CaptureSessionController;
     using State = Controller::State;
 
 public:
-    CaptureSession(QScreen& screen, QRectF region, bool recording, int framesPerSecond)
-        : QWidget(nullptr, Qt::Tool | Qt::WindowStaysOnTopHint), screen_(&screen),
-          region_(region), recording_(recording),
-          controller_(makeCaptureSessionController(recording ? Controller::Mode::Recording : Controller::Mode::LongCapture,
+    RecordingControls(ThemeManager& themes, QScreen& screen, QRectF region, int framesPerSecond)
+        : QWidget(nullptr, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint),
+          themes_(themes), screen_(&screen), region_(region),
+          controller_(makeCaptureSessionController(Controller::Mode::Recording,
                                                    region, screen.geometry(), framesPerSecond, {
             .capture = [this](QObject& context, auto finished) {
                 captureScreen(*screen_, context, false, std::move(finished));
             },
-            .controlsOverlap = [this] { return !screenExcluded_ && frameGeometry().intersects(region_.toAlignedRect()); },
-            .scroll = [this] { return scrollPageUnderCursor(); },
+            .controlsOverlap = [this] { return overlapsSelection(); },
 #ifdef Q_OS_MACOS
             .requestMicrophoneAccess = requestMicrophoneCaptureAccess,
 #endif
           }))
     {
         setAttribute(Qt::WA_DeleteOnClose);
+        setAttribute(Qt::WA_TranslucentBackground);
 #ifdef Q_OS_MACOS
-        if (recording_) setAttribute(Qt::WA_MacAlwaysShowToolWindow);
+        setAttribute(Qt::WA_MacAlwaysShowToolWindow);
 #endif
-        setObjectName(recording_ ? QStringLiteral("recordingControls") : QStringLiteral("longCaptureControls"));
-        setWindowTitle(recording_ ? QStringLiteral("Zi-Snap · 屏幕录制") : QStringLiteral("Zi-Snap · 滚动长截图"));
+        setObjectName(QStringLiteral("recordingControls"));
+        setWindowTitle(QStringLiteral("Zi-Snap · 屏幕录制"));
         auto* layout = new QVBoxLayout(this);
-        status_ = new QLabel;
-        status_->setWordWrap(true);
-        status_->setTextFormat(Qt::PlainText);
-        layout->addWidget(status_);
-        if (recording_) {
-            format_ = new QComboBox;
-            for (const auto& format : supportedRecordingFormats()) {
-                format_->addItem(format.label, int(format.id));
-            }
-            layout->addWidget(format_);
-#ifdef Q_OS_MACOS
-            systemAudio_ = new QCheckBox(QStringLiteral("系统声音"));
-            microphone_ = new QCheckBox(QStringLiteral("麦克风"));
-            auto* audioOptions = new QHBoxLayout;
-            audioOptions->addWidget(systemAudio_);
-            audioOptions->addWidget(microphone_);
-            audioOptions->addStretch();
-            layout->addLayout(audioOptions);
-            connect(format_, &QComboBox::currentIndexChanged, this, [this] { updateAudioOptions(); });
-#endif
-        } else {
-            autoScroll_ = new QCheckBox(QStringLiteral("自动滚动"));
-            connect(autoScroll_, &QCheckBox::toggled, &controller_, &Controller::setAutoScroll);
-            connect(&controller_, &Controller::previewChanged, this, [this] {
-                preview_->setPixmap(QPixmap::fromImage(controller_.preview(QSize(370, preview_->height()))));
-            });
-            layout->addWidget(autoScroll_);
-            preview_ = new QLabel;
-            preview_->setObjectName(QStringLiteral("longCapturePreview"));
-            preview_->setAlignment(Qt::AlignCenter);
-            preview_->setFixedHeight(125);
-            layout->addWidget(preview_);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(3);
+        layout->setSizeConstraint(QLayout::SetFixedSize);
+        auto* bar = new QFrame(this);
+        auto* row = CaptureToolbarWidgets::initialize(*bar);
+        row->setSpacing(4);
+        layout->addWidget(bar);
+
+        using Item = CaptureToolbar::Item;
+        using Role = ThemeManager::IconRole;
+        tip_ = new FloatingTip(this);
+        auto* grip = CaptureToolbarWidgets::dragHandle(themes, *bar);
+        grip->setObjectName(QStringLiteral("recordingGrip"));
+        grip->setToolTip({});
+        row->addWidget(grip);
+        const auto add = [this, bar, row](const char* name, const QString& label) {
+            auto* button = new QToolButton(bar);
+            button->setObjectName(QString::fromLatin1(name));
+            button->setAccessibleName(label);
+            button->setToolTip(label);
+            button->setFixedSize(32, 34);
+            button->setIconSize(QSize(22, 22));
+            tip_->bind(button, [button] { return button->accessibleName(); });
+            row->addWidget(button);
+            return button;
+        };
+
+        toggle_ = add("recordingToggle", QStringLiteral("开始录制"));
+        toggle_->setCheckable(true);
+        connect(toggle_, &QToolButton::clicked, this, &RecordingControls::toggleRecording);
+
+        duration_ = new QLabel(bar);
+        duration_->setObjectName(QStringLiteral("recordingDuration"));
+        duration_->setAccessibleName(QStringLiteral("录制时长"));
+        duration_->setAlignment(Qt::AlignCenter);
+        auto font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+        font.setPixelSize(13);
+        font.setWeight(QFont::DemiBold);
+        duration_->setFont(font);
+        duration_->setMinimumWidth(duration_->fontMetrics().horizontalAdvance(QStringLiteral("00:00:00")) + 8);
+        row->addWidget(duration_);
+        row->addWidget(CaptureToolbarWidgets::divider(*bar), 0, Qt::AlignVCenter);
+
+        format_ = new SettingsComboBox(bar);
+        format_->setObjectName(QStringLiteral("recordingFormat"));
+        format_->setAccessibleName(QStringLiteral("录制格式"));
+        format_->setFixedSize(104, 32);
+        for (const auto& format : supportedRecordingFormats()) {
+            format_->addItem(format.label, int(format.id));
         }
-        auto* actions = new QHBoxLayout;
-        start_ = new QPushButton(QStringLiteral("开始"));
-        pause_ = new QPushButton(QStringLiteral("暂停"));
-        finish_ = new QPushButton(recording_ ? QString() : QStringLiteral("完成并预览"));
-        actions->addWidget(start_);
-        actions->addWidget(pause_);
-        actions->addWidget(finish_);
-        if (recording_) {
-            discard_ = new QPushButton(QStringLiteral("放弃录制"));
-            actions->addWidget(discard_);
-            connect(discard_, &QPushButton::clicked, this, &QWidget::close);
-        } else {
-            undo_ = new QPushButton(QStringLiteral("撤销上一段"));
-            actions->addWidget(undo_);
-            connect(undo_, &QPushButton::clicked, &controller_, &Controller::undoLongCapture);
-        }
-        layout->addLayout(actions);
-        connect(start_, &QPushButton::clicked, this, [this] {
-            Controller::RecordingOptions options;
-            if (recording_) {
-                options.format = selectedFormat();
+        const auto preferences = CapturePreferences::load();
+        format_->setCurrentIndex(format_->findData(int(preferences.recordingFormat)));
+        row->addWidget(format_);
 #ifdef Q_OS_MACOS
-                options.systemAudio = systemAudio_->isChecked();
-                options.microphone = microphone_->isChecked();
+        systemAudio_ = add("recordingSystemAudio", QStringLiteral("系统声音"));
+        microphone_ = add("recordingMicrophone", QStringLiteral("麦克风"));
+        for (auto* button : {systemAudio_, microphone_}) {
+            button->setCheckable(true);
+            connect(button, &QToolButton::toggled, this, &RecordingControls::refreshAudioIcons);
+        }
+        systemAudio_->setChecked(preferences.recordSystemAudio);
+        microphone_->setChecked(preferences.recordMicrophone && microphoneCaptureAvailable());
+        connect(format_, &QComboBox::currentIndexChanged, this, &RecordingControls::updateAudioOptions);
 #endif
+        row->addWidget(CaptureToolbarWidgets::divider(*bar), 0, Qt::AlignVCenter);
+
+        const auto bindToggleIcon = [&themes](QToolButton* btn, wchar_t glyph, int sz) {
+            const auto refresh = [&themes, btn, glyph, sz] {
+                const auto role = btn->isChecked() ? Role::Active : Role::Toolbar;
+                btn->setIcon(snowAirIcon(glyph, sz, themes.iconColor(role)));
+            };
+            connect(btn, &QToolButton::toggled, btn, [refresh](bool) { refresh(); });
+            connect(&themes, &ThemeManager::themeChanged, btn, refresh);
+            refresh();
+        };
+
+        annotate_ = add("recordingAnnotate", QStringLiteral("录屏标注"));
+        annotate_->setCheckable(true);
+        bindToggleIcon(annotate_, SnowAirIcon::Pen, 20);
+        connect(annotate_, &QToolButton::toggled, this, [this](bool enabled) {
+            if (enabled) {
+                if (!annotOverlay_) {
+                    annotOverlay_ = new RecordingAnnotationOverlay(region_.toAlignedRect());
+                }
+                annotOverlay_->setMouseThrough(mouseThrough_ && mouseThrough_->isChecked());
+                annotOverlay_->show();
+                annotOverlay_->raise();
+            } else if (annotOverlay_) {
+                annotOverlay_->hide();
             }
-            controller_.start(options);
         });
-        connect(pause_, &QPushButton::clicked, &controller_, &Controller::togglePause);
-        connect(finish_, &QPushButton::clicked, this, &CaptureSession::complete);
-        connect(&controller_, &Controller::changed, this, &CaptureSession::render);
+
+        mouseThrough_ = add("recordingMouseThrough", QStringLiteral("鼠标穿透"));
+        mouseThrough_->setCheckable(true);
+        mouseThrough_->setChecked(preferences.recordDefaultPierce);
+        hideToolbarInRecord_ = preferences.hideToolbarInRecord;
+        bindToggleIcon(mouseThrough_, SnowAirIcon::Pierce, 20);
+        connect(mouseThrough_, &QToolButton::toggled, this, [this](bool enabled) {
+            if (annotOverlay_) annotOverlay_->setMouseThrough(enabled);
+        });
+
+        row->addWidget(CaptureToolbarWidgets::divider(*bar), 0, Qt::AlignVCenter);
+
+        auto* cancel = add("recordingCancel", QStringLiteral("关闭录制"));
+        themes.bindIcon(cancel, CaptureToolbar::entry(Item::Cancel).glyph, 22, Role::Cancel);
+        connect(cancel, &QToolButton::clicked, this, &QWidget::close);
+        finish_ = add("recordingFinish", QStringLiteral("结束并保存"));
+        themes.bindIcon(finish_, L'\ue616', 22, Role::Confirm);
+        connect(finish_, &QToolButton::clicked, this, &RecordingControls::saveRecording);
+        new QShortcut(QKeySequence(Qt::Key_Escape), this, [this] { close(); });
+
+        notice_ = new QLabel(this);
+        notice_->setObjectName(QStringLiteral("recordingNotice"));
+        notice_->setTextFormat(Qt::PlainText);
+        notice_->setWordWrap(true);
+        notice_->setFixedWidth(bar->sizeHint().width());
+        layout->addWidget(notice_);
+        notice_->hide();
+
+        refreshIcons();
+        connect(&themes_, &ThemeManager::themeChanged, this, &RecordingControls::refreshIcons);
+        connect(&controller_, &Controller::changed, this, &RecordingControls::render);
         connect(&screen, &QScreen::geometryChanged, this, [this](const QRect& geometry) {
             if (!QCoreApplication::closingDown()) controller_.displayChanged(geometry);
         });
         connect(&screen, &QObject::destroyed, this, [this] {
             if (!QCoreApplication::closingDown()) controller_.displayChanged({});
         });
-        render();
-        resize(395, recording_ ? 205 : 245);
+
+        adjustSize();
         screenExcluded_ = excludeCaptureControls(*this);
-        if (!screenExcluded_) {
-            const QRect work = screen.availableGeometry();
-            const QRect blocked = region.toAlignedRect();
-            const int gap = 16;
-            const std::array candidates{
-                QPoint(work.left() + gap, work.top() + gap),
-                QPoint(work.right() - width() - gap, work.top() + gap),
-                QPoint(work.left() + gap, work.bottom() - height() - gap),
-                QPoint(work.right() - width() - gap, work.bottom() - height() - gap)
-            };
-            bool placed = false;
-            for (auto* display : QApplication::screens()) {
-                if (display == &screen) continue;
-                const auto area = display->availableGeometry();
-                if (!area.contains(QRect(area.topLeft(), size()))) continue;
-                move(area.topLeft());
-                placed = true;
-                break;
-            }
-            for (const auto point : candidates) {
-                if (placed) break;
-                if (!work.contains(QRect(point, size())) || blocked.intersects(QRect(point, size()))) continue;
-                move(point);
-                placed = true;
-            }
-            if (!placed) {
-                controlsPlaced_ = false;
-                render();
-            }
-        } else {
-            move(screen.availableGeometry().topLeft() + QPoint(16, 16));
-        }
+        borderOverlay_ = CaptureToolbarWidgets::selectionFrameOverlay(region_.toAlignedRect());
+        borderOverlay_->show();
+        placeInitially(screen.availableGeometry());
+        render();
     }
 
-    ~CaptureSession() override
+    ~RecordingControls() override
     {
+        if (borderOverlay_) borderOverlay_->deleteLater();
+        if (annotOverlay_) annotOverlay_->deleteLater();
         if (screen_) disconnect(screen_, nullptr, this, nullptr);
         disconnect(&controller_, nullptr, this, nullptr);
     }
 
 protected:
+    void moveEvent(QMoveEvent* event) override
+    {
+        QWidget::moveEvent(event);
+        if (!isVisible()) return;
+        if (overlapsSelection() && controller_.state() == State::Capturing) controller_.togglePause();
+        else render();
+    }
+
     void closeEvent(QCloseEvent* event) override
     {
-        if (!recording_ || !controller_.hasContent()) {
+        if (!controller_.hasContent()) {
             controller_.discard();
             QWidget::closeEvent(event);
             return;
@@ -195,14 +240,39 @@ protected:
     }
 
 private:
-    Controller::ScrollResult scrollPageUnderCursor() const
+    bool overlapsSelection() const
     {
-        using Result = Controller::ScrollResult;
-        const auto pointer = QCursor::pos();
-        if (!region_.contains(pointer) || frameGeometry().contains(pointer) || QApplication::widgetAt(pointer)) {
-            return Result::PointerOutsideTarget;
+        return !screenExcluded_ && frameGeometry().intersects(region_.toAlignedRect());
+    }
+
+    void placeInitially(QRect work)
+    {
+        const auto region = region_.toAlignedRect();
+        constexpr int gap = 12;
+        const int left = qBound(work.left(), region.right() + 1 - width(), qMax(work.left(), work.right() + 1 - width()));
+        const std::array positions{
+            QPoint(left, region.bottom() + 1 + gap),
+            QPoint(left, region.top() - gap - height()),
+            work.topLeft() + QPoint(gap, gap),
+            QPoint(work.right() + 1 - width() - gap, work.bottom() + 1 - height() - gap),
+        };
+        for (const auto& point : positions) {
+            const QRect bounds(point, size());
+            if (work.contains(bounds) && !region.intersects(bounds)) {
+                move(point);
+                return;
+            }
         }
-        return scrollCaptureTarget() ? Result::Scrolled : Result::Unavailable;
+        if (!screenExcluded_) {
+            for (auto* display : QApplication::screens()) {
+                const auto area = display->availableGeometry();
+                if (display != screen_ && area.contains(QRect(area.topLeft(), size()))) {
+                    move(area.topLeft());
+                    return;
+                }
+            }
+        }
+        move(work.topLeft() + QPoint(gap, gap));
     }
 
     RecordingFormat selectedFormat() const
@@ -210,13 +280,71 @@ private:
         return RecordingFormat(format_->currentData().toInt());
     }
 
+    void toggleRecording()
+    {
+        const auto state = controller_.state();
+        userPaused_ = state == State::Capturing;
+        if (state != State::Idle) {
+            controller_.togglePause();
+            return;
+        }
+        attemptedStart_ = true;
+        Controller::RecordingOptions options{.format = selectedFormat()};
+#ifdef Q_OS_MACOS
+        options.systemAudio = systemAudio_->isEnabled() && systemAudio_->isChecked();
+        options.microphone = microphone_->isEnabled() && microphone_->isChecked();
+#endif
+        controller_.start(options);
+    }
+
     void updateAudioOptions()
     {
 #ifdef Q_OS_MACOS
-        const bool enabled = controller_.state() == State::Idle && selectedFormat() == RecordingFormat::Mp4;
-        systemAudio_->setEnabled(enabled);
-        microphone_->setEnabled(enabled && microphoneCaptureAvailable());
+        const bool video = selectedFormat() == RecordingFormat::Mp4;
+        const bool canChoose = controller_.state() == State::Idle;
+        systemAudio_->setEnabled(canChoose && video);
+        microphone_->setEnabled(canChoose && video && microphoneCaptureAvailable());
+        const auto limitation = !video ? QStringLiteral(" · 仅 MP4 支持音频")
+                              : !canChoose ? QStringLiteral(" · 开始录制后锁定") : QString{};
+        systemAudio_->setToolTip(systemAudio_->accessibleName() + limitation);
+        microphone_->setToolTip(microphone_->accessibleName() + (video && canChoose && !microphone_->isEnabled()
+            ? QStringLiteral(" · 当前系统不支持麦克风录制") : limitation));
 #endif
+    }
+
+    void refreshToggleIcon()
+    {
+        using Role = ThemeManager::IconRole;
+        const bool active = controller_.state() == State::Capturing;
+        toggle_->setIcon(snowAirIcon(active ? L'\ue645' : L'\ue646', 22,
+                                    themes_.iconColor(active ? Role::Confirm : Role::Toolbar)));
+    }
+
+    void refreshIcons()
+    {
+        refreshToggleIcon();
+#ifdef Q_OS_MACOS
+        refreshAudioIcons();
+#endif
+    }
+
+#ifdef Q_OS_MACOS
+    void refreshAudioIcons()
+    {
+        using Role = ThemeManager::IconRole;
+        const auto color = [this](const QToolButton& button) {
+            return themes_.iconColor(button.isChecked() ? Role::Confirm : Role::Toolbar);
+        };
+        systemAudio_->setIcon(snowAirIcon(L'\ue644', 22, color(*systemAudio_)));
+        microphone_->setIcon(snowAirIcon(microphone_->isChecked() ? L'\ue63b' : L'\ue62a', 22, color(*microphone_)));
+    }
+#endif
+
+    void refreshDuration()
+    {
+        const auto seconds = controller_.recordingElapsedMs() / 1000;
+        duration_->setText(QStringLiteral("%1:%2:%3")
+            .arg(seconds / 3600, 2, 10, u'0').arg(seconds / 60 % 60, 2, 10, u'0').arg(seconds % 60, 2, 10, u'0'));
     }
 
     void render()
@@ -224,27 +352,41 @@ private:
         const auto state = controller_.state();
         const bool idle = state == State::Idle;
         const bool active = state == State::Capturing;
-        status_->setText(idle && !controlsPlaced_
-            ? QStringLiteral("此系统无法从采集画面排除控制栏。请缩小选区后重试。")
-            : controller_.status());
-        start_->setEnabled(idle && controlsPlaced_);
-        if (active || idle) pause_->setText(QStringLiteral("暂停"));
-        else if (state == State::Paused) pause_->setText(QStringLiteral("继续"));
-        pause_->setEnabled(active || state == State::Paused);
+        const bool paused = state == State::Paused;
+        const bool overlap = overlapsSelection();
+        const auto action = active ? QStringLiteral("暂停录制") : paused ? QStringLiteral("继续录制") : QStringLiteral("开始录制");
+        if (toggle_->accessibleName() != action) {
+            toggle_->setAccessibleName(action);
+            toggle_->setToolTip(action);
+            refreshToggleIcon();
+        }
+        toggle_->setEnabled(active || ((idle || paused) && !overlap));
+        toggle_->setChecked(active);
         finish_->setEnabled(state != State::Finished && controller_.hasContent());
-        if (recording_) {
-            format_->setEnabled(idle);
-            updateAudioOptions();
-            const bool ready = state == State::ReadyToExport;
-            const bool retry = state == State::ExportFailed;
-            discard_->setVisible(ready || retry);
-            finish_->setText(retry ? QStringLiteral("重试或另存为")
-                            : ready ? QStringLiteral("保存 %1").arg(controller_.recordingFormatName())
-                                    : QStringLiteral("结束并保存"));
-        } else {
-            const QSignalBlocker block(autoScroll_);
-            autoScroll_->setChecked(controller_.autoScroll());
-            undo_->setEnabled(controller_.canUndo());
+        format_->setEnabled(idle);
+        updateAudioOptions();
+        const auto finishLabel = state == State::ExportFailed ? QStringLiteral("重试或另存为")
+                               : state == State::ReadyToExport ? QStringLiteral("保存 %1").arg(controller_.recordingFormatName())
+                                                              : QStringLiteral("结束并保存");
+        finish_->setAccessibleName(finishLabel);
+        finish_->setToolTip(finishLabel);
+
+        const auto status = overlap && (idle || paused)
+            ? QStringLiteral("请将录制工具栏移出选区。") : controller_.status();
+        duration_->setToolTip(status);
+        notice_->setText(status);
+        const bool ordinary = active || (idle && !attemptedStart_) || (paused && userPaused_);
+        notice_->setVisible(!status.isEmpty() && (overlap || !ordinary));
+        refreshDuration();
+        if (hideToolbarInRecord_ && !screenExcluded_) {
+            if (active && isVisible()) {
+                hiddenForRecord_ = true;
+                hide();
+            } else if (!active && hiddenForRecord_) {
+                hiddenForRecord_ = false;
+                show();
+                raise();
+            }
         }
     }
 
@@ -264,52 +406,50 @@ private:
         const auto suffix = controller_.recordingSuffix();
         dialog.setNameFilter(QStringLiteral("%1 文件 (*.%2)").arg(format, suffix));
         dialog.setDefaultSuffix(suffix);
-        dialog.selectFile(path_.isEmpty() ? QDir(screenshotDirectory()).filePath(
-            QStringLiteral("Zi-Snap.%1").arg(suffix)) : path_);
+        constexpr auto kind = CaptureOutputKind::Recording;
+        dialog.selectFile(path_.isEmpty()
+            ? CaptureOutput::suggestedPath(kind, CapturePreferences::loadOutput(kind), suffix) : path_);
         if (dialog.exec() != QDialog::Accepted) return;
         path_ = dialog.selectedFiles().first();
-        if (controller_.saveRecording(path_)) close();
-    }
-
-    void complete()
-    {
-        if (recording_) {
-            saveRecording();
-            return;
+        if (controller_.saveRecording(path_)) {
+            recordSavedCapture(path_, {}, true, kind);
+            close();
         }
-        auto image = controller_.finishLongCapture();
-        if (image.isNull()) return;
-        showImageEditor(std::move(image));
-        close();
     }
 
+    ThemeManager& themes_;
     QPointer<QScreen> screen_;
     const QRectF region_;
-    const bool recording_;
     Controller controller_;
-    QLabel* status_;
-    QLabel* preview_ = nullptr;
-    QCheckBox* autoScroll_ = nullptr;
-    QPushButton* start_;
-    QPushButton* pause_;
-    QPushButton* finish_;
-    QComboBox* format_ = nullptr;
-    QCheckBox* systemAudio_ = nullptr;
-    QCheckBox* microphone_ = nullptr;
-    QPushButton* discard_ = nullptr;
-    QPushButton* undo_ = nullptr;
+    QLabel* duration_;
+    QLabel* notice_;
+    QToolButton* toggle_;
+    QToolButton* finish_;
+    QToolButton* annotate_ = nullptr;
+    QToolButton* mouseThrough_ = nullptr;
+    QPointer<RecordingAnnotationOverlay> annotOverlay_;
+    QPointer<QWidget> borderOverlay_;
+    FloatingTip* tip_ = nullptr;
+    QComboBox* format_;
+#ifdef Q_OS_MACOS
+    QToolButton* systemAudio_;
+    QToolButton* microphone_;
+#endif
     QString path_;
     bool screenExcluded_ = false;
-    bool controlsPlaced_ = true;
+    bool hideToolbarInRecord_ = false;
+    bool hiddenForRecord_ = false;
+    bool attemptedStart_ = false;
+    bool userPaused_ = false;
     bool dialogOpen_ = false;
 };
 
 } // namespace
 
-QWidget* showCaptureSession(QRectF region, bool recording, int framesPerSecond)
+QWidget* showRecordingSession(ThemeManager& themes, QRectF region, int framesPerSecond)
 {
     if (auto* screen = QApplication::screenAt(region.center().toPoint())) {
-        auto* session = new CaptureSession(*screen, region, recording, framesPerSecond);
+        auto* session = new RecordingControls(themes, *screen, region, framesPerSecond);
         session->show();
         return session;
     }

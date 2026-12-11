@@ -27,31 +27,73 @@ if(UNIX AND NOT APPLE)
     target_link_libraries(zisnap_quirc PRIVATE m)
 endif()
 
+add_library(zisnap_cld2 STATIC
+    third_party/cld2/internal/cldutil.cc
+    third_party/cld2/internal/cldutil_shared.cc
+    third_party/cld2/internal/compact_lang_det.cc
+    third_party/cld2/internal/compact_lang_det_hint_code.cc
+    third_party/cld2/internal/compact_lang_det_impl.cc
+    third_party/cld2/internal/debug.cc
+    third_party/cld2/internal/fixunicodevalue.cc
+    third_party/cld2/internal/generated_entities.cc
+    third_party/cld2/internal/generated_language.cc
+    third_party/cld2/internal/generated_ulscript.cc
+    third_party/cld2/internal/getonescriptspan.cc
+    third_party/cld2/internal/lang_script.cc
+    third_party/cld2/internal/offsetmap.cc
+    third_party/cld2/internal/scoreonescriptspan.cc
+    third_party/cld2/internal/tote.cc
+    third_party/cld2/internal/utf8statetable.cc
+    third_party/cld2/internal/cld_generated_cjk_uni_prop_80.cc
+    third_party/cld2/internal/cld2_generated_cjk_compatible.cc
+    third_party/cld2/internal/cld_generated_cjk_delta_bi_4.cc
+    third_party/cld2/internal/generated_distinct_bi_0.cc
+    third_party/cld2/internal/cld2_generated_quadchrome_2.cc
+    third_party/cld2/internal/cld2_generated_deltaoctachrome.cc
+    third_party/cld2/internal/cld2_generated_distinctoctachrome.cc
+    third_party/cld2/internal/cld_generated_score_quad_octa_2.cc
+)
+target_include_directories(zisnap_cld2 SYSTEM PUBLIC third_party/cld2/public)
+target_compile_features(zisnap_cld2 PRIVATE cxx_std_11)
+
 set(ZISNAP_RESOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/app/resources")
 
 add_library(zisnap_core STATIC
     src/core/actions/action_registry.cpp
+    src/core/actions/capture_toolbar.cpp
     src/core/annotation/annotation_document.cpp
     src/core/annotation/capture_annotation.cpp
     src/core/capture/capture_media.cpp
+    src/core/capture/capture_selection.cpp
     src/core/capture/capture_session_controller.cpp
     src/core/config/capture_history.cpp
+    src/core/config/capture_output.cpp
     src/core/config/capture_preferences.cpp
+    src/core/config/clipboard_history.cpp
+    src/core/imaging/collage_document.cpp
     src/core/imaging/coordinate_mapper.cpp
+    src/core/imaging/document_merge.cpp
+    src/core/imaging/document_exporter.cpp
+    src/core/imaging/document_pdf_writer.cpp
+    src/core/imaging/document_pptx_writer.cpp
     src/core/imaging/export_service.cpp
     src/core/imaging/image_edit_document.cpp
     src/core/imaging/image_io.cpp
+    src/core/text/model_manager.cpp
     src/core/text/ocr_service.cpp
     src/core/text/text_ocr_tesseract.cpp
     src/core/text/translation_service.cpp
+    src/core/text/update_checker.cpp
     src/core/vision/qrcode_service.cpp
 )
 target_include_directories(zisnap_core PUBLIC src/core PRIVATE src/internal)
-target_link_libraries(zisnap_core PUBLIC Qt6::Core Qt6::Gui PRIVATE Qt6::Concurrent Qt6::Network zisnap_cgif zisnap_quirc)
+target_link_libraries(zisnap_core PUBLIC Qt6::Core Qt6::Gui PRIVATE Qt6::Concurrent Qt6::Network zisnap_cgif zisnap_quirc zisnap_cld2)
 set_target_properties(zisnap_core PROPERTIES AUTOMOC ON)
 
 add_library(zisnap_platform STATIC
     src/platform/capture_recording.cpp
+    src/platform/clipboard_monitor.cpp
+    src/platform/recording_thumbnail.cpp
     src/platform/global_shortcut.cpp
 )
 target_include_directories(zisnap_platform PUBLIC src/platform PRIVATE src/internal)
@@ -60,12 +102,32 @@ target_link_libraries(zisnap_platform PUBLIC zisnap_core)
 add_library(zisnap_ui STATIC
     src/ui/capture_session.cpp
     src/ui/image_workspace.cpp
+    src/ui/long_capture.cpp
     src/ui/region_overlay.cpp
     src/ui/settings_window.cpp
     src/ui/text_tools.cpp
     src/ui/theme/theme_manager.cpp
     src/ui/widgets/annotation_canvas.cpp
+    src/ui/widgets/annotation_popovers.cpp
+    src/ui/widgets/capture_history_page.cpp
+    src/ui/widgets/capture_ocr_view.cpp
+    src/ui/widgets/capture_toolbar_widgets.cpp
+    src/ui/widgets/capture_translation_view.cpp
+    src/ui/widgets/collage_workspace.cpp
+    src/ui/widgets/dict_popover.cpp
+    src/ui/widgets/document_merge_workspace.cpp
+    src/ui/widgets/editor_image_files.cpp
+    src/ui/widgets/floating_tip.cpp
+    src/ui/widgets/pixel_magnifier.cpp
+    src/ui/widgets/popover_bubble.cpp
+    src/ui/widgets/popup_menu.cpp
+    src/ui/widgets/prop_slider.cpp
     src/ui/widgets/qr_result_card.cpp
+    src/ui/widgets/quick_translation_page.cpp
+    src/ui/widgets/recording_annotation_overlay.cpp
+    src/ui/widgets/reorderable_image_list.cpp
+    src/ui/widgets/settings_controls.cpp
+    src/ui/widgets/toolbar_appearance.cpp
 )
 set_target_properties(zisnap_ui PROPERTIES AUTOMOC ON)
 target_include_directories(zisnap_ui PUBLIC src/ui)
@@ -99,6 +161,7 @@ if(APPLE)
     find_library(COREMEDIA_FRAMEWORK CoreMedia REQUIRED)
     find_library(COREVIDEO_FRAMEWORK CoreVideo REQUIRED)
     find_library(SCREENCAPTUREKIT_FRAMEWORK ScreenCaptureKit REQUIRED)
+    find_library(SECURITY_FRAMEWORK Security REQUIRED)
     find_library(VISION_FRAMEWORK Vision REQUIRED)
 
     configure_file(src/app/Info.plist.in "${CMAKE_CURRENT_BINARY_DIR}/ZiSnap-Info.plist" @ONLY)
@@ -109,9 +172,12 @@ if(APPLE)
     set_property(TARGET ZiSnap APPEND PROPERTY LINK_DEPENDS "${ZISNAP_MACOS_ICON}")
     set(zisnap_macos_sources
         src/platform/macos/capture_media_macos.mm
+        src/platform/macos/clipboard_monitor_macos.mm
         src/platform/macos/menu_bar_macos.mm
+        src/platform/macos/recording_thumbnail_macos.mm
         src/platform/macos/screen_capture_macos.mm
         src/platform/macos/text_ocr_macos.mm
+        src/platform/macos/translation_key_macos.mm
     )
     target_sources(zisnap_platform PRIVATE ${zisnap_macos_sources})
     set_source_files_properties(${zisnap_macos_sources} PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
@@ -131,6 +197,7 @@ if(APPLE)
         "${COREVIDEO_FRAMEWORK}"
         "${AVFOUNDATION_FRAMEWORK}"
         "${SCREENCAPTUREKIT_FRAMEWORK}"
+        "${SECURITY_FRAMEWORK}"
         "${VISION_FRAMEWORK}"
     )
     if(ZISNAP_SIGN_LOCAL_BUNDLE)
@@ -142,14 +209,14 @@ if(APPLE)
     endif()
 elseif(WIN32)
     target_sources(zisnap_platform PRIVATE src/platform/application_menu_qt.cpp
-        src/platform/windows/screen_capture_windows.cpp src/platform/text_ocr.cpp)
-    target_link_libraries(zisnap_platform PRIVATE Qt6::Widgets dwmapi user32 ole32 uiautomationcore)
+        src/platform/windows/screen_capture_windows.cpp src/platform/text_ocr.cpp src/platform/translation_key.cpp)
+    target_link_libraries(zisnap_platform PRIVATE Qt6::Widgets dwmapi user32 ole32 uiautomationcore advapi32)
     if(MSVC)
         target_link_libraries(zisnap_platform PRIVATE windowsapp)
     endif()
 else()
     target_sources(zisnap_platform PRIVATE src/platform/application_menu_qt.cpp
-        src/platform/screen_capture_unsupported.cpp src/platform/text_ocr.cpp)
+        src/platform/screen_capture_unsupported.cpp src/platform/text_ocr.cpp src/platform/translation_key.cpp)
     target_link_libraries(zisnap_platform PRIVATE Qt6::Widgets)
 endif()
 

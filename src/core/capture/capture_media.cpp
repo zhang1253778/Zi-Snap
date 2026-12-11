@@ -1,6 +1,7 @@
 #include "recording_backends.h"
 
 #include "cgif.h"
+#include "imaging/image_io.h"
 
 #include <QBuffer>
 #include <QDataStream>
@@ -10,20 +11,76 @@
 #include <QTemporaryDir>
 #include <QtEndian>
 
+#include <array>
 #include <cmath>
 #include <cstring>
+
+namespace {
+
+const std::array recordingFormats{
+    RecordingFormatInfo{RecordingFormat::Mp4, QStringLiteral("MP4 视频"), QStringLiteral("mp4")},
+    RecordingFormatInfo{RecordingFormat::Avi, QStringLiteral("AVI 视频"), QStringLiteral("avi")},
+    RecordingFormatInfo{RecordingFormat::Gif, QStringLiteral("GIF 动图"), QStringLiteral("gif")},
+};
+
+const RecordingFormatInfo& formatInfo(RecordingFormat format)
+{
+    return recordingFormats[int(format)];
+}
+
+}
 
 const QList<RecordingFormatInfo>& supportedRecordingFormats()
 {
     static const QList<RecordingFormatInfo> formats{
 #ifdef Q_OS_MACOS
-        {RecordingFormat::Mp4, QStringLiteral("MP4 视频")},
+        formatInfo(RecordingFormat::Mp4),
 #else
-        {RecordingFormat::Avi, QStringLiteral("AVI 视频")},
+        formatInfo(RecordingFormat::Avi),
 #endif
-        {RecordingFormat::Gif, QStringLiteral("GIF 动图")}
+        formatInfo(RecordingFormat::Gif),
     };
     return formats;
+}
+
+std::optional<RecordingFormat> recordingFormatForSuffix(QStringView suffix)
+{
+    for (const auto& format : recordingFormats) {
+        if (suffix.compare(format.suffix, Qt::CaseInsensitive) == 0) return format.id;
+    }
+    return std::nullopt;
+}
+
+QImage readMjpegAviThumbnail(const QString& path, QSize pixelLimit)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) return {};
+    const auto header = file.read(12);
+    if (header.size() != 12 || !header.startsWith("RIFF") || header.sliced(8) != "AVI ") return {};
+    const qint64 end = qint64(qFromLittleEndian<quint32>(header.constData() + 4)) + 8;
+    if (end > file.size()) return {};
+
+    // Zi-Snap writes the first JPEG as the first chunk of the movi list.
+    for (qint64 offset = 12; offset + 8 <= end && file.seek(offset);) {
+        const auto chunk = file.read(8);
+        if (chunk.size() != 8) return {};
+        const qint64 size = qFromLittleEndian<quint32>(chunk.constData() + 4);
+        const qint64 next = offset + 8 + size + size % 2;
+        if (next > end) return {};
+        if (size >= 12 && chunk.startsWith("LIST") && file.read(4) == "movi") {
+            const auto frame = file.read(8);
+            if (frame.size() != 8 || !frame.startsWith("00dc")) return {};
+            const qint64 jpegSize = qFromLittleEndian<quint32>(frame.constData() + 4);
+            if (jpegSize < 2 || jpegSize > size - 12 || jpegSize > 70'000'000) return {};
+            auto bytes = file.read(jpegSize);
+            if (bytes.size() != jpegSize) return {};
+            QBuffer jpeg(&bytes);
+            jpeg.open(QIODevice::ReadOnly);
+            return ImageIO::read(jpeg, QByteArrayLiteral("JPEG"), pixelLimit);
+        }
+        offset = next;
+    }
+    return {};
 }
 
 namespace {

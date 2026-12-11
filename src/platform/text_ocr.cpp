@@ -1,6 +1,7 @@
 #include "platform/ocr_backend.h"
 
 #if defined(Q_OS_WIN) && __has_include(<winrt/Windows.Media.Ocr.h>)
+#include "imaging/coordinate_mapper.h"
 #include <QScopeGuard>
 #include <QStringList>
 #include <winrt/Windows.Foundation.h>
@@ -55,11 +56,21 @@ TextRecognition WindowsOcrBackend::recognize(const QImage& image) const
         bitmap.CopyFromBuffer(buffer);
         const auto result = engine.RecognizeAsync(bitmap).get();
         QStringList lines;
+        QList<OcrTextBlock> positions;
+        const auto toPixels = CoordinateMapper::between(QRectF(pixels.rect()), QRectF(image.rect()));
         for (const auto& line : result.Lines()) {
             const auto text = line.Text();
-            lines.append(QString::fromWCharArray(text.c_str(), text.size()));
+            const auto content = QString::fromWCharArray(text.c_str(), text.size()).trimmed();
+            if (content.isEmpty()) continue;
+            QRectF bounds;
+            for (const auto& word : line.Words()) {
+                const auto box = word.BoundingRect();
+                bounds = bounds.united(QRectF(box.X, box.Y, box.Width, box.Height));
+            }
+            lines.append(content);
+            positions.append({content, toPixels.mapRect(bounds)});
         }
-        return {.text = lines.join(u'\n')};
+        return {.text = lines.join(u'\n'), .lines = std::move(positions)};
     } catch (const winrt::hresult_error&) {
         return {.error = QStringLiteral("此 Windows 环境无法调用系统 OCR。")};
     }

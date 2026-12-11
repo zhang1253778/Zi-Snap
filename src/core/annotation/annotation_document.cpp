@@ -1,12 +1,15 @@
 #include "annotation_document.h"
 
+#include "capture/capture_selection.h"
 #include "imaging/coordinate_mapper.h"
 
 #include <QLineF>
 #include <QPainter>
 #include <QPainterPath>
+#include <QSet>
 #include <QtMath>
 
+#include <algorithm>
 #include <utility>
 
 void AnnotationDocument::setGeometry(QRectF imageBounds, QRectF clip)
@@ -20,14 +23,16 @@ int& AnnotationDocument::size(AnnotationTool tool)
     switch (tool) {
     case AnnotationTool::Text: return textSize_;
     case AnnotationTool::Number: return numberSize_;
-    case AnnotationTool::Mosaic: return mosaicSize_;
+    case AnnotationTool::Mosaic: return mosaicBrushWidth_;
     case AnnotationTool::Eraser: return eraserWidth_;
+    case AnnotationTool::Watermark: return watermarkSize_;
     default: return lineWidth_;
     }
 }
 
-void AnnotationDocument::begin(AnnotationTool tool, QPointF position)
+void AnnotationDocument::begin(AnnotationTool tool, QPointF position, bool allowLinks)
 {
+    if (tool == AnnotationTool::Laser) return;
     if (tool == AnnotationTool::Eraser) {
         eraseGesture_.emplace(EraseGesture{position, {}});
         eraseTo(position);
@@ -37,12 +42,19 @@ void AnnotationDocument::begin(AnnotationTool tool, QPointF position)
     draft_->tool = tool;
     draft_->start = draft_->end = position;
     draft_->size = size(tool);
-    draft_->dashed = tool == AnnotationTool::Rectangle && draft_->dashed;
-    if (tool == AnnotationTool::Pen) draft_->points.append(position);
+    draft_->dashed = tool == AnnotationTool::Line ? draft_->lineDashed : tool == AnnotationTool::Rectangle && draft_->dashed;
+    const bool plainConnector = tool == AnnotationTool::Arrow
+        || (tool == AnnotationTool::Line && draft_->lineForm == LineForm::Plain);
+    linkDraft_ = allowLinks && plainConnector;
+    if (linkDraft_) {
+        if (const auto target = linkTarget(position, true)) draft_->startAnchor = CaptureAnnotation::Anchor{*target};
+    }
+    if (tool == AnnotationTool::Pen || tool == AnnotationTool::Mosaic) draft_->points.append(position);
     if (tool == AnnotationTool::Number) {
         int number = 0;
+        const auto form = draft_->effectiveNumberForm();
         for (const auto& annotation : std::as_const(annotations_)) {
-            if (!annotation.erased && annotation.tool == tool && annotation.letters == draft_->letters) {
+            if (!annotation.erased && annotation.tool == tool && annotation.effectiveNumberForm() == form) {
                 number = qMax(number, annotation.number);
             }
         }
@@ -56,38 +68,67 @@ void AnnotationDocument::move(QPointF position)
         eraseTo(position);
         return;
     }
-    if (!dragging()) return;
+    if (!draft_ || editingText()) return;
     draft_->end = {qBound(clip_.left(), position.x(), clip_.right()),
                    qBound(clip_.top(), position.y(), clip_.bottom())};
-    if (draft_->tool == AnnotationTool::Pen && draft_->points.back() != draft_->end) {
+    if (!draft_->points.isEmpty() && draft_->points.back() != draft_->end) {
         draft_->points.append(draft_->end);
     }
     if (draft_->tool == AnnotationTool::Number) draft_->start = draft_->end;
+    if (linkDraft_) {
+        const auto startTarget = draft_->startAnchor ? std::optional(draft_->startAnchor->target) : std::nullopt;
+        const auto target = linkTarget(draft_->end, !startTarget, startTarget);
+        draft_->endAnchor = target ? std::optional(CaptureAnnotation::Anchor{*target}) : std::nullopt;
+    }
 }
 
 void AnnotationDocument::end(QPointF position, const QImage& baseImage)
 {
-    if (!dragging()) return;
+    if (!eraseGesture_ && (!draft_ || editingText())) return;
     move(position);
     if (eraseGesture_) {
         auto gesture = std::exchange(eraseGesture_, std::nullopt);
-        if (!gesture->indices.isEmpty()) undo_.append(std::move(gesture->indices));
+        if (!gesture->indices.isEmpty()) record({Step::Erase, std::move(gesture->indices), std::move(gesture->detached)});
         return;
     }
     auto annotation = std::exchange(draft_, std::nullopt);
     const QRectF bounds = QRectF(annotation->start, annotation->end).normalized();
     constexpr qreal minimumDrag = 3;
-    if ((annotation->tool == AnnotationTool::Rectangle || annotation->tool == AnnotationTool::Mosaic)
-        && (bounds.width() < minimumDrag || bounds.height() < minimumDrag)) return;
-    if (annotation->tool == AnnotationTool::Arrow && QLineF(annotation->start, annotation->end).length() < minimumDrag) return;
-    if (annotation->tool == AnnotationTool::Mosaic) {
-        const QRect source = CoordinateMapper::toImagePixels(bounds, imageBounds_, baseImage.size());
-        if (source.isEmpty()) return;
-        const QSize blocks(qBound(1, qCeil(bounds.width() / annotation->size), source.width()),
-                           qBound(1, qCeil(bounds.height() / annotation->size), source.height()));
-        annotation->mosaic = baseImage.copy(source).scaled(blocks, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    if (annotation->hasBoxHandles() && (bounds.width() < minimumDrag || bounds.height() < minimumDrag)) return;
+    if (isConnectorTool(annotation->tool)) {
+        if (QLineF(annotation->start, annotation->end).length() < minimumDrag) return;
+        *annotation = resolved(std::move(*annotation));
+        if (QLineF(annotation->start, annotation->end).length() < minimumDrag) return;
     }
+    if (annotation->tool == AnnotationTool::Mosaic && !sampleMosaic(*annotation, baseImage)) return;
     append(std::move(*annotation));
+}
+
+bool AnnotationDocument::sampleMosaic(CaptureAnnotation& annotation, const QImage& baseImage) const
+{
+    const auto area = annotation.mosaicBounds();
+    QImage sample;
+    if (annotation.placement.isIdentity() && imageBounds_.contains(area)) {
+        const auto source = CoordinateMapper::toImagePixels(area, imageBounds_, baseImage.size());
+        if (source.isEmpty()) return false;
+        sample = baseImage.copy(source);
+    } else {
+        const QRectF pixels(baseImage.rect());
+        const auto toPixels = CoordinateMapper::between(imageBounds_, pixels);
+        const auto extent = toPixels.mapRect(area).size().toSize().expandedTo(QSize(1, 1));
+        sample = QImage(extent, QImage::Format_RGB32);
+        sample.fill(Qt::black);
+        QPainter painter(&sample);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        const auto intoSample = CoordinateMapper::between(area, QRectF(sample.rect()));
+        painter.setWorldTransform(toPixels.inverted() * annotation.placement.inverted() * intoSample);
+        painter.drawImage(pixels, baseImage);
+    }
+    const auto blockSize = annotation.points.isEmpty() ? annotation.size : annotation.mosaicBlockSize;
+    const QSize blocks(qBound(1, qCeil(area.width() / blockSize), sample.width()),
+                       qBound(1, qCeil(area.height() / blockSize), sample.height()));
+    annotation.mosaic = sample.scaled(blocks, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    return true;
 }
 
 void AnnotationDocument::finishText(const QString& text)
@@ -99,10 +140,393 @@ void AnnotationDocument::finishText(const QString& text)
     append(std::move(*annotation));
 }
 
+std::optional<QColor> AnnotationDocument::textDraftColor() const
+{
+    if (editingText()) return draft_->color;
+    return {};
+}
+
+void AnnotationDocument::setTextDraftColor(const QColor& color)
+{
+    draft_->color = color;
+}
+
 void AnnotationDocument::append(CaptureAnnotation annotation)
 {
     annotations_.append(std::move(annotation));
-    undo_.emplaceBack();
+    record({Step::Add});
+}
+
+bool AnnotationDocument::hasVisibleAnnotations() const
+{
+    return std::ranges::any_of(annotations_, [](const auto& annotation) {
+        return !annotation.erased && annotation.tool != AnnotationTool::Watermark;
+    });
+}
+
+const CaptureAnnotation* AnnotationDocument::watermark() const
+{
+    const auto mark = std::ranges::find_if(annotations_, [](const auto& annotation) {
+        return !annotation.erased && annotation.tool == AnnotationTool::Watermark;
+    });
+    return mark == annotations_.end() ? nullptr : &*mark;
+}
+
+bool AnnotationDocument::setWatermark(const QString& text, const QColor& color, int size, int angle, int opacity)
+{
+    const auto* existing = watermark();
+    if (!existing) {
+        if (text.trimmed().isEmpty()) return false;
+        append({.tool = AnnotationTool::Watermark, .color = color, .size = size, .text = text,
+                .watermarkAngle = angle, .watermarkOpacity = opacity});
+        return true;
+    }
+    const qsizetype index = existing - annotations_.constData();
+    if (text.trimmed().isEmpty()) {
+        remove(index);
+        return true;
+    }
+    if (existing->text == text && existing->color == color && existing->size == size
+        && existing->watermarkAngle == angle && existing->watermarkOpacity == opacity) return false;
+    record({.type = Step::Edit, .snapshots = snapshot({index})});
+    auto& mark = annotations_[index];
+    mark.text = text;
+    mark.color = color;
+    mark.size = size;
+    mark.watermarkAngle = angle;
+    mark.watermarkOpacity = opacity;
+    return true;
+}
+
+std::optional<qsizetype> AnnotationDocument::linkTarget(QPointF position, bool edgeOnly, std::optional<qsizetype> except) const
+{
+    if (!clip_.contains(position)) return {};
+    constexpr qreal anchorGrip = 9;
+    for (qsizetype index = annotations_.size(); index > 0;) {
+        --index;
+        const auto& target = annotations_.at(index);
+        if (index == except || target.erased || target.tool != AnnotationTool::Rectangle
+            || (target.shape != AnnotationShape::Rectangle && target.shape != AnnotationShape::Ellipse)) continue;
+        if (QLineF(position, target.edgeToward(position)).length() <= anchorGrip
+            || (!edgeOnly && target.areaPath().contains(target.placement.inverted().map(position)))) return index;
+    }
+    return {};
+}
+
+std::optional<QPointF> AnnotationDocument::linkAnchorAt(QPointF position) const
+{
+    const auto target = linkTarget(position, true);
+    return target ? std::optional(annotations_.at(*target).edgeToward(position)) : std::nullopt;
+}
+
+std::optional<qsizetype> AnnotationDocument::linkDeleteHandleAt(QPointF position) const
+{
+    if (!clip_.contains(position)) return {};
+    qreal bestDistance = 11;
+    std::optional<qsizetype> best;
+    for (qsizetype index = annotations_.size(); index > 0;) {
+        --index;
+        const auto& mark = annotations_.at(index);
+        if (mark.erased || (!mark.startAnchor && !mark.endAnchor)) continue;
+        const auto line = resolved(mark);
+        const auto middle = line.placement.map((line.start + line.end) / 2);
+        const qreal distance = QLineF(middle, position).length();
+        if (distance >= bestDistance) continue;
+        best = index;
+        bestDistance = distance;
+    }
+    return best;
+}
+
+CaptureAnnotation AnnotationDocument::resolved(CaptureAnnotation annotation) const
+{
+    if (!annotation.startAnchor && !annotation.endAnchor) return annotation;
+    const auto center = [](const CaptureAnnotation& mark) {
+        return QRectF(mark.start, mark.end).center();
+    };
+    const auto reference = [this, &annotation, &center](const auto& anchor, QPointF point) {
+        if (!anchor) return annotation.placement.map(point);
+        const auto& mark = annotations_.at(anchor->target);
+        return anchor->direction ? mark.edgeToward(mark.placement.map(center(mark) + *anchor->direction))
+                                 : mark.placement.map(center(mark));
+    };
+    const auto placementInverse = annotation.placement.inverted();
+    const auto place = [&](const auto& anchor, QPointF toward, QPointF& point) {
+        if (!anchor) return;
+        const auto& mark = annotations_.at(anchor->target);
+        if (anchor->direction) toward = mark.placement.map(center(mark) + *anchor->direction);
+        point = placementInverse.map(mark.edgeToward(toward));
+    };
+    const auto start = reference(annotation.startAnchor, annotation.start);
+    const auto end = reference(annotation.endAnchor, annotation.end);
+    place(annotation.startAnchor, end, annotation.start);
+    place(annotation.endAnchor, start, annotation.end);
+    return annotation;
+}
+
+CaptureAnnotation AnnotationDocument::resolvedAnnotation(qsizetype index) const
+{
+    return resolved(annotations_.at(index));
+}
+
+std::optional<qsizetype> AnnotationDocument::hitTest(QPointF position) const
+{
+    return hitTestPoint(position, nullptr);
+}
+
+std::optional<qsizetype> AnnotationDocument::hitTestForSelection(QPointF position, const QTransform& documentToView) const
+{
+    return hitTestPoint(position, &documentToView);
+}
+
+std::optional<qsizetype> AnnotationDocument::hitTestPoint(QPointF position, const QTransform* textFrameView) const
+{
+    if (!clip_.contains(position)) return {};
+    QPainterPath probe;
+    probe.addEllipse(position, 3, 3);
+    for (qsizetype i = annotations_.size(); i > 0; --i) {
+        const auto& annotation = annotations_.at(i - 1);
+        if (annotation.erased) continue;
+        if (textFrameView && annotation.tool == AnnotationTool::Text) {
+            if (CaptureSelection::edgesAt(selectionFrame(i - 1, *textFrameView), textFrameView->map(position), 3)) return i - 1;
+        } else if (resolved(annotation).hitArea(font_).intersects(probe)) {
+            return i - 1;
+        }
+    }
+    return {};
+}
+
+QList<qsizetype> AnnotationDocument::hitTest(QRectF area) const
+{
+    area = area.intersected(clip_);
+    QList<qsizetype> hit;
+    for (qsizetype index = 0; index < annotations_.size(); ++index) {
+        if (!annotations_.at(index).erased && area.intersects(bounds(index))) hit.append(index);
+    }
+    return hit;
+}
+
+QRectF AnnotationDocument::bounds(qsizetype index) const
+{
+    const auto& annotation = annotations_.at(index);
+    if (annotation.hasBoxHandles()) {
+        return annotation.placement.mapRect(QRectF(annotation.start, annotation.end).normalized());
+    }
+    return resolved(annotation).hitArea(font_).boundingRect();
+}
+
+QRectF AnnotationDocument::bounds(const QList<qsizetype>& indices) const
+{
+    QRectF united;
+    for (const auto index : indices) united = united.united(bounds(index));
+    return united;
+}
+
+QRectF AnnotationDocument::selectionFrame(qsizetype index, const QTransform& documentToView) const
+{
+    return documentToView.mapRect(bounds(index)).adjusted(-3, -3, 3, 3);
+}
+
+QList<qsizetype> AnnotationDocument::expandGroups(const QList<qsizetype>& indices) const
+{
+    if (indices.isEmpty()) return {};
+    QSet<quint64> groups;
+    for (const auto index : indices) {
+        if (index < annotations_.size() && !annotations_.at(index).erased && annotations_.at(index).group) {
+            groups.insert(annotations_.at(index).group);
+        }
+    }
+    const QSet<qsizetype> explicitSelection(indices.cbegin(), indices.cend());
+    QList<qsizetype> result;
+    for (qsizetype index = 0; index < annotations_.size(); ++index) {
+        const auto& annotation = annotations_.at(index);
+        if (!annotation.erased && (explicitSelection.contains(index) || groups.contains(annotation.group))) result.append(index);
+    }
+    return result;
+}
+
+bool AnnotationDocument::isGroup(const QList<qsizetype>& indices) const
+{
+    if (indices.size() < 2) return false;
+    const auto group = annotations_.at(indices.first()).group;
+    return group && std::ranges::all_of(indices, [this, group](qsizetype index) { return annotations_.at(index).group == group; });
+}
+
+bool AnnotationDocument::setGrouped(const QList<qsizetype>& indices, bool grouped)
+{
+    const auto members = expandGroups(indices);
+    if (grouped && (members.size() < 2 || isGroup(members))) return false;
+    const auto group = grouped ? nextGroup_++ : 0;
+    QList<Snapshot> before;
+    for (const auto index : members) {
+        auto& annotation = annotations_[index];
+        if (annotation.group == group) continue;
+        before.append({index, annotation});
+        annotation.group = group;
+    }
+    if (before.isEmpty()) return false;
+    record({.type = Step::Edit, .snapshots = std::move(before)});
+    return true;
+}
+
+QList<AnnotationDocument::Snapshot> AnnotationDocument::snapshot(const QList<qsizetype>& indices) const
+{
+    QList<Snapshot> copies;
+    copies.reserve(indices.size());
+    for (const auto index : indices) copies.append({index, annotations_.at(index)});
+    return copies;
+}
+
+void AnnotationDocument::beginEdit(qsizetype index)
+{
+    beginEdit(QList<qsizetype>{index});
+}
+
+void AnnotationDocument::beginEdit(const QList<qsizetype>& indices)
+{
+    edit_ = snapshot(indices);
+}
+
+void AnnotationDocument::moveEdit(QPointF delta, const QImage& baseImage, Qt::Edges edges, std::optional<bool> arrowEnd)
+{
+    for (const auto& [index, original] : *edit_) {
+        auto updated = original;
+        const auto inverse = original.placement.inverted();
+        auto localDelta = inverse.map(delta) - inverse.map(QPointF{});
+        const auto oldRect = QRectF(original.start, original.end).normalized();
+        if (arrowEnd) {
+            auto& point = *arrowEnd ? updated.end : updated.start;
+            auto& anchor = *arrowEnd ? updated.endAnchor : updated.startAnchor;
+            if (!anchor) point += localDelta;
+            else if (QLineF(QPointF{}, delta).length() >= 3) {
+                const auto& target = annotations_.at(anchor->target);
+                const auto pose = resolved(original);
+                const auto start = *arrowEnd ? pose.end : pose.start;
+                anchor->direction = target.placement.inverted().map(updated.placement.map(start + localDelta))
+                    - QRectF(target.start, target.end).center();
+            }
+            const auto pose = resolved(updated);
+            if (QLineF(pose.start, pose.end).length() < 3) continue;
+        } else if (edges) {
+            const auto resized = CaptureSelection::adjust(oldRect, inverse.mapRect(imageBounds_).united(oldRect), localDelta, edges);
+            const auto transform = CoordinateMapper::between(oldRect, resized);
+            updated.start = transform.map(original.start);
+            updated.end = transform.map(original.end);
+        } else {
+            if (original.tool == AnnotationTool::Mosaic && original.hasBoxHandles() && original.placement.isIdentity()
+                && edit_->size() == 1 && imageBounds_.contains(oldRect)) {
+                localDelta = CaptureSelection::adjust(oldRect, imageBounds_, localDelta).topLeft() - oldRect.topLeft();
+            }
+            if (!updated.startAnchor) updated.start += localDelta;
+            if (!updated.endAnchor) updated.end += localDelta;
+            updated.points.translate(localDelta);
+        }
+        if (updated.tool == AnnotationTool::Mosaic && !sampleMosaic(updated, baseImage)) continue;
+        annotations_[index] = std::move(updated);
+    }
+}
+
+void AnnotationDocument::transformEdit(const QTransform& transform, const QImage& baseImage)
+{
+    for (const auto& [index, original] : *edit_) {
+        auto updated = original;
+        updated.placement *= transform;
+        if (!transform.isIdentity() && updated.tool == AnnotationTool::Mosaic && !sampleMosaic(updated, baseImage)) continue;
+        annotations_[index] = std::move(updated);
+    }
+}
+
+void AnnotationDocument::finishEdit(bool commit)
+{
+    auto edit = std::exchange(edit_, std::nullopt);
+    if (!commit) {
+        for (auto& [index, original] : *edit) annotations_[index] = std::move(original);
+        return;
+    }
+    edit->removeIf([this](const Snapshot& entry) {
+        const auto& current = annotations_.at(entry.index);
+        const auto& original = entry.annotation;
+        return current.start == original.start && current.end == original.end && current.placement == original.placement
+            && current.startAnchor == original.startAnchor && current.endAnchor == original.endAnchor;
+    });
+    if (!edit->isEmpty()) record({.type = Step::Edit, .snapshots = std::move(*edit)});
+}
+
+bool AnnotationDocument::setAnnotationSize(qsizetype index, int size)
+{
+    if (annotations_.at(index).size == size) return false;
+    record({.type = Step::Edit, .snapshots = snapshot({index})});
+    annotations_[index].size = size;
+    return true;
+}
+
+bool AnnotationDocument::setAnnotationColor(qsizetype index, const QColor& color)
+{
+    if (annotations_.at(index).color == color) return false;
+    record({.type = Step::Edit, .snapshots = snapshot({index})});
+    annotations_[index].color = color;
+    return true;
+}
+
+const TextStrokeStyle& AnnotationDocument::textStroke(std::optional<qsizetype> index) const
+{
+    if (index) return annotations_.at(*index).textStroke;
+    return editingText() ? draft_->textStroke : style_.textStroke;
+}
+
+bool AnnotationDocument::setTextStroke(std::optional<qsizetype> index, const TextStrokeStyle& stroke)
+{
+    if (textStroke(index) == stroke) return false;
+    if (index) {
+        record({.type = Step::Edit, .snapshots = snapshot({*index})});
+        annotations_[*index].textStroke = stroke;
+    } else if (editingText()) {
+        draft_->textStroke = stroke;
+    } else {
+        style_.textStroke = stroke;
+    }
+    return true;
+}
+
+void AnnotationDocument::replaceText(qsizetype index, const QString& text)
+{
+    if (text.trimmed().isEmpty() || annotations_.at(index).text == text) return;
+    record({.type = Step::Edit, .snapshots = snapshot({index})});
+    annotations_[index].text = text;
+}
+
+void AnnotationDocument::remove(qsizetype index)
+{
+    remove(QList<qsizetype>{index});
+}
+
+void AnnotationDocument::remove(const QList<qsizetype>& indices)
+{
+    QList<Snapshot> detached;
+    erase(indices, detached);
+    record({Step::Erase, indices, std::move(detached)});
+}
+
+void AnnotationDocument::erase(const QList<qsizetype>& indices, QList<Snapshot>& detached)
+{
+    for (qsizetype index = 0; index < annotations_.size(); ++index) {
+        auto& line = annotations_[index];
+        if (line.erased || indices.contains(index)) continue;
+        const bool detachStart = line.startAnchor && indices.contains(line.startAnchor->target);
+        const bool detachEnd = line.endAnchor && indices.contains(line.endAnchor->target);
+        if (!detachStart && !detachEnd) continue;
+        if (std::ranges::find(detached, index, &Snapshot::index) == detached.end()) detached.append({index, line});
+        const auto pose = resolved(line);
+        if (detachStart) {
+            line.start = pose.start;
+            line.startAnchor.reset();
+        }
+        if (detachEnd) {
+            line.end = pose.end;
+            line.endAnchor.reset();
+        }
+    }
+    for (const auto index : indices) annotations_[index].erased = true;
 }
 
 void AnnotationDocument::eraseTo(QPointF position)
@@ -122,44 +546,76 @@ void AnnotationDocument::eraseTo(QPointF position)
     QPainterPath clip;
     clip.addRect(clip_);
     sweep = sweep.intersected(clip);
+    QList<qsizetype> hits;
     for (qsizetype index = 0; index < annotations_.size(); ++index) {
-        auto& annotation = annotations_[index];
-        if (!annotation.erased && annotation.hitArea(font_).intersects(sweep)) {
-            annotation.erased = true;
-            eraseGesture_->indices.append(index);
-        }
+        const auto& annotation = annotations_.at(index);
+        if (!annotation.erased && resolved(annotation).hitArea(font_).intersects(sweep)) hits.append(index);
     }
+    if (hits.isEmpty()) return;
+    erase(hits, eraseGesture_->detached);
+    eraseGesture_->indices.append(hits);
 }
 
-bool AnnotationDocument::undo()
+void AnnotationDocument::record(Step step)
 {
-    if (draft_ || eraseGesture_ || undo_.isEmpty()) return false;
-    const auto erased = undo_.takeLast();
-    if (erased.isEmpty()) annotations_.removeLast();
-    else {
-        for (qsizetype index : erased) annotations_[index].erased = false;
+    undo_.append(std::move(step));
+    redo_.clear();
+}
+
+bool AnnotationDocument::replay(bool forward)
+{
+    auto& source = forward ? redo_ : undo_;
+    auto& destination = forward ? undo_ : redo_;
+    if (draft_ || dragging() || source.isEmpty()) return false;
+    auto step = source.takeLast();
+    switch (step.type) {
+    case Step::Add:
+        if (forward) annotations_.append(std::move(step.addition));
+        else step.addition = annotations_.takeLast();
+        break;
+    case Step::Erase:
+        for (auto& [index, original] : step.snapshots) std::swap(annotations_[index], original);
+        for (const auto index : step.indices) annotations_[index].erased = forward;
+        break;
+    case Step::Edit:
+        for (auto& [index, original] : step.snapshots) std::swap(annotations_[index], original);
+        break;
     }
+    destination.append(std::move(step));
     return true;
 }
+
+bool AnnotationDocument::undo() { return replay(false); }
+bool AnnotationDocument::redo() { return replay(true); }
 
 void AnnotationDocument::clear()
 {
     draft_.reset();
+    linkDraft_ = false;
     eraseGesture_.reset();
+    edit_.reset();
     undo_.clear();
+    redo_.clear();
     annotations_.clear();
+    nextGroup_ = 1;
 }
 
-void AnnotationDocument::paint(QPainter& painter, bool includeDraft) const
+void AnnotationDocument::paint(QPainter& painter, const QImage& baseImage, bool includeDraft) const
 {
     if (clip_.isEmpty()) return;
     painter.save();
     painter.setClipRect(clip_, Qt::IntersectClip);
     painter.setFont(font_);
     for (const auto& annotation : annotations_) {
-        if (!annotation.erased) annotation.paint(painter);
+        if (annotation.erased) continue;
+        if (annotation.tool == AnnotationTool::Watermark) annotation.paintWatermark(painter, clip_);
+        else resolved(annotation).paint(painter);
     }
-    if (includeDraft && draft_ && !editingText()) draft_->paint(painter);
+    if (includeDraft && draft_ && !editingText()) {
+        auto preview = resolved(*draft_);
+        if (preview.tool == AnnotationTool::Mosaic) sampleMosaic(preview, baseImage);
+        preview.paint(painter);
+    }
     painter.restore();
 }
 
@@ -185,7 +641,7 @@ QImage AnnotationDocument::render(const QImage& baseImage, QRectF region) const
     {
         QPainter painter(&image);
         painter.setWorldTransform(CoordinateMapper::between(imageBounds_, QRectF(baseImage.rect()).translated(-crop.topLeft())));
-        paint(painter, false);
+        paint(painter, baseImage, false);
     }
     image.setDevicePixelRatio(dpr);
     return image;

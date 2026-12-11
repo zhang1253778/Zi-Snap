@@ -56,9 +56,19 @@ bool ImageEditDocument::rotateClockwise()
     return transform([](const QImage& image) { return image.transformed(QTransform().rotate(90)); });
 }
 
+bool ImageEditDocument::rotateCounterClockwise()
+{
+    return transform([](const QImage& image) { return image.transformed(QTransform().rotate(-90)); });
+}
+
 bool ImageEditDocument::flipHorizontally()
 {
     return transform([](const QImage& image) { return image.transformed(QTransform().scale(-1, 1)); });
+}
+
+bool ImageEditDocument::flipVertically()
+{
+    return transform([](const QImage& image) { return image.transformed(QTransform().scale(1, -1)); });
 }
 
 bool ImageEditDocument::undo()

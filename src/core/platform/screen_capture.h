@@ -30,13 +30,18 @@ struct CaptureTarget
 
 CaptureTarget focusedCaptureTarget();
 bool excludeCaptureControls(QWidget& controls);
+bool setWindowMouseThrough(QWidget& window, bool enabled);
+bool isForegroundAppFullscreen();
 bool scrollCaptureTarget();
 
 // Window bounds are local to the captured display and ordered front to back.
 // The callback runs on the GUI thread while the requesting window is alive.
+// On macOS, includedOwnWindows are kept in the image when excluding the app's other windows.
 void captureScreen(QScreen& screen, QObject& context, bool findWindows,
-                   std::function<void(ScreenCapture)> finished, bool findElements = false);
+                   std::function<void(ScreenCapture)> finished, bool findElements = false,
+                   const QList<QWidget*>& includedOwnWindows = {});
 
 #ifdef Q_OS_MACOS
+void setScreenshotOverlayLevel(QWidget& overlay);
 bool requestWindowElementAccess();
 #endif

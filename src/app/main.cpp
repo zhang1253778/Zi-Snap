@@ -1,15 +1,19 @@
 #include "application_menu.h"
+#include "clipboard_monitor.h"
 #include "config/capture_history.h"
 #include "config/capture_preferences.h"
+#include "config/clipboard_history.h"
 #include "capture_session.h"
 #include "global_shortcut.h"
 #include "image_workspace.h"
+#include "imaging/coordinate_mapper.h"
+#include "imaging/export_service.h"
+#include "long_capture.h"
 #include "region_overlay.h"
 #include "platform/screen_capture.h"
 #include "settings_window.h"
 #include "theme/snowair_icons.h"
 #include "theme/theme_manager.h"
-#include "text_tools.h"
 
 #include <QApplication>
 #include <QBuffer>
@@ -23,11 +27,13 @@
 #include <QPluginLoader>
 #include <QPointer>
 #include <QScreen>
+#include <QStandardPaths>
 #include <QTimer>
 #include <QUrl>
 
 #include <array>
 #include <cstdlib>
+#include <memory>
 #include <optional>
 #include <string_view>
 #include <utility>
@@ -39,12 +45,14 @@ class ZiSnapApplication final : public QObject
 public:
     explicit ZiSnapApplication(QApplication& app)
         : themes_(app, preferences_.theme),
-          settings_(themes_, preferences_, [this](const CapturePreferences& next, SettingsWindow::Change change) {
+          settings_(themes_, clipboardHistory_, preferences_, [this](const CapturePreferences& next, SettingsWindow::Change change) {
                         return apply(next, change);
                     },
                     [this](ActionId action) { runAction(action); },
                     [this](bool suspended) { suspendShortcuts(suspended); })
     {
+        for (const auto kind : CaptureOutput::kinds) pruneSavedCaptures(kind, preferences_.output(kind).retentionDays);
+        updateClipboardMonitor();
         const auto icon = snowAirIcon(L'\ue636', 24, QColor("#34c759"));
         applicationMenu_.emplace(icon, [this](QMenu& menu) { populateMenu(menu); }, [this](ApplicationMenu::Activation action) {
             using Activation = ApplicationMenu::Activation;
@@ -65,7 +73,10 @@ public:
         for (const auto& action : ActionRegistry::actions()) {
             if (!action.supportsGlobalShortcut()) continue;
             const int index = int(action.id);
-            shortcuts_[index].emplace([this, id = action.id] { runAction(id); });
+            shortcuts_[index].emplace([this, id = action.id] {
+                if (preferences_.pauseHotkeyInFullscreen && isForegroundAppFullscreen()) return;
+                runAction(id);
+            });
             shortcuts_[index]->setSequence(preferences_.shortcuts[index]);
         }
         refreshShortcutStatus();
@@ -80,7 +91,14 @@ private:
         for (const auto& action : ActionRegistry::actions()) {
             if (action.menuGroup != group) menu.addSeparator();
             group = action.menuGroup;
-            menu.addAction(action.name, this, [this, id = action.id] { runAction(id); });
+            auto* item = menu.addAction(action.name, this, [this, id = action.id] { runAction(id); });
+            if (action.supportsGlobalShortcut()) {
+                const auto& seq = preferences_.shortcuts[int(action.id)];
+                if (!seq.isEmpty()) {
+                    item->setShortcut(seq);
+                    item->setShortcutVisibleInContextMenu(true);
+                }
+            }
         }
     }
 
@@ -99,7 +117,10 @@ private:
             QTimer::singleShot(0, this, [this] { startCapture(ActionId::FocusedWindow); });
             break;
         case ActionId::ImageEditor: showImageEditor(); break;
-        case ActionId::QuickTranslate: showTextTools(); break;
+        case ActionId::QuickTranslate:
+            settings_.selectTranslationPage();
+            presentSettings();
+            break;
         case ActionId::History:
             showSettings();
             settings_.selectHistoryPage();
@@ -144,9 +165,16 @@ private:
             return {QStringLiteral("无法写入设置，请检查本机权限。")};
         }
         preferences_ = next;
+        updateClipboardMonitor();
         themes_.setPreference(preferences_.theme);
         if (updateShortcut) refreshShortcutStatus();
         return {};
+    }
+
+    void updateClipboardMonitor()
+    {
+        if (preferences_.clipboardHistoryEnabled == bool(clipboardMonitor_)) return;
+        clipboardMonitor_ = preferences_.clipboardHistoryEnabled ? monitorClipboard(clipboardHistory_) : nullptr;
     }
 
     void restoreShortcuts(const GlobalShortcutSequences& previous)
@@ -182,6 +210,11 @@ private:
             captureTimeout_.stop();
             capturing_ = false;
         }
+        presentSettings();
+    }
+
+    void presentSettings()
+    {
         settings_.showNormal();
         settings_.raise();
         settings_.activateWindow();
@@ -189,7 +222,9 @@ private:
 
     void startCapture(ActionId mode = ActionId::Region)
     {
-        if (capturing_ || QApplication::activeModalWidget()) return;
+        if (QApplication::activeModalWidget()) return;
+        if (mode == ActionId::Region && overlay_) overlay_->close();
+        if (capturing_) return;
         if (mode == ActionId::Recording && showRecordingControls()) return;
         if (mode == ActionId::Demo) {
             showDemo();
@@ -246,12 +281,15 @@ private:
             return;
         }
 
+        const bool silentDirect = preferences_.silentCapture && !nextTool
+            && (mode == ActionId::FullScreen || mode == ActionId::Repeat || mode == ActionId::FocusedWindow)
+            && !target.region.isEmpty();
         capturing_ = true;
         const auto request = ++captureRequest_;
         captureTimeout_.start(12000);
         if (trayAvailable_) settings_.hide();
         // Wait for the tray menu to close before reading the screen.
-        QTimer::singleShot(100, this, [this, screen, initialRegion = target.region, request, nextTool] {
+        QTimer::singleShot(100, this, [this, screen, initialRegion = target.region, request, nextTool, silentDirect] {
             if (request != captureRequest_) return;
             if (!screen) {
                 captureTimeout_.stop();
@@ -260,14 +298,33 @@ private:
                 return;
             }
 
-            captureScreen(*screen, *this, preferences_.snapToWindows,
-                [this, screen, initialRegion, request, nextTool](ScreenCapture capture) {
+            const auto includedWindows = !silentDirect && !nextTool ? visiblePinnedImages() : QList<QWidget*>{};
+            captureScreen(*screen, *this, !silentDirect && preferences_.snapToWindows,
+                [this, screen, initialRegion, request, nextTool, silentDirect](ScreenCapture capture) {
                     if (request != captureRequest_) return;
                     captureTimeout_.stop();
                     if (capture.image.isNull() || !screen) {
                         capturing_ = false;
                         showCaptureError(capture.error.isEmpty()
                             ? QStringLiteral("显示器已断开，请重试。") : capture.error);
+                        return;
+                    }
+
+                    if (silentDirect) {
+                        const QRectF bounds(QPointF(), screen->size());
+                        const QRect pixels = CoordinateMapper::toImagePixels(initialRegion, bounds, capture.image.size());
+                        const auto cropped = CoordinateMapper::cropImage(capture.image, pixels, capture.image.rect());
+                        const auto shadow = CapturePreferences::loadScreenshotShadow();
+                        const ExportContext context{
+                            .cornerRadius = preferences_.screenshotCornerRadius,
+                            .screen = screen.data(),
+                            .region = initialRegion,
+                            .shadowColor = shadow.enabled ? shadow.color : QColor{},
+                        };
+                        capturing_ = false;
+                        if (!ExportService::finishCapture(cropped, preferences_, context)) {
+                            showCaptureError(QStringLiteral("静默截图导出失败，请检查保存目录权限。"));
+                        }
                         return;
                     }
 
@@ -281,14 +338,21 @@ private:
                     overlay_ = overlay;
                     overlay->enableTools([owner](CaptureTool tool, QImage image, QRectF position) {
                         if (owner) owner->openCaptureTool(tool, std::move(image), position);
+                    }, [owner] {
+                        if (!owner) return;
+                        owner->showSettings();
+                        owner->settings_.selectTranslationSettings();
                     });
                     if (nextTool) overlay->selectForTool(*nextTool);
                     if (!initialRegion.isEmpty()) overlay->selectRegion(initialRegion);
                     overlay->show();
+#ifdef Q_OS_MACOS
+                    if (!nextTool) setScreenshotOverlayLevel(*overlay);
+#endif
                     overlay->raise();
                     overlay->activateWindow();
                     overlay->setFocus();
-                }, preferences_.snapToElements);
+                }, preferences_.snapToElements, includedWindows);
         });
     }
 
@@ -326,12 +390,10 @@ private:
     {
         switch (tool) {
         case CaptureTool::Pin: showPinnedImage(std::move(image), position); break;
-        case CaptureTool::Long: showCaptureSession(position, false, preferences_.recordFramesPerSecond); break;
+        case CaptureTool::Long: showLongCapture(themes_, position); break;
         case CaptureTool::Record:
-            if (!showRecordingControls()) recordingControls_ = showCaptureSession(position, true, preferences_.recordFramesPerSecond);
+            if (!showRecordingControls()) recordingControls_ = showRecordingSession(themes_, position, preferences_.recordFramesPerSecond);
             break;
-        case CaptureTool::Ocr: showTextTools(std::move(image), false); break;
-        case CaptureTool::Translate: showTextTools(std::move(image)); break;
         case CaptureTool::Editor: showImageEditor(std::move(image)); break;
         }
     }
@@ -357,6 +419,9 @@ private:
     CapturePreferences preferences_ = CapturePreferences::load();
     ThemeManager themes_;
     std::array<std::optional<GlobalShortcut>, globalShortcutCount> shortcuts_;
+    ClipboardHistory clipboardHistory_{
+        QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)).filePath(QStringLiteral("clipboard"))};
+    std::unique_ptr<QObject> clipboardMonitor_;
     SettingsWindow settings_;
     std::optional<ApplicationMenu> applicationMenu_;
 };

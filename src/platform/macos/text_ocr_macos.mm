@@ -1,4 +1,5 @@
 #include "platform/ocr_backend.h"
+#include "imaging/coordinate_mapper.h"
 
 #import <Vision/Vision.h>
 
@@ -42,11 +43,20 @@ TextRecognition VisionBackend::recognize(const QImage& image) const
                                              : QStringLiteral("系统 OCR 失败。%1").arg(detail)};
         }
         QStringList lines;
+        QList<OcrTextBlock> positions;
+        const auto toPixels = CoordinateMapper::between(QRectF(0, 0, 1, 1), QRectF(image.rect()));
         for (VNRecognizedTextObservation* observation in request.results) {
             const NSString* line = [observation topCandidates:1].firstObject.string;
-            if (line.length) lines.append(QString::fromNSString(line));
+            if (!line.length) continue;
+            const auto text = QString::fromNSString(line).trimmed();
+            if (text.isEmpty()) continue;
+            const CGRect box = observation.boundingBox;
+            const auto bounds = toPixels.mapRect(QRectF(box.origin.x, 1 - CGRectGetMaxY(box),
+                                                       box.size.width, box.size.height));
+            lines.append(text);
+            positions.append({text, bounds});
         }
-        return {.text = lines.join(u'\n')};
+        return {.text = lines.join(u'\n'), .lines = std::move(positions)};
     }
 }
 

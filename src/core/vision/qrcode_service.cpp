@@ -1,5 +1,7 @@
 #include "qrcode_service.h"
 
+#include "text/http_url.h"
+
 #include "imaging/coordinate_mapper.h"
 #include "quirc.h"
 
@@ -15,18 +17,6 @@
 namespace {
 
 constexpr int maxScanSide = 4096;
-
-QUrl httpUrl(const QString& text)
-{
-    if (!text.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive)
-        && !text.startsWith(QStringLiteral("http://"), Qt::CaseInsensitive)) return {};
-    for (const auto ch : text) {
-        if (ch.isSpace() || ch.category() == QChar::Other_Control || ch.category() == QChar::Other_Format
-            || ch == u'\\') return {};
-    }
-    const QUrl url(text, QUrl::StrictMode);
-    return url.isValid() && !url.host().isEmpty() && !url.authority().contains(u'@') ? url : QUrl{};
-}
 
 QList<QrCodeResult> decodeRegion(const QImage& image, QRect region)
 {
@@ -62,7 +52,7 @@ QList<QrCodeResult> decodeRegion(const QImage& image, QRect region)
         const QString text = utf8(QByteArrayView(reinterpret_cast<const char*>(data.payload), data.payload_len));
         QPolygonF corners;
         for (const auto corner : code.corners) corners.append(toImage.map(QPointF(corner.x, corner.y)));
-        results.append({text, utf8.hasError() ? QUrl{} : httpUrl(text), corners.boundingRect(), corners});
+        results.append({text, utf8.hasError() ? QUrl{} : safeHttpUrl(text), corners.boundingRect(), corners});
     }
     return results;
 }

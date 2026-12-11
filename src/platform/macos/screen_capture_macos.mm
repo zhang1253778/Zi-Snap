@@ -1,14 +1,17 @@
 #include "platform/screen_capture.h"
 
+#include <QWidget>
+#include "cg_image.h"
+
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 
-#include <QColorSpace>
 #include <QGuiApplication>
 #include <QPointer>
 #include <QScreen>
+#include <QSet>
 
 #include <cmath>
 #include <cstdint>
@@ -16,6 +19,12 @@
 #include <unistd.h>
 
 namespace {
+
+NSWindow* nativeWindow(QWidget& widget)
+{
+    NSView* view = (__bridge NSView*)reinterpret_cast<void*>(widget.winId());
+    return view.window;
+}
 
 QString captureFailure(const QString& step, NSError* error)
 {
@@ -30,30 +39,6 @@ QString captureFailure(const QString& step, NSError* error)
     return QStringLiteral("%1（%2 %3）\n%4")
         .arg(step, QString::fromNSString(error.domain)).arg(error.code)
         .arg(QString::fromNSString(error.localizedDescription));
-}
-
-QImage toImage(CGImageRef source)
-{
-    QImage image(CGImageGetWidth(source), CGImageGetHeight(source),
-                 QImage::Format_RGBA8888_Premultiplied);
-    if (image.isNull()) {
-        return {};
-    }
-
-    CGColorSpaceRef colorSpace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    CGContextRef bitmap = CGBitmapContextCreate(
-        image.bits(), image.width(), image.height(), 8, image.bytesPerLine(), colorSpace,
-        static_cast<std::uint32_t>(kCGImageAlphaPremultipliedLast) | kCGBitmapByteOrder32Big);
-    CGColorSpaceRelease(colorSpace);
-    if (!bitmap) {
-        return {};
-    }
-
-    CGContextSetBlendMode(bitmap, kCGBlendModeCopy);
-    CGContextDrawImage(bitmap, CGRectMake(0, 0, image.width(), image.height()), source);
-    CGContextRelease(bitmap);
-    image.setColorSpace(QColorSpace::SRgb);
-    return image;
 }
 
 struct VisibleWindows
@@ -155,6 +140,46 @@ CaptureTarget focusedCaptureTarget()
 
 bool excludeCaptureControls(QWidget&) { return true; }
 
+void setScreenshotOverlayLevel(QWidget& overlay)
+{
+    // Qt's stay-on-top level can sit below another app's screenshot overlay.
+    nativeWindow(overlay).level = NSPopUpMenuWindowLevel;
+}
+
+bool setWindowMouseThrough(QWidget& window, bool enabled)
+{
+    NSWindow* nsWindow = nativeWindow(window);
+    if (!nsWindow) return false;
+    [nsWindow setIgnoresMouseEvents:enabled ? YES : NO];
+    return true;
+}
+
+bool isForegroundAppFullscreen()
+{
+    const pid_t active = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+    if (active <= 0 || active == getpid()) return false;
+    const auto options = kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements;
+    NSArray<NSDictionary*>* entries = CFBridgingRelease(CGWindowListCopyWindowInfo(options, kCGNullWindowID));
+    for (NSDictionary* entry in entries) {
+        NSNumber* owner = entry[(__bridge NSString*)kCGWindowOwnerPID];
+        NSNumber* layer = entry[(__bridge NSString*)kCGWindowLayer];
+        CFDictionaryRef value = (__bridge CFDictionaryRef)entry[(__bridge NSString*)kCGWindowBounds];
+        CGRect bounds;
+        if (!owner || owner.intValue != active || !layer || layer.intValue != 0 || !value
+            || !CGRectMakeWithDictionaryRepresentation(value, &bounds) || CGRectIsEmpty(bounds)) continue;
+        const QRectF window(bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height);
+        for (auto* screen : QGuiApplication::screens()) {
+            const QRectF scr = screen->geometry();
+            if (window.width() >= scr.width() - 2 && window.height() >= scr.height() - 2
+                && window.intersects(scr)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    return false;
+}
+
 bool scrollCaptureTarget()
 {
     if (!CGPreflightPostEventAccess()) return false;
@@ -172,7 +197,8 @@ bool requestWindowElementAccess()
 }
 
 void captureScreen(QScreen& screen, QObject& context, bool findWindows,
-                   std::function<void(ScreenCapture)> finished, bool findElements)
+                   std::function<void(ScreenCapture)> finished, bool findElements,
+                   const QList<QWidget*>& includedOwnWindows)
 {
     if (@available(macOS 14.0, *)) {
         const QPoint center = screen.geometry().center();
@@ -184,6 +210,10 @@ void captureScreen(QScreen& screen, QObject& context, bool findWindows,
             return;
         }
 
+        QSet<CGWindowID> includedWindowIds;
+        for (auto* window : includedOwnWindows) {
+            includedWindowIds.insert(static_cast<CGWindowID>(nativeWindow(*window).windowNumber));
+        }
         const pid_t processId = getpid();
         const QPointer<QObject> recipient(&context);
         const auto deliver = [recipient, finished = std::move(finished)](ScreenCapture result) {
@@ -213,15 +243,16 @@ void captureScreen(QScreen& screen, QObject& context, bool findWindows,
                     return;
                 }
 
-                NSMutableArray<SCWindow*>* ownWindows = [NSMutableArray array];
+                NSMutableArray<SCWindow*>* excludedWindows = [NSMutableArray array];
                 for (SCWindow* candidate in content.windows) {
-                    if (candidate.owningApplication.processID == processId) {
-                        [ownWindows addObject:candidate];
+                    if (candidate.owningApplication.processID == processId
+                        && !includedWindowIds.contains(candidate.windowID)) {
+                        [excludedWindows addObject:candidate];
                     }
                 }
 
                 SCContentFilter* filter = [[SCContentFilter alloc] initWithDisplay:target
-                                                               excludingWindows:ownWindows];
+                                                               excludingWindows:excludedWindows];
                 SCStreamConfiguration* config = [[SCStreamConfiguration alloc] init];
                 config.width = std::lround(filter.contentRect.size.width * filter.pointPixelScale);
                 config.height = std::lround(filter.contentRect.size.height * filter.pointPixelScale);
@@ -243,7 +274,7 @@ void captureScreen(QScreen& screen, QObject& context, bool findWindows,
                             return;
                         }
 
-                        QImage image = toImage(source);
+                        QImage image = MacImage::fromCGImage(source);
                         if (image.isNull()) {
                             deliver({.error = QStringLiteral("无法读取截图图像。")});
                             return;

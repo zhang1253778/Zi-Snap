@@ -4,6 +4,7 @@
 #include <QImage>
 #include <QList>
 #include <QStringList>
+#include <QStringView>
 
 #include <functional>
 #include <optional>
@@ -16,9 +17,12 @@ struct RecordingFormatInfo
 {
     RecordingFormat id;
     QString label;
+    QString suffix;
 };
 
 const QList<RecordingFormatInfo>& supportedRecordingFormats();
+std::optional<RecordingFormat> recordingFormatForSuffix(QStringView suffix);
+QImage readMjpegAviThumbnail(const QString& path, QSize pixelLimit);
 
 class VideoRecording
 {

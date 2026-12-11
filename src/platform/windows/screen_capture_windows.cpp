@@ -180,6 +180,29 @@ bool excludeCaptureControls(QWidget& controls)
     return SetWindowDisplayAffinity(reinterpret_cast<HWND>(controls.winId()), 0x11) != FALSE;
 }
 
+bool setWindowMouseThrough(QWidget& window, bool enabled)
+{
+    const HWND hwnd = reinterpret_cast<HWND>(window.winId());
+    if (!hwnd) return false;
+    LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    if (enabled) ex |= WS_EX_TRANSPARENT;
+    else ex &= ~WS_EX_TRANSPARENT;
+    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
+    return true;
+}
+
+bool isForegroundAppFullscreen()
+{
+    const HWND foreground = GetForegroundWindow();
+    if (!foreground) return false;
+    DWORD process = 0;
+    if (!GetWindowThreadProcessId(foreground, &process) || process == GetCurrentProcessId()) return false;
+    const QRect frame = windowFrame(foreground);
+    const QRect monitor = monitorFrame(MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST));
+    return !frame.isEmpty() && !monitor.isEmpty()
+        && frame.width() >= monitor.width() - 2 && frame.height() >= monitor.height() - 2;
+}
+
 bool scrollCaptureTarget()
 {
     POINT cursor{};
@@ -191,7 +214,7 @@ bool scrollCaptureTarget()
 }
 
 void captureScreen(QScreen& screen, QObject&, bool findWindows,
-                   std::function<void(ScreenCapture)> finished, bool findElements)
+                   std::function<void(ScreenCapture)> finished, bool findElements, const QList<QWidget*>&)
 {
     const QRect geometry = screen.geometry();
     const HMONITOR monitor = monitorFor(screen);

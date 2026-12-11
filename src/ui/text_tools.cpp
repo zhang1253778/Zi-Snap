@@ -3,13 +3,13 @@
 #include "imaging/export_service.h"
 #include "text/ocr_service.h"
 #include "text/translation_service.h"
+#include "translation_key.h"
 
 #include <QComboBox>
 #include <QFormLayout>
 #include <QFutureWatcher>
 #include <QHBoxLayout>
 #include <QLabel>
-#include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSplitter>
@@ -57,17 +57,11 @@ public:
         layout->addLayout(actions);
         auto* translation = new QWidget;
         auto* form = new QFormLayout(translation);
-        endpoint_ = new QLineEdit(TranslationService::savedEndpoint());
-        endpoint_->setPlaceholderText(QStringLiteral("https://服务地址/translate"));
-        key_ = new QLineEdit;
-        key_->setEchoMode(QLineEdit::Password);
-        key_->setPlaceholderText(QStringLiteral("服务需要时输入"));
         auto* language = new QComboBox;
         for (const auto& entry : TranslationService::targetLanguages()) {
             language->addItem(entry.name, entry.code);
         }
-        form->addRow(QStringLiteral("LibreTranslate 接口"), endpoint_);
-        form->addRow(QStringLiteral("API 密钥"), key_);
+        language->setCurrentIndex(language->findData(TranslationService::loadSettings().target));
         form->addRow(QStringLiteral("目标语言"), language);
         output_ = new QPlainTextEdit;
         output_->setReadOnly(true);
@@ -121,25 +115,24 @@ private:
 
     void requestTranslation(const QString& target, QPushButton* button)
     {
-        const auto error = translation_.request(endpoint_->text(), source_->toPlainText(), target, key_->text(),
+        auto settings = TranslationService::loadSettings();
+        settings.quickTarget = target;
+        const auto endpoint = settings.activeEndpoint();
+        button->setEnabled(false);
+        output_->clear();
+        translation_.requestQuick(settings, source_->toPlainText(), endpoint.isEmpty() ? QString{} : loadTranslationKey(endpoint),
             [this, button](const QString& text, const QString& error) {
                 button->setEnabled(true);
                 if (error.isEmpty()) output_->setPlainText(text);
                 status_->setText(error);
+            }, [this](const QString& progress) {
+                status_->setText(progress);
             });
-        if (!error.isEmpty()) {
-            status_->setText(error);
-            return;
-        }
-        button->setEnabled(false);
-        status_->setText(QStringLiteral("正在翻译…"));
     }
 
     QImage image_;
     QPlainTextEdit* source_;
     QPlainTextEdit* output_;
-    QLineEdit* endpoint_;
-    QLineEdit* key_;
     QLabel* status_;
     QPushButton* retry_ = nullptr;
     QFutureWatcher<TextRecognition> ocr_;

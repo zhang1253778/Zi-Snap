@@ -48,6 +48,10 @@ public:
     bool autoScroll() const { return autoScroll_; }
     bool canUndo() const { return longImage_.canUndo(); }
     QImage preview(QSize bounds) const { return longImage_.image(bounds); }
+    qint64 recordingElapsedMs() const
+    {
+        return recordingTimeMs_ + (segmentStartedAt_ ? dependencies_.nowMs() - *segmentStartedAt_ : 0);
+    }
     QString recordingFormatName() const { return writer_->formatName(); }
     QString recordingSuffix() const { return writer_->suffix(); }
     QStringList missingAudioTracks() const { return writer_->missingAudioTracks(); }

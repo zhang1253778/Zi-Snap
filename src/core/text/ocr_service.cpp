@@ -51,3 +51,33 @@ TextRecognition OcrService::recognize(const QImage& image, OcrEngine preference)
     if (errors.isEmpty()) return {.error = QStringLiteral("%1 在当前平台不可用。").arg(engineName(preference))};
     return {.error = errors.join(u'\n')};
 }
+
+QList<OcrTextBlock> OcrService::paragraphs(const QList<OcrTextBlock>& lines)
+{
+    QList<OcrTextBlock> result;
+    QRectF previous;
+    for (const auto& line : lines) {
+        const auto bounds = line.bounds;
+        if (bounds.isEmpty()) return {};
+        if (!result.isEmpty()) {
+            auto& paragraph = result.last();
+            const auto height = paragraph.lineHeight;
+            const auto gap = bounds.top() - previous.bottom();
+            if (gap >= -0.25 * height && gap <= 0.55 * height
+                && bounds.height() >= 0.75 * height && bounds.height() <= 1.33 * height
+                && qAbs(bounds.left() - paragraph.bounds.left()) <= height
+                && bounds.width() >= 2 * height && previous.width() >= 2 * height) {
+                const QChar last = paragraph.text.back();
+                const QChar first = line.text.front();
+                if (last.script() != QChar::Script_Han || first.script() != QChar::Script_Han) paragraph.text += u' ';
+                paragraph.text += line.text;
+                paragraph.bounds = paragraph.bounds.united(bounds);
+                previous = bounds;
+                continue;
+            }
+        }
+        result.append({line.text, bounds, bounds.height()});
+        previous = bounds;
+    }
+    return result;
+}

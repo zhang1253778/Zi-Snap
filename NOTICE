@@ -26,6 +26,15 @@ This product is licensed under the Apache License, Version 2.0 — see the LICEN
 
 4) Qt 运行库及平台和图片格式插件随启用运行时部署的安装包分发。
 
+5) PDF/PPTX 写入器和合并文档页面合成移植自 SnowAir（Apache-2.0），
+   来源为 snowair-native-ref 的 Native/Src/Export/PdfWriter.cpp、
+   Native/Src/Export/PptxWriter.cpp 和 Native/Src/Win/ImageEditMerge.cpp。
+
+6) Compact Language Detector 2 — https://github.com/CLD2Owners/cld2
+   Copyright 2013 Google Inc. All Rights Reserved.
+   Apache-2.0，源码版本 b56fa78a2fe44ac2851bae5bf4f4693a0644da7b。
+   使用上游标准模型与静态库源码。Zi-Snap 保持字节内容，改写两处窄化初始化以适配现代编译器。
+
 ================================================================================
 原项目沿革声明 / Upstream project attributions
 ================================================================================

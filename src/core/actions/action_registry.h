@@ -13,7 +13,11 @@ enum class ActionId {
 inline constexpr int globalShortcutCount = int(ActionId::ImageEditor);
 using GlobalShortcutSequences = std::array<QKeySequence, globalShortcutCount>;
 
-enum class OverlayShortcut { Cancel, Copy, Undo, Save, Count };
+enum class OverlayShortcut {
+    Cancel, Copy, Undo, Redo, Save, ToggleColorFormat, CopyColor, Ocr, ScanQr, ToggleToolbar,
+    GroupAnnotations, UngroupAnnotations, Count
+};
+using OverlayShortcutSequences = std::array<QKeySequence, int(OverlayShortcut::Count)>;
 
 struct OverlayShortcutInfo
 {
@@ -41,5 +45,7 @@ const std::array<ActionInfo, int(ActionId::Count)>& actions();
 const ActionInfo& info(ActionId id);
 GlobalShortcutSequences defaultShortcuts();
 const std::array<OverlayShortcutInfo, int(OverlayShortcut::Count)>& overlayShortcuts();
+OverlayShortcutSequences defaultOverlayShortcuts();
+QString overlayShortcutKey(OverlayShortcut id);
 
 } // namespace ActionRegistry

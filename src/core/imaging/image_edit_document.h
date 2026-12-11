@@ -15,7 +15,9 @@ public:
     void setImage(QImage image);
     bool crop(QRect selection, QRect previewBounds);
     bool rotateClockwise();
+    bool rotateCounterClockwise();
     bool flipHorizontally();
+    bool flipVertically();
     bool undo();
 
 private:

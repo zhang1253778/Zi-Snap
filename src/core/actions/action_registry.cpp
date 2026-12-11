@@ -20,7 +20,7 @@ const std::array<ActionInfo, int(ActionId::Count)>& ActionRegistry::actions()
         {ActionId::Demo, QStringLiteral("演示画布"), Group::Capture, QStringLiteral("demo/shortcut"), {}},
         {ActionId::ImageEditor, QStringLiteral("图片编辑"), Group::Tools, {}, {}},
         {ActionId::QuickTranslate, QStringLiteral("快捷翻译"), Group::Tools, QStringLiteral("translation/shortcut"), {}},
-        {ActionId::History, QStringLiteral("截图历史"), Group::Tools, {}, {}},
+        {ActionId::History, QStringLiteral("历史记录"), Group::Tools, {}, {}},
         {ActionId::OpenDirectory, QStringLiteral("打开截图目录"), Group::Tools, {}, {}},
         {ActionId::Settings, QStringLiteral("设置中心"), Group::Application, {}, {}},
         {ActionId::Quit, QStringLiteral("退出"), Group::Application, {}, {}},
@@ -48,7 +48,44 @@ const std::array<OverlayShortcutInfo, int(OverlayShortcut::Count)>& ActionRegist
         {QStringLiteral("取消截图"), QKeySequence(Qt::Key_Escape), QKeySequence::PortableText},
         {QStringLiteral("复制选区"), QKeySequence(Qt::Key_Return), QKeySequence::PortableText},
         {QStringLiteral("撤销标注"), QKeySequence(QKeySequence::Undo)},
+        {QStringLiteral("重做标注"), QKeySequence(QKeySequence::Redo)},
         {QStringLiteral("保存选区"), QKeySequence(QKeySequence::Save)},
+        {QStringLiteral("切换色值格式（放大镜）"), QKeySequence(Qt::Key_Tab), QKeySequence::PortableText},
+        {QStringLiteral("复制色值（放大镜）"), QKeySequence(QKeySequence::Copy)},
+        {QStringLiteral("文字识别（截图）"), QKeySequence(Qt::Key_W)},
+        {QStringLiteral("手动识别二维码（截图）"), QKeySequence(Qt::Key_Q)},
+        {QStringLiteral("收起／展开截图工具栏"), QKeySequence(Qt::Key_F1)},
+        {QStringLiteral("编组标注"), QKeySequence(Qt::CTRL | Qt::Key_G)},
+        {QStringLiteral("取消标注编组"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_G)},
     }};
     return shortcuts;
+}
+
+OverlayShortcutSequences ActionRegistry::defaultOverlayShortcuts()
+{
+    OverlayShortcutSequences sequences;
+    const auto& infos = overlayShortcuts();
+    for (int i = 0; i < int(OverlayShortcut::Count); ++i) {
+        sequences[i] = infos[i].key;
+    }
+    return sequences;
+}
+
+QString ActionRegistry::overlayShortcutKey(OverlayShortcut id)
+{
+    static constexpr std::array<const char*, int(OverlayShortcut::Count)> keys{
+        "overlayShortcuts/cancel",
+        "overlayShortcuts/copy",
+        "overlayShortcuts/undo",
+        "overlayShortcuts/redo",
+        "overlayShortcuts/save",
+        "overlayShortcuts/toggleColorFormat",
+        "overlayShortcuts/copyColor",
+        "overlayShortcuts/ocr",
+        "overlayShortcuts/scanQr",
+        "overlayShortcuts/toggleToolbar",
+        "overlayShortcuts/groupAnnotations",
+        "overlayShortcuts/ungroupAnnotations",
+    };
+    return QString::fromLatin1(keys[int(id)]);
 }
