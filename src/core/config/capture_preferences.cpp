@@ -71,7 +71,7 @@ void CapturePreferences::saveScreenshotShadow(const ScreenshotShadow& shadow)
 void CapturePreferences::InitialToolDefaults::applyTo(AnnotationDocument& document) const
 {
     auto& style = document.style();
-    style.color = defaultAnnotationColor;
+    style = CaptureAnnotation{.color = defaultAnnotationColor};
     style.shape = rectShape;
     style.arrowForm = arrowForm;
     style.doubleArrow = (arrowForm == ArrowForm::Double);
@@ -81,8 +81,11 @@ void CapturePreferences::InitialToolDefaults::applyTo(AnnotationDocument& docume
     style.letters = (numberForm == NumberForm::Letters);
     style.mosaicBlockSize = mosaicSize;
     document.size(AnnotationTool::Rectangle) = lineWidth;
+    document.size(AnnotationTool::Eraser) = 10;
     document.size(AnnotationTool::Text) = textSize;
     document.size(AnnotationTool::Number) = numberSize;
+    document.size(AnnotationTool::Mosaic) = mosaicBrushWidths[1];
+    document.size(AnnotationTool::Watermark) = 25;
 }
 
 CapturePreferences CapturePreferences::load()

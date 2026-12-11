@@ -43,6 +43,7 @@ public:
     QAction* undoAction() const { return undoAction_; }
     void setViewport(QRectF imageBounds, QRectF viewport, QRectF clip);
     void fitOptions(int availableWidth);
+    void resetDefaults(const CapturePreferences::InitialToolDefaults* initialDefaults = nullptr);
     void setTool(std::optional<AnnotationTool> tool);
     std::optional<AnnotationTool> tool() const { return tool_; }
     bool hasOptions() const { return tool_.has_value() || selected_.size() > 1 || styleTarget().has_value(); }

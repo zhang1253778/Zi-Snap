@@ -551,9 +551,17 @@ private slots:
         addMark(next, blue);
         QCOMPARE(clipboardImage().convertToFormat(image.format()), expected.render(image, region));
 
-        // Opening a fresh overlay always resets color to default red.
+        // Opening a fresh overlay resets both selected tool (none) and color (default red).
         showOverlay(image);
         overlay_->selectRegion(region);
+        for (auto* btn : overlay_->findChildren<QToolButton*>()) {
+            if (btn->isCheckable() && btn->defaultAction() && btn->defaultAction()->isCheckable()) {
+                QVERIFY(!btn->isChecked());
+            }
+        }
+        if (auto* options = overlay_->findChild<QWidget*>(QStringLiteral("annotationOptions"))) {
+            QVERIFY(!options->isVisible());
+        }
         if (tool == AnnotationTool::Line) clickSubTool(CaptureToolbar::Item::Line);
         else clickTool(toolName);
         auto* freshColorButton = overlay_->findChild<QToolButton*>(QStringLiteral("annotationColorPicker"));

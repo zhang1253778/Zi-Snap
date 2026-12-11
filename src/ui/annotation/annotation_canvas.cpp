@@ -154,6 +154,21 @@ void AnnotationCanvas::addToolButtons(QBoxLayout& toolbar, Qt::ToolButtonStyle s
     }
 }
 
+void AnnotationCanvas::resetDefaults(const CapturePreferences::InitialToolDefaults* initialDefaults)
+{
+    (initialDefaults ? *initialDefaults : CapturePreferences::load().initialTools).applyTo(document_);
+    watermarkColor_ = defaultAnnotationColor;
+    if (watermarkOpacity_) {
+        const QSignalBlocker block(watermarkOpacity_);
+        watermarkOpacity_->setValue(CaptureAnnotation::kDefaultWatermarkOpacity);
+    }
+    if (watermarkAngle_) {
+        const QSignalBlocker block(watermarkAngle_);
+        watermarkAngle_->setValue(45);
+    }
+    setTool(std::nullopt);
+}
+
 void AnnotationCanvas::setTool(std::optional<AnnotationTool> tool)
 {
     finishText();

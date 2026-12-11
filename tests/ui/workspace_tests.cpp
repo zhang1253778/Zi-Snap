@@ -237,17 +237,67 @@ private slots:
         QVERIFY(menu->triggerSubmenuRow(QStringLiteral("变换"), QStringLiteral("向右旋转 90°")));
         QCOMPARE(pin->size(), QSize(120, 200));
 
-        // In-place annotation mode via menu
+        // In-place annotation mode via menu starts with no tool selected and default red color
         pinAction(*pin, QStringLiteral("原位编辑"));
         QWidget* editBar = nullptr;
+        QWidget* editOptions = nullptr;
         for (auto* w : QApplication::topLevelWidgets()) {
             if (w->objectName() == QStringLiteral("captureToolbar") && w->isVisible()
                 && w->findChild<QToolButton*>(QStringLiteral("pinEditDone"))) {
                 editBar = w;
-                break;
+            } else if (w->objectName() == QStringLiteral("annotationOptions")) {
+                editOptions = w;
             }
         }
         QVERIFY(editBar);
+        QVERIFY(editOptions);
+        auto checkedToolCount = [&] {
+            int count = 0;
+            for (auto* btn : editBar->findChildren<QToolButton*>()) {
+                if (btn->isCheckable() && btn->isChecked()) ++count;
+            }
+            return count;
+        };
+        QCOMPARE(checkedToolCount(), 0);
+        QVERIFY(!editOptions->isVisible());
+        auto* penBtn = [&]() -> QToolButton* {
+            for (auto* btn : editBar->findChildren<QToolButton*>()) {
+                if (btn->accessibleName() == QStringLiteral("画笔")) return btn;
+            }
+            return nullptr;
+        }();
+        QVERIFY(penBtn);
+        penBtn->click();
+        QVERIFY(editOptions->isVisible());
+        auto* colorBtn = editOptions->findChild<QToolButton*>(QStringLiteral("annotationColorPicker"));
+        QVERIFY(colorBtn);
+        colorBtn->click();
+        QWidget* colorPop = nullptr;
+        for (auto* w : QApplication::topLevelWidgets()) {
+            if (w->objectName() == QStringLiteral("colorPopover") && w->isVisible()) {
+                colorPop = w;
+                break;
+            }
+        }
+        QVERIFY(colorPop);
+        for (auto* btn : colorPop->findChildren<QToolButton*>()) {
+            if (btn->accessibleName() == QStringLiteral("黑色")) {
+                btn->click();
+                break;
+            }
+        }
+        editBar->findChild<QToolButton*>(QStringLiteral("pinEditDone"))->click();
+        QVERIFY(!editBar->isVisible());
+
+        // Re-entering in-place edit resets both tool selection and color to default red
+        pinAction(*pin, QStringLiteral("原位编辑"));
+        QVERIFY(editBar->isVisible());
+        QCOMPARE(checkedToolCount(), 0);
+        QVERIFY(!editOptions->isVisible());
+        penBtn->click();
+        QVERIFY(editOptions->isVisible());
+        const auto resetSwatch = colorBtn->icon().pixmap(colorBtn->iconSize()).toImage();
+        QCOMPARE(resetSwatch.pixelColor(resetSwatch.rect().center()), defaultAnnotationColor);
         editBar->findChild<QToolButton*>(QStringLiteral("pinEditDone"))->click();
         QVERIFY(!editBar->isVisible());
     }

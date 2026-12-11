@@ -667,8 +667,20 @@ private slots:
 
         AnnotationDocument doc;
         doc.style().color = QColor("#1684fc");
+        doc.style().filled = true;
+        doc.style().dashed = true;
+        doc.style().bold = true;
+        doc.style().italic = true;
+        doc.style().blurred = true;
+        doc.size(AnnotationTool::Eraser) = 24;
         defaults.applyTo(doc);
         QCOMPARE(doc.style().color, defaultAnnotationColor);
+        QVERIFY(!doc.style().filled);
+        QVERIFY(!doc.style().dashed);
+        QVERIFY(!doc.style().bold);
+        QVERIFY(!doc.style().italic);
+        QVERIFY(!doc.style().blurred);
+        QCOMPARE(doc.size(AnnotationTool::Eraser), 10);
         QCOMPARE(doc.style().shape, AnnotationShape::Star);
         QCOMPARE(doc.style().arrowForm, ArrowForm::Double);
         QVERIFY(doc.style().doubleArrow);

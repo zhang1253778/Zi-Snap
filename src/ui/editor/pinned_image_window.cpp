@@ -380,7 +380,7 @@ void PinnedImageWindow::setPinEditing(bool editing, bool commit)
         }
         picture_->canvas = canvas_;
         canvas_->setViewport(QRectF(QPointF(), document_.image().deviceIndependentSize()), picture_->rect(), picture_->rect());
-        canvas_->setTool(AnnotationTool::Rectangle);
+        canvas_->resetDefaults();
         placePinEditBars();
         picture_->update();
     } else {
