@@ -371,7 +371,7 @@ def violations(source, module, headers, *, theme_manager=False, ui_file=None, co
                     yield line, "drawPixmap(…, source rectangle)"
             elif len(args) >= 3:
                 yield line, f"{match[1]}(…, source rectangle)"
-        if ui_file in {"capture_session.cpp", "capture_session.h"}:
+        if ui_file in {"capture_session.cpp", "capture_session.h", "capture/capture_session.cpp", "capture/capture_session.h"}:
             for match in CAPTURE_SESSION_APIS.finditer(code):
                 yield physical_line(match.start()), " ".join(match[0].split())
         if not theme_manager:

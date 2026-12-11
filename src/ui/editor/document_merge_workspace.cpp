@@ -3,8 +3,8 @@
 #include "editor_chrome.h"
 #include "editor_image_files.h"
 #include "imaging/export_service.h"
-#include "reorderable_image_list.h"
-#include "settings_controls.h"
+#include "common/reorderable_image_list.h"
+#include "settings/settings_controls.h"
 
 #include <QDropEvent>
 #include <QFileInfo>

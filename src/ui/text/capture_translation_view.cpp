@@ -2,9 +2,9 @@
 
 #include "config/capture_preferences.h"
 #include "dict_popover.h"
-#include "floating_tip.h"
+#include "common/floating_tip.h"
 #include "imaging/export_service.h"
-#include "settings_controls.h"
+#include "settings/settings_controls.h"
 #include "theme/theme_manager.h"
 #include "translation_key.h"
 

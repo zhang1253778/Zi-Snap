@@ -1,6 +1,6 @@
 #include "quick_translation_page.h"
 #include "config/capture_preferences.h"
-#include "settings_controls.h"
+#include "settings/settings_controls.h"
 
 #include "imaging/export_service.h"
 #include "theme/theme_manager.h"

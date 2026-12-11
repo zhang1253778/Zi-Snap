@@ -100,34 +100,34 @@ target_include_directories(zisnap_platform PUBLIC src/platform PRIVATE src/inter
 target_link_libraries(zisnap_platform PUBLIC zisnap_core)
 
 add_library(zisnap_ui STATIC
-    src/ui/capture_session.cpp
-    src/ui/image_workspace.cpp
-    src/ui/long_capture.cpp
-    src/ui/region_overlay.cpp
-    src/ui/settings_window.cpp
-    src/ui/text_tools.cpp
+    src/ui/capture/capture_session.cpp
+    src/ui/editor/image_workspace.cpp
+    src/ui/capture/long_capture.cpp
+    src/ui/overlay/region_overlay.cpp
+    src/ui/settings/settings_window.cpp
+    src/ui/text/text_tools.cpp
     src/ui/theme/theme_manager.cpp
-    src/ui/widgets/annotation_canvas.cpp
-    src/ui/widgets/annotation_popovers.cpp
-    src/ui/widgets/capture_history_page.cpp
-    src/ui/widgets/capture_ocr_view.cpp
-    src/ui/widgets/capture_toolbar_widgets.cpp
-    src/ui/widgets/capture_translation_view.cpp
-    src/ui/widgets/collage_workspace.cpp
-    src/ui/widgets/dict_popover.cpp
-    src/ui/widgets/document_merge_workspace.cpp
-    src/ui/widgets/editor_image_files.cpp
-    src/ui/widgets/floating_tip.cpp
-    src/ui/widgets/pixel_magnifier.cpp
-    src/ui/widgets/popover_bubble.cpp
-    src/ui/widgets/popup_menu.cpp
-    src/ui/widgets/prop_slider.cpp
-    src/ui/widgets/qr_result_card.cpp
-    src/ui/widgets/quick_translation_page.cpp
-    src/ui/widgets/recording_annotation_overlay.cpp
-    src/ui/widgets/reorderable_image_list.cpp
-    src/ui/widgets/settings_controls.cpp
-    src/ui/widgets/toolbar_appearance.cpp
+    src/ui/annotation/annotation_canvas.cpp
+    src/ui/annotation/annotation_popovers.cpp
+    src/ui/history/capture_history_page.cpp
+    src/ui/text/capture_ocr_view.cpp
+    src/ui/overlay/capture_toolbar_widgets.cpp
+    src/ui/text/capture_translation_view.cpp
+    src/ui/editor/collage_workspace.cpp
+    src/ui/text/dict_popover.cpp
+    src/ui/editor/document_merge_workspace.cpp
+    src/ui/editor/editor_image_files.cpp
+    src/ui/common/floating_tip.cpp
+    src/ui/overlay/pixel_magnifier.cpp
+    src/ui/common/popover_bubble.cpp
+    src/ui/common/popup_menu.cpp
+    src/ui/common/prop_slider.cpp
+    src/ui/common/qr_result_card.cpp
+    src/ui/text/quick_translation_page.cpp
+    src/ui/capture/recording_annotation_overlay.cpp
+    src/ui/common/reorderable_image_list.cpp
+    src/ui/settings/settings_controls.cpp
+    src/ui/settings/toolbar_appearance.cpp
 )
 set_target_properties(zisnap_ui PROPERTIES AUTOMOC ON)
 target_include_directories(zisnap_ui PUBLIC src/ui)

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "popover_bubble.h"
+#include "common/popover_bubble.h"
 #include "text/translation_service.h"
 
 #include <QString>

@@ -1,14 +1,14 @@
-#include "capture_session.h"
+#include "capture/capture_session.h"
 
 #include "config/capture_history.h"
 #include "config/capture_preferences.h"
 #include "capture_recording.h"
 #include "platform/screen_capture.h"
 #include "theme/theme_manager.h"
-#include "widgets/capture_toolbar_widgets.h"
-#include "widgets/floating_tip.h"
-#include "widgets/recording_annotation_overlay.h"
-#include "widgets/settings_controls.h"
+#include "overlay/capture_toolbar_widgets.h"
+#include "common/floating_tip.h"
+#include "capture/recording_annotation_overlay.h"
+#include "settings/settings_controls.h"
 
 #include <QApplication>
 #include <QCloseEvent>

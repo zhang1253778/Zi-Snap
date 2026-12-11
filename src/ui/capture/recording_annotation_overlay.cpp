@@ -1,8 +1,8 @@
 #include "recording_annotation_overlay.h"
 
-#include "annotation_canvas.h"
+#include "annotation/annotation_canvas.h"
 #include "config/capture_preferences.h"
-#include "editor_chrome.h"
+#include "editor/editor_chrome.h"
 #include "platform/screen_capture.h"
 #include "theme/snowair_icons.h"
 

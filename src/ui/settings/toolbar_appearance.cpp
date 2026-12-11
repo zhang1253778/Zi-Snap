@@ -1,6 +1,6 @@
 #include "toolbar_appearance.h"
 
-#include "capture_toolbar_widgets.h"
+#include "overlay/capture_toolbar_widgets.h"
 #include "theme/theme_manager.h"
 
 #include <QApplication>

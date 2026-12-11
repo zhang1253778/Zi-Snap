@@ -1,7 +1,7 @@
 #include "capture_ocr_view.h"
 #include "config/capture_preferences.h"
 #include "dict_popover.h"
-#include "floating_tip.h"
+#include "common/floating_tip.h"
 
 #include "imaging/export_service.h"
 #include "text/ocr_service.h"

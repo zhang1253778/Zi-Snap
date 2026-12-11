@@ -1,6 +1,6 @@
 #include "settings_controls.h"
 
-#include "popover_bubble.h"
+#include "common/popover_bubble.h"
 #include "theme/theme_manager.h"
 
 #include <QApplication>

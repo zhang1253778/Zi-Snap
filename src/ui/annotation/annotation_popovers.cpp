@@ -1,6 +1,6 @@
 #include "annotation_popovers.h"
 
-#include "prop_slider.h"
+#include "common/prop_slider.h"
 #include "theme/snowair_icons.h"
 #include "theme/theme_manager.h"
 

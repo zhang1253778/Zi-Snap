@@ -1,4 +1,4 @@
-#include "text_tools.h"
+#include "text/text_tools.h"
 #include "config/capture_preferences.h"
 #include "imaging/export_service.h"
 #include "text/ocr_service.h"

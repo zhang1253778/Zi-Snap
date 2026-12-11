@@ -3,11 +3,11 @@
 #include "capture/capture_media.h"
 #include "config/capture_preferences.h"
 #include "config/history_tags.h"
-#include "image_workspace.h"
+#include "editor/image_workspace.h"
 #include "imaging/export_service.h"
 #include "imaging/image_io.h"
 #include "recording_thumbnail.h"
-#include "settings_controls.h"
+#include "settings/settings_controls.h"
 #include "theme/theme_manager.h"
 
 #include <QAbstractTextDocumentLayout>

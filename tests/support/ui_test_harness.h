@@ -4,10 +4,10 @@
 #include "config/capture_preferences.h"
 #include "config/clipboard_history.h"
 #include "platform/ocr_backend.h"
-#include "region_overlay.h"
+#include "overlay/region_overlay.h"
 #include "theme/theme_manager.h"
-#include "widgets/popover_bubble.h"
-#include "widgets/popup_menu.h"
+#include "common/popover_bubble.h"
+#include "common/popup_menu.h"
 
 #include <QApplication>
 #include <QClipboard>

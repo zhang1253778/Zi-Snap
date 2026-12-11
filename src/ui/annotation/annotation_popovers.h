@@ -1,7 +1,7 @@
 #pragma once
 
 #include "actions/capture_toolbar.h"
-#include "popover_bubble.h"
+#include "common/popover_bubble.h"
 
 #include <QColor>
 #include <QList>

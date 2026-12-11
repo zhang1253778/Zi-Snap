@@ -1,10 +1,10 @@
-#include "long_capture.h"
+#include "capture/long_capture.h"
 
 #include "capture/capture_session_controller.h"
-#include "image_workspace.h"
+#include "editor/image_workspace.h"
 #include "theme/theme_manager.h"
-#include "widgets/capture_toolbar_widgets.h"
-#include "widgets/floating_tip.h"
+#include "overlay/capture_toolbar_widgets.h"
+#include "common/floating_tip.h"
 
 #include <QApplication>
 #include <QCloseEvent>
