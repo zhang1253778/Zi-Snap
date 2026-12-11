@@ -88,6 +88,7 @@ private:
         bool rotate = false;
         bool isHandle() const { return edges || arrowEnd.has_value() || rotate; }
     };
+    static bool supportsStyleEditing(AnnotationTool tool);
     Grip gripAt(QPointF position) const;
     QPolygonF groupOutline() const;
     QPointF rotationHandle(const QPolygonF& viewOutline) const;

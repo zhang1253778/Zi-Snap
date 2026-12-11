@@ -108,6 +108,8 @@ add_library(zisnap_ui STATIC
     src/ui/editor/workspace_picture.cpp
     src/ui/capture/long_capture.cpp
     src/ui/overlay/region_overlay.cpp
+    src/ui/overlay/region_overlay_hud.cpp
+    src/ui/overlay/region_overlay_tools.cpp
     src/ui/settings/settings_appearance_page.cpp
     src/ui/settings/settings_features_page.cpp
     src/ui/settings/settings_plugins_about_pages.cpp
@@ -116,7 +118,9 @@ add_library(zisnap_ui STATIC
     src/ui/text/text_tools.cpp
     src/ui/theme/theme_manager.cpp
     src/ui/annotation/annotation_canvas.cpp
+    src/ui/annotation/annotation_options_bar.cpp
     src/ui/annotation/annotation_popovers.cpp
+    src/ui/annotation/annotation_selection_controller.cpp
     src/ui/history/capture_history_page.cpp
     src/ui/history/history_entry_card.cpp
     src/ui/history/history_preview_popup.cpp
