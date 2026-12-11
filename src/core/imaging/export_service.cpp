@@ -15,6 +15,7 @@
 #include <QUrl>
 #include <QtMath>
 
+#include <cmath>
 #include <utility>
 
 namespace {
@@ -69,9 +70,10 @@ void applyEffects(QImage& image, const ExportContext& context)
 
 void ExportService::paintSelectionShadow(QPainter& painter, QRectF region, int cornerRadius, const QColor& color)
 {
-    const qreal rx = qMin(region.width() / 2, qreal(cornerRadius));
-    const qreal ry = qMin(region.height() / 2, qreal(cornerRadius));
-    constexpr auto margin = 2 * shadowWidth;
+    if (!color.isValid() || color.alpha() <= 0 || region.isEmpty()) return;
+    const qreal rx = qMin(region.width() / 2.0, qreal(cornerRadius));
+    const qreal ry = qMin(region.height() / 2.0, qreal(cornerRadius));
+    constexpr qreal margin = 2 * shadowWidth;
     QPainterPath outside;
     outside.addRect(region.adjusted(-margin, -margin, margin, margin));
     outside.addRoundedRect(region, rx, ry);
@@ -80,15 +82,38 @@ void ExportService::paintSelectionShadow(QPainter& painter, QRectF region, int c
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setClipPath(outside, Qt::IntersectClip);
     painter.setBrush(Qt::NoBrush);
-    for (int distance = 1; distance < shadowWidth; ++distance) {
-        const qreal falloff = 1.0 - qreal(distance) / shadowWidth;
+
+    // 1. Wide key-light diffusion shadow (soft top-lit 3D floating elevation)
+    constexpr int keyLayers = 18;
+    for (int step = 1; step <= keyLayers; ++step) {
+        const qreal t = qreal(step) / keyLayers;
+        const qreal gaussian = std::exp(-3.2 * t * t) * (1.0 - t);
         auto tint = color;
-        tint.setAlphaF(color.alphaF() * 0.9 * falloff * falloff);
-        const auto contour = region.adjusted(-distance, -distance, distance, distance).translated(0, 1.5);
-        const qreal rounding = cornerRadius > 0 ? distance / 4.0 : 0;
-        painter.setPen(QPen(tint, 1.25));
-        painter.drawRoundedRect(contour, rx + rounding, ry + rounding);
+        tint.setAlphaF(qBound(0.0, color.alphaF() * 0.28 * gaussian, 1.0));
+        const qreal spreadX = step * 0.85;
+        const qreal spreadTop = step * 0.62;
+        const qreal spreadBottom = step * 0.78;
+        const qreal offsetY = 1.0 + 3.5 * t;
+        const auto contour = region.adjusted(-spreadX, -spreadTop + offsetY, spreadX, spreadBottom + offsetY);
+        const qreal spreadCorner = step * 0.65;
+        painter.setPen(QPen(tint, 2.4));
+        painter.drawRoundedRect(contour, rx + spreadCorner, ry + spreadCorner);
     }
+
+    // 2. Soft ambient contact shadow near the edges for crisp depth grounding
+    constexpr int ambientLayers = 5;
+    for (int step = 1; step <= ambientLayers; ++step) {
+        const qreal t = qreal(step) / ambientLayers;
+        auto tint = color;
+        tint.setAlphaF(qBound(0.0, color.alphaF() * 0.25 * (1.0 - t) * (1.0 - t), 1.0));
+        const qreal offsetY = 0.4 + 0.6 * t;
+        const auto contour = region.adjusted(-step * 0.60, -step * 0.65 + offsetY,
+                                             step * 0.60, step * 0.65 + offsetY);
+        const qreal spreadCorner = step * 0.35;
+        painter.setPen(QPen(tint, 1.6));
+        painter.drawRoundedRect(contour, rx + spreadCorner, ry + spreadCorner);
+    }
+
     painter.restore();
 }
 

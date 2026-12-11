@@ -136,7 +136,8 @@ private slots:
         showPinnedImage(image, secondPosition);
         QWidget* other = nullptr;
         for (auto* window : QApplication::topLevelWidgets()) {
-            if (window->objectName() == QStringLiteral("pinnedImage") && window->geometry() == secondPosition) other = window;
+            if (window->objectName() == QStringLiteral("pinnedImage")
+                && window->geometry() == secondPosition.adjusted(-20, -20, 20, 20)) other = window;
         }
         QVERIFY(other && other->isVisible());
         pinAction(*pin, QStringLiteral("专注模式"));
@@ -149,7 +150,8 @@ private slots:
         showPinnedImage(image, thirdPosition);
         QWidget* late = nullptr;
         for (auto* window : QApplication::topLevelWidgets()) {
-            if (window->objectName() == QStringLiteral("pinnedImage") && window->geometry() == thirdPosition) late = window;
+            if (window->objectName() == QStringLiteral("pinnedImage")
+                && window->geometry() == thirdPosition.adjusted(-20, -20, 20, 20)) late = window;
         }
         QVERIFY(late && late->isVisible());
         QVERIFY(!other->isVisible());
@@ -181,7 +183,7 @@ private slots:
         };
         const auto initial = pin->geometry();
         wheel(120);
-        QCOMPARE(pin->size(), QSize(132, 88));
+        QCOMPARE(picture->size(), QSize(132, 88));
         QCOMPARE(pin->pos(), initial.topLeft() - QPoint(9, 6));
 
         pinAction(*pin, QStringLiteral("裁切缩放"), QStringLiteral("缩放模式"));
@@ -235,7 +237,7 @@ private slots:
         QVERIFY(opacitySlider);
         opacitySlider->setValue(65);
         QVERIFY(menu->triggerSubmenuRow(QStringLiteral("变换"), QStringLiteral("向右旋转 90°")));
-        QCOMPARE(pin->size(), QSize(120, 200));
+        QCOMPARE(pin->findChild<QLabel*>(QStringLiteral("workspaceImage"))->size(), QSize(120, 200));
 
         // In-place annotation mode via menu starts with no tool selected and default red color
         pinAction(*pin, QStringLiteral("原位编辑"));
@@ -304,10 +306,27 @@ private slots:
 
     void pinWindowFollowsScreenshotShadowColorAndTogglesShadow()
     {
-        CapturePreferences::saveScreenshotShadow({true, QColor(0, 220, 40, 180)});
         QImage image(220, 120, QImage::Format_RGB32);
         image.fill(Qt::white);
         const auto origin = QApplication::primaryScreen()->availableGeometry().topLeft();
+
+        // 1. Even with screenshot export shadow disabled, pin opens with default elevated neutral shadow.
+        CapturePreferences::saveScreenshotShadow({false, QColor(0, 0, 0, 64)});
+        showPinnedImage(image, QRectF(origin + QPoint(80, 80), image.size()));
+        QPointer<QWidget> defaultPin = windowNamed(QStringLiteral("pinnedImage"));
+        QVERIFY(defaultPin && defaultPin->isVisible());
+        auto* defaultPicture = defaultPin->findChild<QLabel*>(QStringLiteral("workspaceImage"));
+        QVERIFY(defaultPicture);
+        QCOMPARE(defaultPicture->size(), image.size());
+        QCOMPARE(defaultPin->size(), image.size() + QSize(40, 40));
+        const QImage defaultShot = defaultPin->grab().toImage();
+        const QColor defaultShadowPx = defaultShot.pixelColor(defaultShot.width() / 2, defaultShot.height() - 12);
+        QVERIFY(defaultShadowPx.alpha() > 0 && defaultShadowPx.alpha() < 255);
+        defaultPin->close();
+        QTRY_VERIFY(defaultPin.isNull());
+
+        // 2. When screenshot shadow is enabled with a custom color, pin follows that color.
+        CapturePreferences::saveScreenshotShadow({true, QColor(0, 220, 40, 180)});
         showPinnedImage(image, QRectF(origin + QPoint(80, 80), image.size()));
         QPointer<QWidget> pin = windowNamed(QStringLiteral("pinnedImage"));
         QVERIFY(pin && pin->isVisible());
@@ -315,12 +334,11 @@ private slots:
         auto* picture = pin->findChild<QLabel*>(QStringLiteral("workspaceImage"));
         QVERIFY(picture);
 
-        // Pin opens with custom-colored shadow matching screenshot shadow settings.
         QCOMPARE(picture->size(), image.size());
-        QCOMPARE(pin->size(), image.size() + QSize(24, 24));
+        QCOMPARE(pin->size(), image.size() + QSize(40, 40));
         const QPoint imageTopLeft = pin->mapToGlobal(picture->pos());
         const QImage withShadow = pin->grab().toImage();
-        const QColor shadowPx = withShadow.pixelColor(withShadow.width() / 2, withShadow.height() - 8);
+        const QColor shadowPx = withShadow.pixelColor(withShadow.width() / 2, withShadow.height() - 12);
         QVERIFY(shadowPx.alpha() > 0);
         QVERIFY(shadowPx.green() > shadowPx.red());
 
@@ -335,7 +353,7 @@ private slots:
 
         // Context menu "显示阴影" re-enables the colored shadow and keeps the image stationary.
         pinAction(*pin, QStringLiteral("显示阴影"));
-        QCOMPARE(pin->size(), image.size() + QSize(24, 24));
+        QCOMPARE(pin->size(), image.size() + QSize(40, 40));
         QCOMPARE(pin->mapToGlobal(picture->pos()), imageTopLeft);
     }
 

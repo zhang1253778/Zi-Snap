@@ -34,7 +34,8 @@
 
 namespace {
 
-constexpr int kPinShadowMargin = 12;
+constexpr int kPinShadowMargin = 20;
+const QColor kDefaultPinShadowColor{0, 0, 0, 96};
 
 QRect workAreaAt(QPoint point)
 {
@@ -72,7 +73,9 @@ PinnedImageWindow::PinnedImageWindow(ImageEditDocument document, QRectF screenRe
     picture_->installEventFilter(this);
 
     const auto preferences = CapturePreferences::load();
-    pinShadow_ = CapturePreferences::loadScreenshotShadow();
+    const auto screenshotShadow = CapturePreferences::loadScreenshotShadow();
+    pinShadow_.enabled = true;
+    pinShadow_.color = screenshotShadow.enabled ? screenshotShadow.color : kDefaultPinShadowColor;
     picture_->pinBorder = preferences.pinBorder;
     picture_->pinShadowEnabled = pinShadow_.enabled;
     picture_->setMouseTracking(true);

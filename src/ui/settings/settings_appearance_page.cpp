@@ -33,7 +33,7 @@ public:
         : preferences_(std::move(preferences))
     {
         setObjectName(QStringLiteral("pinAppearancePreview"));
-        setMinimumHeight(120);
+        setMinimumHeight(144);
         setAccessibleName(QStringLiteral("贴图边框预览"));
     }
 protected:
@@ -48,10 +48,9 @@ protected:
         QPainter painter(this);
         const auto prefs = preferences_();
         const auto shadow = CapturePreferences::loadScreenshotShadow();
-        const QRectF previewRect((width() - 240) / 2.0, 12, 240, 96);
-        if (shadow.enabled) {
-            ExportService::paintSelectionShadow(painter, previewRect, prefs.pinBorder ? prefs.pinBorderRadius : 0, shadow.color);
-        }
+        const QColor shadowColor = shadow.enabled ? shadow.color : QColor(0, 0, 0, 96);
+        const QRectF previewRect((width() - 240) / 2.0, 20, 240, 96);
+        ExportService::paintSelectionShadow(painter, previewRect, prefs.pinBorder ? prefs.pinBorderRadius : 0, shadowColor);
         paintPinnedImage(painter, previewRect, sample, prefs);
     }
 private:
