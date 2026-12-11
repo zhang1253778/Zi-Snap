@@ -1,0 +1,516 @@
+#include "actions/action_registry.h"
+#include "actions/capture_toolbar.h"
+#include "config/capture_history.h"
+#include "config/capture_output.h"
+#include "config/capture_preferences.h"
+#include "config/clipboard_history.h"
+#include "imaging/image_io.h"
+#include "support/core_test_base.h"
+
+#include <QClipboard>
+#include <QDir>
+#include <QFile>
+#include <QGuiApplication>
+#include <QMimeData>
+#include <QSettings>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QTest>
+
+namespace {
+
+using namespace TestSupport;
+
+class CoreConfigHistoryTests final : public CoreTestBase
+{
+    Q_OBJECT
+
+private slots:
+    void initTestCase() { initCoreTestCase(QStringLiteral("ZiSnapCoreConfigHistoryTests")); }
+    void init() { resetCoreTestState(); }
+
+
+    void persistsSettingsAppearanceAndBehavior()
+    {
+        QVERIFY(!CapturePreferences::load().clipboardHistoryEnabled);
+        CapturePreferences preferences;
+        preferences.finishAction = CapturePreferences::FinishAction::SaveCopyFile;
+        preferences.pinWheel = CapturePreferences::PinWheel::Opacity;
+        preferences.pinCloseOnDoubleClick = true;
+        preferences.pinAutoFit = false;
+        preferences.pinBorder = false;
+        preferences.pinBorderColor = QColor("#aabbcc");
+        preferences.pinBorderWidth = 5;
+        preferences.pinBorderRadius = 18;
+        preferences.recordingFormat = RecordingFormat::Gif;
+        preferences.recordSystemAudio = true;
+        preferences.recordMicrophone = true;
+        preferences.ocrReflow = true;
+        preferences.quickTranslateNewSession = true;
+        preferences.clipboardHistoryEnabled = true;
+        preferences.historyHoverPreview = false;
+        preferences.featureTips = false;
+        preferences.toolbarAppearance = {2, CaptureToolbar::Theme::Custom, QColor("#123456"), QColor("#eeeeee"), QColor("#ff8800")};
+        QVERIFY(preferences.save());
+        QVERIFY(CapturePreferences::load() == preferences);
+        preferences.reset(CapturePreferences::Section::Basic);
+        QCOMPARE(preferences.finishAction, CapturePreferences::FinishAction::CopyImage);
+        QCOMPARE(preferences.pinWheel, CapturePreferences::PinWheel::Zoom);
+        QVERIFY(preferences.atDefaults(CapturePreferences::Section::Basic));
+        QVERIFY(!preferences.atDefaults(CapturePreferences::Section::Appearance));
+        QVERIFY(!preferences.atDefaults(CapturePreferences::Section::Recording));
+        QCOMPARE(preferences.toolbarAppearance.theme, CaptureToolbar::Theme::Custom);
+        preferences.reset(CapturePreferences::Section::Toolbar);
+        QVERIFY(preferences.atDefaults(CapturePreferences::Section::Toolbar));
+        QCOMPARE(preferences.pinBorderColor, QColor("#aabbcc"));
+        QVERIFY(preferences.save());
+        QVERIFY(CapturePreferences::load() == preferences);
+    }
+    void remembersScreenshotShadowSeparatelyFromOtherCaptureSettings()
+    {
+        using Shadow = CapturePreferences::ScreenshotShadow;
+        QCOMPARE(CapturePreferences::loadScreenshotShadow(), (Shadow{false, QColor(0, 0, 0, 64)}));
+        const Shadow enabled{true, QColor(22, 119, 255, 43)};
+        CapturePreferences::saveScreenshotShadow(enabled);
+        QCOMPARE(CapturePreferences::loadScreenshotShadow(), enabled);
+        auto preferences = CapturePreferences::load();
+        preferences.screenshotCornerRadius = 12;
+        QVERIFY(preferences.save());
+        QCOMPARE(CapturePreferences::loadScreenshotShadow(), enabled);
+
+        const Shadow disabled{false, enabled.color};
+        CapturePreferences::saveScreenshotShadow(disabled);
+        QCOMPARE(CapturePreferences::loadScreenshotShadow(), disabled);
+        QCOMPARE(CapturePreferences::load().screenshotCornerRadius, 12);
+    }
+    void persistsOrderedCaptureToolbarAndKeepsRequiredTools()
+    {
+        using CaptureToolbar::Item;
+        const auto defaults = CaptureToolbar::defaults();
+        QCOMPARE(CaptureToolbar::subTools(Item::Arrow), (CaptureToolbar::Layout{Item::Arrow, Item::Line}));
+        QCOMPARE(CaptureToolbar::subTools(Item::Mosaic), (CaptureToolbar::Layout{Item::Mosaic, Item::Watermark}));
+        QVERIFY(!defaults.contains(Item::Watermark) && !defaults.contains(Item::Line));
+        auto preferences = CapturePreferences::load();
+        QCOMPARE(preferences.captureToolbar, defaults);
+        const auto hidden = CaptureToolbar::moved(defaults, Item::Pen, -1);
+        QVERIFY(!hidden.contains(Item::Pen));
+        QCOMPARE(CaptureToolbar::moved(hidden, Item::Copy, -1), hidden);
+        const auto reordered = CaptureToolbar::moved(hidden, Item::Ocr, 0);
+        QCOMPARE(reordered.first(), Item::Ocr);
+        preferences.captureToolbar = CaptureToolbar::moved(reordered, Item::Pen, 2);
+        QCOMPARE(preferences.captureToolbar.at(2), Item::Pen);
+        QVERIFY(preferences.save());
+        QCOMPARE(CapturePreferences::load().captureToolbar, preferences.captureToolbar);
+
+        const CaptureToolbar::Layout decoded{Item::Pin, Item::Copy, Item::Cancel};
+        QCOMPARE(CaptureToolbar::decode({QStringLiteral("pin"), QStringLiteral("missing"),
+                                         QStringLiteral("copy"), QStringLiteral("pin")}), decoded);
+        QCOMPARE(CaptureToolbar::decode({QStringLiteral("patina"), QStringLiteral("watermark"),
+                                         QStringLiteral("highlight"), QStringLiteral("line")}),
+                 (CaptureToolbar::Layout{Item::Mosaic, Item::Arrow, Item::Cancel, Item::Copy}));
+        QCOMPARE(CaptureToolbar::decode({QStringLiteral("highlight"), QStringLiteral("pin"), QStringLiteral("copy")}),
+                 decoded);
+        QSettings().setValue(QStringLiteral("appearance/captureToolbar"),
+                             QStringList{QStringLiteral("highlight"), QStringLiteral("pin"), QStringLiteral("arrow"),
+                                         QStringLiteral("line"), QStringLiteral("mosaic"), QStringLiteral("watermark"),
+                                         QStringLiteral("copy")});
+        const auto migrated = CapturePreferences::load().captureToolbar;
+        QCOMPARE(migrated, (CaptureToolbar::Layout{Item::Pin, Item::Arrow, Item::Mosaic, Item::Copy, Item::Cancel}));
+        preferences.captureToolbar = CaptureToolbar::moved(migrated, Item::Mosaic, -1);
+        QVERIFY(preferences.save());
+        QCOMPARE(CapturePreferences::load().captureToolbar, preferences.captureToolbar);
+        preferences.captureToolbar = defaults;
+        QVERIFY(preferences.save());
+        QCOMPARE(CapturePreferences::load().captureToolbar, defaults);
+    }
+    void removesLegacyHighlightFromSavedToolbarLayouts()
+    {
+        const auto screenshotKey = QStringLiteral("appearance/captureToolbar");
+        const auto demoKey = QStringLiteral("appearance/toolbarLayout_2");
+        const auto pinKey = QStringLiteral("appearance/toolbarLayout_3");
+        const auto sizeKey = QStringLiteral("appearance/toolbarSize");
+        const auto highlight = QStringLiteral("highlight");
+        const QStringList screenshot{QStringLiteral("pin"), QStringLiteral("watermark"),
+                                     QStringLiteral("unknown-tool"), QStringLiteral("copy")};
+        const QStringList pin{QStringLiteral("pen"), QStringLiteral("divider"), QStringLiteral("copy")};
+        QSettings settings;
+        auto oldScreenshot = screenshot;
+        oldScreenshot.prepend(highlight);
+        oldScreenshot.insert(2, highlight);
+        settings.setValue(screenshotKey, oldScreenshot);
+        settings.setValue(demoKey, QStringList{highlight});
+        settings.setValue(pinKey, pin);
+        settings.setValue(sizeKey, 2);
+        settings.sync();
+
+        const auto preferences = CapturePreferences::load();
+        QCOMPARE(preferences.captureToolbar, CaptureToolbar::decode(screenshot));
+        QCOMPARE(preferences.toolbarLayout(CaptureToolbar::Kind::Demo), CaptureToolbar::decode({}));
+        QCOMPARE(preferences.toolbarLayout(CaptureToolbar::Kind::Pin), CaptureToolbar::decode(pin));
+        QCOMPARE(preferences.toolbarAppearance.size, 2);
+
+        QFile file(settings.fileName());
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QVERIFY(!file.readAll().contains("highlight"));
+        QCOMPARE(settings.allKeys(), (QStringList{screenshotKey, demoKey, pinKey, sizeKey}));
+        QCOMPARE(settings.value(screenshotKey).toStringList(), screenshot);
+        QCOMPARE(settings.value(demoKey).toStringList(), QStringList{});
+        QCOMPARE(settings.value(pinKey).toStringList(), pin);
+        QCOMPARE(settings.value(sizeKey).toInt(), 2);
+    }
+    void registersEightGlobalActionsWithStableKeysAndDefaults()
+    {
+        const std::array expectedKeys{
+            QStringLiteral("capture/shortcut"), QStringLiteral("capture/fullScreenShortcut"),
+            QStringLiteral("capture/repeatShortcut"), QStringLiteral("capture/focusedWindowShortcut"),
+            QStringLiteral("record/shortcut"), QStringLiteral("demo/shortcut"),
+            QStringLiteral("capture/longShortcut"), QStringLiteral("translation/shortcut")
+        };
+#ifdef Q_OS_MACOS
+        const QKeySequence defaultRegion(Qt::META | Qt::ALT | Qt::Key_A);
+#else
+        const QKeySequence defaultRegion(Qt::CTRL | Qt::Key_1);
+#endif
+        QSet<QString> keys;
+        QSet<int> ids;
+        const auto defaults = ActionRegistry::defaultShortcuts();
+        for (const auto& action : ActionRegistry::actions()) {
+            const int id = int(action.id);
+            QCOMPARE(&ActionRegistry::info(action.id), &action);
+            QVERIFY(!ids.contains(id));
+            ids.insert(id);
+            QVERIFY(!action.name.isEmpty());
+            if (!action.supportsGlobalShortcut()) {
+                QVERIFY(action.defaultShortcut.isEmpty());
+                continue;
+            }
+            QVERIFY(id < int(expectedKeys.size()));
+            QCOMPARE(action.shortcutKey, expectedKeys[id]);
+            QVERIFY(!keys.contains(action.shortcutKey));
+            keys.insert(action.shortcutKey);
+            QCOMPARE(action.defaultShortcut, action.id == ActionId::Region ? defaultRegion : QKeySequence());
+            QCOMPARE(defaults[id], action.defaultShortcut);
+        }
+        QCOMPARE(keys.size(), 8);
+        QCOMPARE(CapturePreferences::load().shortcuts, defaults);
+
+        auto preferences = CapturePreferences::load();
+        preferences.shortcuts[int(ActionId::LongCapture)] = QKeySequence(Qt::AltModifier | Qt::Key_L);
+        preferences.shortcuts[int(ActionId::QuickTranslate)] = QKeySequence(Qt::AltModifier | Qt::Key_T);
+        QVERIFY(preferences.save());
+        QCOMPARE(CapturePreferences::load().shortcuts, preferences.shortcuts);
+        const QSettings settings;
+        QCOMPARE(settings.value(expectedKeys[int(ActionId::LongCapture)]).toString(), QStringLiteral("Alt+L"));
+        QCOMPARE(settings.value(expectedKeys[int(ActionId::QuickTranslate)]).toString(), QStringLiteral("Alt+T"));
+    }
+    void usesIndependentOutputDirectoriesAndExpandsNameTemplates()
+    {
+        using Kind = CaptureOutputKind;
+        const auto shots = temp_.filePath(QStringLiteral("named-shots"));
+        const auto videos = temp_.filePath(QStringLiteral("named-recordings"));
+        QVERIFY(QDir().mkpath(shots) && QDir().mkpath(videos));
+        CapturePreferences prefs;
+        prefs.output(Kind::Screenshot) = {shots, QStringLiteral("截图_{{YYYY-MM-DD}}_{{HH-mm-ss}}.PNG"), 7};
+        prefs.output(Kind::Recording) = {videos, QStringLiteral("项目_{{YYYYMMDD}}"), 30};
+        QVERIFY(prefs.save());
+        QCOMPARE(CapturePreferences::load().fileOutput, prefs.fileOutput);
+        const QDateTime time(QDate(2026, 12, 2), QTime(8, 7, 5));
+        const auto shot = CaptureOutput::suggestedPath(Kind::Screenshot, prefs.output(Kind::Screenshot), QStringLiteral("png"), time);
+        QCOMPARE(shot, QDir(shots).filePath(QStringLiteral("截图_2026-12-02_08-07-05.png")));
+        QCOMPARE(CaptureOutput::suggestedPath(Kind::Recording, prefs.output(Kind::Recording), QStringLiteral("gif"), time),
+                 QDir(videos).filePath(QStringLiteral("项目_20261202.gif")));
+        QFile existing(shot);
+        QVERIFY(existing.open(QIODevice::WriteOnly));
+        QCOMPARE(CaptureOutput::suggestedPath(Kind::Screenshot, prefs.output(Kind::Screenshot), QStringLiteral("png"), time),
+                 QDir(shots).filePath(QStringLiteral("截图_2026-12-02_08-07-05-2.png")));
+        QCOMPARE(CaptureOutput::fileName(Kind::Screenshot, QStringLiteral("../工作/图:1"), QStringLiteral("png"), time),
+                 QStringLiteral(".._工作_图_1.png"));
+        QCOMPARE(screenshotDirectory(), shots);
+    }
+    void expiresEachOutputHistoryWithoutDeletingFiles()
+    {
+        using Kind = CaptureOutputKind;
+        const auto shot = temp_.filePath(QStringLiteral("expired-shot.png"));
+        const auto video = temp_.filePath(QStringLiteral("older-recording.mp4"));
+        const auto added = QDateTime::currentDateTimeUtc().addDays(-10);
+        for (const auto& path : {shot, video}) {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+        }
+        QSettings entries;
+        entries.setValue(QStringLiteral("history/files/old"), QVariantMap{{QStringLiteral("path"), shot},
+                                                                          {QStringLiteral("savedAt"), added}});
+        entries.setValue(QStringLiteral("history/recordings/old"), QVariantMap{{QStringLiteral("path"), video},
+                                                                               {QStringLiteral("savedAt"), added}});
+        recordSavedCapture(temp_.filePath(QStringLiteral("today.png")), QSize(10, 10), true);
+        CapturePreferences prefs;
+        prefs.output(Kind::Screenshot).retentionDays = 7;
+        prefs.output(Kind::Recording).retentionDays = 30;
+        QVERIFY(prefs.save());
+        QVERIFY(!entries.contains(QStringLiteral("history/files/old")));
+        QCOMPARE(savedCaptures().size(), 1);
+        QCOMPARE(savedCaptures({}, Kind::Recording).size(), 1);
+        prefs.output(Kind::Recording).retentionDays = 3;
+        QVERIFY(prefs.save());
+        QVERIFY(savedCaptures({}, Kind::Recording).isEmpty());
+        QVERIFY(QFile::exists(shot) && QFile::exists(video));
+    }
+    void classifiesClipboardLinksColorsAndImageFiles()
+    {
+        ClipboardHistoryEntry entry{.text = QStringLiteral(" #3C8 ")};
+        QCOMPARE(entry.color(), QColor("#33cc88"));
+        QCOMPARE(entry.typeLabel(), QStringLiteral("色值"));
+        entry.text = QStringLiteral("#00FF0080");
+        QCOMPARE(entry.color(), QColor(0, 255, 0, 128));
+        entry.text = QStringLiteral("rgba(12, 34, 56, 0.5)");
+        QCOMPARE(entry.color(), QColor(12, 34, 56, 128));
+        entry.text = QStringLiteral("rgb(255, 1, 0)");
+        QCOMPARE(entry.color(), QColor(255, 1, 0));
+        for (const auto& value : {QStringLiteral("#nothex"), QStringLiteral("rgb(0, 256, 0)"),
+                                  QStringLiteral("rgba(0, 1, 2, NaN)"), QStringLiteral("rgba(0, 1, 2, 0.5, 1)")}) {
+            entry.text = value;
+            QVERIFY(!entry.color().isValid());
+            QCOMPARE(entry.typeLabel(), QStringLiteral("文字"));
+        }
+        entry.text = QStringLiteral(" https://example.org/test?q=hi ");
+        QCOMPARE(entry.webUrl(), QUrl(QStringLiteral("https://example.org/test?q=hi")));
+        QCOMPARE(entry.typeLabel(), QStringLiteral("链接"));
+        for (const auto& value : {QStringLiteral("file:///tmp/example"), QStringLiteral("javascript:alert(1)"),
+                                  QStringLiteral("https://example.org@other.example/"), QStringLiteral("https://example.org/ other")}) {
+            entry.text = value;
+            QVERIFY(entry.webUrl().isEmpty());
+        }
+        entry = {.files = {QStringLiteral("/photos/first.PNG"), QStringLiteral("/photos/second.jpg")}};
+        QVERIFY(entry.hasImageFiles());
+        QCOMPARE(entry.typeLabel(), QStringLiteral("图片文件"));
+        entry.files.append(QStringLiteral("/photos/notes.txt"));
+        QVERIFY(!entry.hasImageFiles());
+        QCOMPARE(entry.typeLabel(), QStringLiteral("文件"));
+    }
+    void persistsAndDeduplicatesClipboardHistory()
+    {
+        const auto directory = temp_.filePath(QStringLiteral("clipboard"));
+        const auto text = QStringLiteral(" 第一行 Alpha\n第二行\n");
+        QImage image(18, 20, QImage::Format_ARGB32);
+        image.fill(QColor(15, 100, 25, 190));
+        {
+            ClipboardHistory history(directory);
+            history.recordText(text);
+            history.recordImage(image);
+            history.recordImage(image.convertToFormat(QImage::Format_RGBA8888));
+            QCOMPARE(history.entries().size(), 2);
+            QVERIFY(history.entries().first().isImage());
+            history.recordText(text);
+            QCOMPARE(history.entries().first().text, text);
+            QCOMPARE(history.entries().size(), 2);
+            QCOMPARE(history.entries({.keyword = QStringLiteral("  alpHa ")}).size(), 1);
+            QVERIFY(history.entries({.keyword = QStringLiteral("未匹配")}).isEmpty());
+        }
+        ClipboardHistory restored(directory);
+        QCOMPARE(restored.entries().size(), 2);
+        QCOMPARE(restored.entries({.keyword = QStringLiteral("第二行")}).first().text, text);
+        const auto photos = restored.entries({.keyword = QStringLiteral("图片")});
+        QCOMPARE(photos.size(), 1);
+        QVERIFY(restored.restore(photos.first()));
+        QCOMPARE(QGuiApplication::clipboard()->image().convertToFormat(image.format()), image);
+    }
+    void persistsFileClipboardBatchesAndRestoresFileUrls()
+    {
+        QTemporaryDir sources(temp_.filePath(QStringLiteral("file-sources-XXXXXX")));
+        QVERIFY(sources.isValid());
+        const QStringList files{sources.filePath(QStringLiteral("预算 Report #1.txt")),
+                                sources.filePath(QStringLiteral("参考图.png"))};
+        for (const auto& path : files) {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QCOMPARE(file.write("fixture"), 7);
+        }
+        auto* clipboard = QGuiApplication::clipboard();
+        const QList<QUrl> urls{QUrl::fromLocalFile(files.first()), QUrl::fromLocalFile(files.last())};
+        const auto directory = temp_.filePath(QStringLiteral("file-clipboard"));
+        {
+            ClipboardHistory history(directory);
+            const auto publish = [&](const QList<QUrl>& paths) {
+                auto* mime = new QMimeData;
+                mime->setUrls(paths);
+                mime->setText(QStringLiteral("file label"));
+                mime->setImageData(QImage(4, 4, QImage::Format_RGB32));
+                clipboard->setMimeData(mime);
+                history.captureClipboard();
+            };
+            publish({urls.first()});
+            QCOMPARE(history.entries().size(), 1);
+            QCOMPARE(history.entries().first().files, QStringList{files.first()});
+            QVERIFY(!history.entries().first().isImage());
+            publish(urls);
+            QCOMPARE(history.entries({.keyword = QStringLiteral("report")}).size(), 2);
+            QCOMPARE(history.entries({.keyword = QStringLiteral("参考图.PNG")}).first().files, files);
+            QVERIFY(history.entries({.keyword = QStringLiteral("file-sources")}).isEmpty());
+            QVERIFY(history.entries({.keyword = QStringLiteral("file label")}).isEmpty());
+
+            auto* link = new QMimeData;
+            link->setUrls({QUrl(QStringLiteral("https://example.com/path"))});
+            clipboard->setMimeData(link);
+            history.captureClipboard();
+            QCOMPARE(history.entries().first().text, QStringLiteral("https://example.com/path"));
+            publish({urls.last(), urls.first()});
+            QCOMPARE(history.entries().size(), 3);
+            QCOMPARE(history.entries().first().files, files);
+        }
+
+        ClipboardHistory restored(directory);
+        QCOMPARE(restored.entries().size(), 3);
+        const auto batch = restored.entries({.keyword = QStringLiteral("参考图")}).first();
+        QCOMPARE(batch.files, files);
+        QVERIFY(restored.restore(batch));
+        QCOMPARE(clipboard->mimeData()->urls(), urls);
+        QVERIFY(QFile::remove(files.last()));
+        clipboard->setText(TestSupport::kClipboardBeforeExport);
+        QVERIFY(!restored.restore(batch));
+        QCOMPARE(clipboard->text(), TestSupport::kClipboardBeforeExport);
+    }
+    void combinesClipboardHistoryDatesTagsAndKeyword()
+    {
+        const auto directory = temp_.filePath(QStringLiteral("clipboard-tags"));
+        const QDate day(2026, 11, 12);
+        ClipboardHistory seed(directory);
+        const QStringList content{QStringLiteral("预算 Alpha"), QStringLiteral("预算 yesterday"),
+                                  QStringLiteral("预算 other tag"), QStringLiteral("会议记录")};
+        const QStringList work{QStringLiteral("Work")};
+        for (int index = 0; index < content.size(); ++index) {
+            seed.recordText(content.at(index));
+            const auto path = seed.entries().first().path;
+            QVERIFY(seed.setTags(path, index == 2 ? QStringList{QStringLiteral("私人")} : work));
+            QFile record(path);
+            QVERIFY(record.open(QIODevice::ReadWrite));
+            QVERIFY(record.setFileTime(QDateTime(index == 1 ? day.addDays(-1) : day, QTime(23, 59)),
+                                       QFileDevice::FileModificationTime));
+        }
+        ClipboardHistory history(directory);
+        const ClipboardHistoryFilter filter{.keyword = QStringLiteral(" 预算 "), .tag = QStringLiteral("work"),
+                                            .from = day, .through = day};
+        const auto matches = history.entries(filter);
+        QCOMPARE(matches.size(), 1);
+        QCOMPARE(matches.first().text, content.first());
+        QCOMPARE(history.entries({.keyword = QStringLiteral("WORK")}).size(), 3);
+        const auto selected = matches.first();
+        const QStringList tags{QStringLiteral("项目 Alpha"), QStringLiteral("Work")};
+        QVERIFY(history.setTags(selected.path, {QStringLiteral(" 项目 Alpha "), QStringLiteral("Work"),
+                                                QStringLiteral("work"), QStringLiteral(" ")}));
+        QCOMPARE(history.entries(filter).first().copiedAt, selected.copiedAt);
+        QCOMPARE(history.entries(filter).first().tags, tags);
+        ClipboardHistory reopened(directory);
+        QCOMPARE(reopened.entries({.tag = QStringLiteral("项目 alpha")}).first().tags, tags);
+        QCOMPARE(reopened.entries(filter).first().copiedAt, selected.copiedAt);
+        reopened.recordText(selected.text);
+        QCOMPARE(reopened.entries().first().tags, tags);
+        QVERIFY(reopened.setTags(selected.path, {}));
+        QVERIFY(reopened.entries({.keyword = QStringLiteral("项目 Alpha")}).isEmpty());
+        QVERIFY(ClipboardHistory(directory).entries({.keyword = selected.text}).first().tags.isEmpty());
+    }
+    void deletesClipboardHistoryPayloadsAndKeepsSourceFiles()
+    {
+        const auto directory = temp_.filePath(QStringLiteral("clipboard-deletion"));
+        ClipboardHistory history(directory);
+        history.recordText(QStringLiteral("待清空文字"));
+        QImage image(18, 12, QImage::Format_RGB32);
+        image.fill(Qt::green);
+        history.recordImage(image);
+        const auto imagePath = history.entries().first().path;
+        const auto thumbnailPath = imagePath + QStringLiteral(".thumb");
+        const auto tagsPath = imagePath + QStringLiteral(".tags");
+        QVERIFY(history.setTags(imagePath, {QStringLiteral("测试标签")}));
+        QVERIFY(QFileInfo::exists(tagsPath));
+        QVERIFY(QFileInfo::exists(thumbnailPath));
+        const auto textPath = history.entries().last().path;
+
+        const auto original = QDir(directory).filePath(QStringLiteral("原文件.txt"));
+        QVERIFY(QFile::copy(textPath, original));
+        auto* mime = new QMimeData;
+        const QList<QUrl> urls{QUrl::fromLocalFile(original)};
+        mime->setUrls(urls);
+        auto* clipboard = QGuiApplication::clipboard();
+        clipboard->setMimeData(mime);
+        history.captureClipboard();
+        QCOMPARE(history.entries().size(), 3);
+
+        QVERIFY(history.removeEntry(imagePath));
+        QVERIFY(!QFileInfo::exists(imagePath) && !QFileInfo::exists(thumbnailPath));
+        QVERIFY(!QFileInfo::exists(tagsPath));
+        QCOMPARE(ClipboardHistory(directory).entries().size(), 2);
+        QCOMPARE(clipboard->mimeData()->urls(), urls);
+
+        history.recordImage(image);
+        QVERIFY(history.entries().first().tags.isEmpty());
+        QVERIFY(history.setTags(imagePath, {QStringLiteral("待清空标签")}));
+        QVERIFY(QFileInfo::exists(thumbnailPath));
+        const auto unindexed = QDir(directory).filePath(QString(64, QLatin1Char('a')) + QStringLiteral(".txt"));
+        QVERIFY(QFile::copy(textPath, unindexed));
+        QVERIFY(history.clearHistory());
+        QVERIFY(history.isEmpty() && ClipboardHistory(directory).isEmpty());
+        QVERIFY(!QFileInfo::exists(unindexed) && !QFileInfo::exists(thumbnailPath));
+        QVERIFY(!QFileInfo::exists(tagsPath));
+        QVERIFY(QFileInfo::exists(original));
+        QCOMPARE(clipboard->mimeData()->urls(), urls);
+    }
+    void filtersCaptureHistoryByFileNameAndLocalDate()
+    {
+        const QDate date(2026, 12, 2);
+        QSettings settings;
+        settings.beginGroup(QStringLiteral("history/files"));
+        const auto add = [&](const QString& key, const QString& path, QDate day, QTime time) {
+            settings.setValue(key, QVariantMap{{QStringLiteral("path"), path},
+                {QStringLiteral("savedAt"), QDateTime(day, time).toUTC()}});
+        };
+        add(QStringLiteral("early"), QStringLiteral("/shots/Work-early.png"), date, QTime(0, 0));
+        add(QStringLiteral("late"), QStringLiteral("/shots/work-late.png"), date, QTime(23, 59));
+        add(QStringLiteral("past"), QStringLiteral("/work/older.png"), date.addDays(-1), QTime(23, 59));
+        QCOMPARE(savedCaptures().size(), 3);
+        const auto matches = savedCaptures({QStringLiteral(" WORK "), date, date});
+        QCOMPARE(matches.size(), 2);
+        QCOMPARE(matches.first().path, QStringLiteral("/shots/work-late.png"));
+        QCOMPARE(matches.last().path, QStringLiteral("/shots/Work-early.png"));
+        QCOMPARE(savedCaptures({QStringLiteral("work"), {}, {}}).size(), 2);
+        QVERIFY(savedCaptures({{}, date.addDays(1), {}}).isEmpty());
+    }
+    void discoversUnindexedMediaOnlyInConfiguredOutputs()
+    {
+        using Kind = CaptureOutputKind;
+        const auto root = temp_.filePath(QStringLiteral("history-output"));
+        const auto nested = QDir(root).filePath(QStringLiteral("sub"));
+        QVERIFY(QDir().mkpath(nested));
+        const auto indexed = QDir(nested).filePath(QStringLiteral("indexed.png"));
+        const auto image = QDir(nested).filePath(QStringLiteral("other.JPG"));
+        const auto movie = QDir(root).filePath(QStringLiteral("other.mp4"));
+        const auto text = QDir(root).filePath(QStringLiteral("metadata.txt"));
+        for (const auto& path : {indexed, image, movie, text}) {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+        }
+        recordSavedCapture(indexed, QSize(12, 9), true);
+        QVERIFY(otherCaptures().isEmpty());
+        CapturePreferences preferences;
+        preferences.output(Kind::Screenshot).directory = root;
+        preferences.output(Kind::Recording).directory = nested;
+        QVERIFY(preferences.save());
+        QVERIFY(setCaptureHistoryTags(image, {QStringLiteral(" Project "), QStringLiteral("project")}));
+        const auto other = otherCaptures();
+        QCOMPARE(other.size(), 2);
+        const auto shot = std::ranges::find(other, image, &SavedCapture::path);
+        const auto video = std::ranges::find(other, movie, &SavedCapture::path);
+        QVERIFY(shot != other.end() && video != other.end());
+        QCOMPARE(shot->kind, Kind::Screenshot);
+        QCOMPARE(video->kind, Kind::Recording);
+        QCOMPARE(shot->tags, QStringList{QStringLiteral("Project")});
+        const CaptureHistoryFilter filter{.fileName = QStringLiteral("project"), .tag = QStringLiteral("PROJECT")};
+        QVERIFY(filter.matches(*shot));
+        QVERIFY(!filter.matches(*video));
+        QVERIFY(!trashCaptureHistoryFile(nested));
+        QVERIFY(QFileInfo::exists(indexed));
+    }
+};
+
+} // namespace
+
+QTEST_MAIN(CoreConfigHistoryTests)
+#include "config_history_tests.moc"
