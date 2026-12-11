@@ -101,7 +101,11 @@ target_link_libraries(zisnap_platform PUBLIC zisnap_core)
 
 add_library(zisnap_ui STATIC
     src/ui/capture/capture_session.cpp
+    src/ui/editor/image_editor_window.cpp
     src/ui/editor/image_workspace.cpp
+    src/ui/editor/long_capture_review.cpp
+    src/ui/editor/pinned_image_window.cpp
+    src/ui/editor/workspace_picture.cpp
     src/ui/capture/long_capture.cpp
     src/ui/overlay/region_overlay.cpp
     src/ui/settings/settings_window.cpp

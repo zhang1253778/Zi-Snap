@@ -1,0 +1,77 @@
+#pragma once
+
+#include "imaging/image_edit_document.h"
+
+#include <QList>
+#include <QPointer>
+#include <QRect>
+#include <QRectF>
+#include <QSize>
+#include <QTimer>
+#include <QWidget>
+
+#include <optional>
+
+class AnnotationCanvas;
+class CaptureOcrView;
+class QFrame;
+class QWheelEvent;
+class WorkspacePicture;
+
+class PinnedImageWindow final : public QWidget
+{
+public:
+    static void open(QImage image, QRectF screenRegion);
+
+    PinnedImageWindow(ImageEditDocument document, QRectF screenRegion);
+    ~PinnedImageWindow() override;
+
+protected:
+    void closeEvent(QCloseEvent* event) override;
+    void contextMenuEvent(QContextMenuEvent* event) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
+private:
+    bool handlePictureEvent(QEvent* event);
+    Qt::Edges pinEdgeAt(QPointF pos) const;
+    void showPinPill(const QString& text);
+    template <typename Op>
+    void transformPin(Op operation);
+    void setPinEditing(bool editing, bool commit);
+    void placePinEditBars();
+    void startPinOcr();
+    bool dismissPinOcr();
+    void placePin(QPoint position, QRect work);
+    void toggleThumbnail(QPoint anchor);
+    void setPinFocus(bool enabled);
+    void leavePinFocus();
+    void setPinOnTop(bool enabled);
+    void setCropZoomMode(bool crop);
+    bool zoomPin(const QWheelEvent& wheel);
+    void refreshPin();
+    QImage renderedImage();
+    void copy();
+    void save();
+
+    ImageEditDocument document_;
+    WorkspacePicture* picture_;
+    AnnotationCanvas* canvas_ = nullptr;
+    QSize baseSize_;
+    QPoint dragOffset_;
+    qreal zoom_ = 1;
+    qreal cropZoom_ = 1;
+    std::optional<QRect> thumbnailRestore_;
+    bool cropZoomMode_ = false;
+    bool opacityWheel_ = false;
+    bool pinEditing_ = false;
+    Qt::Edges pinResizeEdges_;
+    QPoint pinResizeOrigin_;
+    qreal pinResizeStartZoom_ = 1.0;
+    QRect pinResizeStartRect_;
+    QTimer pinStatusTimer_;
+    QPointer<QFrame> pinEditBar_;
+    QPointer<QFrame> pinEditOptions_;
+    QPointer<CaptureOcrView> pinOcr_;
+    inline static PinnedImageWindow* focusedPin_ = nullptr;
+    QList<QPointer<QWidget>> hiddenPins_;
+};
