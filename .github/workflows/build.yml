@@ -145,24 +145,28 @@ jobs:
         with:
           name: Zi-Snap-macos-arm64.dmg
           path: dist
+          skip-decompress: true
 
       - name: Download macOS zip
         uses: actions/download-artifact@v8
         with:
           name: Zi-Snap-macos-arm64.zip
           path: dist
+          skip-decompress: true
 
       - name: Download Windows installer
         uses: actions/download-artifact@v8
         with:
           name: Zi-Snap-windows-x64-setup.exe
           path: dist
+          skip-decompress: true
 
       - name: Download Windows zip
         uses: actions/download-artifact@v8
         with:
           name: Zi-Snap-windows-x64.zip
           path: dist
+          skip-decompress: true
 
       - name: Generate checksums
         working-directory: dist
