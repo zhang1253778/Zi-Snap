@@ -11,6 +11,7 @@
 #include "theme/snowair_icons.h"
 #include "theme/theme_manager.h"
 
+#include <QFileDialog>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>

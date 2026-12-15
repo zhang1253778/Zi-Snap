@@ -313,7 +313,9 @@ private:
     {
         const auto seconds = controller_.recordingElapsedMs() / 1000;
         duration_->setText(QStringLiteral("%1:%2:%3")
-            .arg(seconds / 3600, 2, 10, u'0').arg(seconds / 60 % 60, 2, 10, u'0').arg(seconds % 60, 2, 10, u'0'));
+            .arg(seconds / 3600, 2, 10, QLatin1Char('0'))
+            .arg(seconds / 60 % 60, 2, 10, QLatin1Char('0'))
+            .arg(seconds % 60, 2, 10, QLatin1Char('0')));
     }
 
     void render()

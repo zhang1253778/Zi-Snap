@@ -17,6 +17,7 @@
 
 #include <QCloseEvent>
 #include <QCursor>
+#include <QFileDialog>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QKeyEvent>

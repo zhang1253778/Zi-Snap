@@ -4,6 +4,9 @@
 
 #include <QWidget>
 
+#include <functional>
+
+class QCheckBox;
 class QComboBox;
 class QLabel;
 class QPlainTextEdit;
@@ -16,7 +19,8 @@ class QVBoxLayout;
 class QuickTranslationPage final : public QWidget
 {
 public:
-    QuickTranslationPage(ThemeManager& themes, std::function<void()> openSettings, QWidget* parent);
+    QuickTranslationPage(ThemeManager& themes, std::function<void()> openSettings,
+                         std::function<void(bool)> onAutoNewSessionChanged, QWidget* parent);
     void focusInput();
 
 protected:
@@ -26,6 +30,7 @@ protected:
 private:
     struct Bubble { QLabel* text; QPushButton* copy; };
 
+    void clearSession();
     void refreshOptions();
     void saveLanguages();
     void submit();
@@ -35,9 +40,12 @@ private:
 
     ThemeManager& themes_;
     TranslationService translation_;
+    std::function<void(bool)> onAutoNewSessionChanged_;
     QComboBox* source_;
     QComboBox* target_;
     QPushButton* swap_;
+    QCheckBox* autoNewSession_;
+    QPushButton* newSession_;
     QScrollArea* scroll_;
     QStackedWidget* content_;
     QVBoxLayout* messages_;

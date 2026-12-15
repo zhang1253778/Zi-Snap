@@ -69,8 +69,11 @@ void fitBubble(QLabel& bubble, int pageWidth)
 
 } // namespace
 
-QuickTranslationPage::QuickTranslationPage(ThemeManager& themes, std::function<void()> openSettings, QWidget* parent)
-    : QWidget(parent), themes_(themes), source_(new SettingsComboBox), target_(new SettingsComboBox), swap_(new QPushButton),
+QuickTranslationPage::QuickTranslationPage(ThemeManager& themes, std::function<void()> openSettings,
+                                           std::function<void(bool)> onAutoNewSessionChanged, QWidget* parent)
+    : QWidget(parent), themes_(themes), onAutoNewSessionChanged_(std::move(onAutoNewSessionChanged)),
+      source_(new SettingsComboBox), target_(new SettingsComboBox), swap_(new QPushButton),
+      autoNewSession_(new SettingsToggle(themes)), newSession_(new QPushButton(QStringLiteral("新建会话"))),
       scroll_(new QScrollArea), content_(new QStackedWidget), input_(new TranslationInput([this] { submit(); })),
       provider_(new QLabel), inputStatus_(new QLabel), send_(new QPushButton)
 {
@@ -80,27 +83,48 @@ QuickTranslationPage::QuickTranslationPage(ThemeManager& themes, std::function<v
     layout->setSpacing(14);
 
     auto* languages = new QHBoxLayout;
-    languages->setSpacing(7);
+    languages->setSpacing(6);
     source_->setObjectName(QStringLiteral("quickSourceLanguage"));
     source_->setAccessibleName(QStringLiteral("源语言"));
     target_->setObjectName(QStringLiteral("quickTargetLanguage"));
     target_->setAccessibleName(QStringLiteral("目标语言"));
     for (auto* box : {source_, target_}) {
-        box->setFixedSize(128, 34);
+        box->setFixedSize(116, 34);
     }
     for (const auto& language : TranslationService::sourceLanguages()) source_->addItem(language.name, language.code);
     swap_->setObjectName(QStringLiteral("quickSwapLanguages"));
     swap_->setToolTip(QStringLiteral("交换语言"));
     swap_->setAccessibleName(swap_->toolTip());
-    swap_->setFixedSize(32, 32);
+    swap_->setCursor(Qt::PointingHandCursor);
+    swap_->setFixedSize(30, 30);
     themes_.bindIcon(swap_, SnowAirIcon::Swap, 18);
     languages->addWidget(source_);
     languages->addWidget(swap_);
     languages->addWidget(target_);
     languages->addStretch();
+
+    auto* autoLabel = new QLabel(QStringLiteral("自动新会话"));
+    autoLabel->setObjectName(QStringLiteral("quickAutoNewSessionLabel"));
+    autoLabel->setToolTip(QStringLiteral("每次打开快捷翻译时自动清空上次记录并开始新会话"));
+    autoLabel->setBuddy(autoNewSession_);
+    autoNewSession_->setObjectName(QStringLiteral("quickTranslateNewSession"));
+    autoNewSession_->setAccessibleName(QStringLiteral("每次打开自动新建会话"));
+    autoNewSession_->setToolTip(autoLabel->toolTip());
+    autoNewSession_->setCursor(Qt::PointingHandCursor);
+    languages->addWidget(autoLabel);
+    languages->addWidget(autoNewSession_);
+
+    newSession_->setObjectName(QStringLiteral("quickNewSession"));
+    newSession_->setAccessibleName(QStringLiteral("新建会话"));
+    newSession_->setToolTip(QStringLiteral("清空当前记录并开始新会话"));
+    newSession_->setCursor(Qt::PointingHandCursor);
+    themes_.bindIcon(newSession_, SnowAirIcon::Add, 16, ThemeManager::IconRole::Secondary);
+    languages->addWidget(newSession_);
+
     auto* settings = new QPushButton(QStringLiteral("设置"));
     settings->setObjectName(QStringLiteral("quickTranslationSettings"));
     settings->setAccessibleName(QStringLiteral("翻译服务设置"));
+    settings->setCursor(Qt::PointingHandCursor);
     themes_.bindIcon(settings, SnowAirIcon::Function, 16, ThemeManager::IconRole::Secondary);
     languages->addWidget(settings);
     layout->addLayout(languages);
@@ -153,6 +177,16 @@ QuickTranslationPage::QuickTranslationPage(ThemeManager& themes, std::function<v
     layout->addWidget(composer);
 
     connect(settings, &QPushButton::clicked, this, std::move(openSettings));
+    connect(newSession_, &QPushButton::clicked, this, &QuickTranslationPage::clearSession);
+    connect(autoNewSession_, &QCheckBox::toggled, this, [this](bool enabled) {
+        if (onAutoNewSessionChanged_) {
+            onAutoNewSessionChanged_(enabled);
+            return;
+        }
+        auto prefs = CapturePreferences::load();
+        prefs.quickTranslateNewSession = enabled;
+        prefs.save();
+    });
     connect(source_, &QComboBox::currentIndexChanged, this, &QuickTranslationPage::saveLanguages);
     connect(target_, &QComboBox::currentIndexChanged, this, &QuickTranslationPage::saveLanguages);
     connect(swap_, &QPushButton::clicked, this, [this] {
@@ -180,15 +214,23 @@ void QuickTranslationPage::showEvent(QShowEvent* event)
 {
     QWidget::showEvent(event);
     if (!busy_ && CapturePreferences::current().quickTranslateNewSession) {
-        while (auto* item = messages_->takeAt(0)) {
-            delete item->widget();
-            delete item;
-        }
-        bubbles_.clear();
-        content_->setCurrentIndex(0);
-        input_->clear();
+        clearSession();
     }
     refreshOptions();
+    focusInput();
+}
+
+void QuickTranslationPage::clearSession()
+{
+    if (busy_) return;
+    while (auto* item = messages_->takeAt(0)) {
+        delete item->widget();
+        delete item;
+    }
+    bubbles_.clear();
+    content_->setCurrentIndex(0);
+    input_->clear();
+    updateSend();
     focusInput();
 }
 
@@ -211,6 +253,10 @@ void QuickTranslationPage::refreshOptions()
     target_->setCurrentIndex(target_->findData(settings.quickTarget));
     swap_->setEnabled(settings.quickTarget != QStringLiteral("auto") && settings.quickSource != settings.quickTarget);
     provider_->setText(TranslationService::providerName(settings.provider));
+    {
+        const QSignalBlocker blockToggle(autoNewSession_);
+        autoNewSession_->setChecked(CapturePreferences::current().quickTranslateNewSession);
+    }
     updateSend();
 }
 
@@ -301,6 +347,7 @@ void QuickTranslationPage::updateSend()
 {
     const auto len = input_->toPlainText().size();
     send_->setEnabled(!busy_ && !input_->toPlainText().trimmed().isEmpty());
+    newSession_->setEnabled(!busy_ && (!bubbles_.isEmpty() || len > 0));
     inputStatus_->setText(len > 0 ? QStringLiteral("%1 / 5000").arg(len)
                                   : QStringLiteral("回车发送 · Shift+回车换行"));
 }

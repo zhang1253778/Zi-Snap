@@ -105,8 +105,8 @@ private slots:
         const auto result = QStringLiteral("こんにちは！");
         TranslationFixture server(result);
         QVERIFY(server.listen(QHostAddress::LocalHost));
-        SettingsWindow window(themes_, clipboardHistory_, {}, [](const CapturePreferences&, SettingsWindow::Change) {
-            return SettingsWindow::ApplyResult{};
+        SettingsWindow window(themes_, clipboardHistory_, {}, [](const CapturePreferences& next, SettingsWindow::Change) {
+            return SettingsWindow::ApplyResult{next.save() ? QString{} : QStringLiteral("save failed")};
         }, [](ActionId) {}, [](bool) {});
         window.show();
         window.activateWindow();
@@ -177,6 +177,19 @@ private slots:
         QVERIFY(copy && copy->isVisible());
         copy->click();
         QCOMPARE(QApplication::clipboard()->text(), result);
+
+        // Quick translation header hosts both manual new-session button and auto-new-session toggle;
+        // dictionary mode toggle is removed from settings.
+        QVERIFY(!window.findChild<QCheckBox*>(QStringLiteral("dictionaryMode")));
+        auto* newSession = page->findChild<QPushButton*>(QStringLiteral("quickNewSession"));
+        auto* autoNew = page->findChild<QCheckBox*>(QStringLiteral("quickTranslateNewSession"));
+        QVERIFY(newSession && newSession->isEnabled() && autoNew && !autoNew->isChecked());
+        newSession->click();
+        QVERIFY(!page->findChild<QLabel*>(QStringLiteral("quickOriginalBubble")));
+        QVERIFY(!newSession->isEnabled());
+        autoNew->click();
+        QVERIFY(autoNew->isChecked());
+        QVERIFY(CapturePreferences::load().quickTranslateNewSession);
     }
 
     void testsAndSavesTheOpenAiConfiguration()
@@ -186,8 +199,8 @@ private slots:
         TranslationFixture server(QJsonObject{{QStringLiteral("choices"), QJsonArray{choice}}}, false,
                                   TranslationFixture::Format::OpenAI);
         QVERIFY(server.listen(QHostAddress::LocalHost));
-        SettingsWindow window(themes_, clipboardHistory_, {}, [](const CapturePreferences&, SettingsWindow::Change) {
-            return SettingsWindow::ApplyResult{};
+        SettingsWindow window(themes_, clipboardHistory_, {}, [](const CapturePreferences& next, SettingsWindow::Change) {
+            return SettingsWindow::ApplyResult{next.save() ? QString{} : QStringLiteral("save failed")};
         }, [](ActionId) {}, [](bool) {});
         window.show();
         window.selectTranslationSettings();
@@ -199,6 +212,8 @@ private slots:
         auto* test = window.findChild<QPushButton*>(QStringLiteral("testOpenAiTranslation"));
         auto* save = window.findChild<QPushButton*>(QStringLiteral("saveTranslationSettings"));
         QVERIFY(provider && endpoint && model && key && prompt && test && save);
+        QVERIFY(test->minimumHeight() >= 32 && save->minimumHeight() >= 32);
+        QCOMPARE(save->property("buttonVariant").toString(), QStringLiteral("primary"));
         provider->setCurrentIndex(provider->findData(int(TranslationService::Provider::OpenAI)));
         QVERIFY(test->isVisible() && prompt->isVisible());
         const auto url = server.endpoint().replace(QStringLiteral("/translate"), QStringLiteral("/v1/chat/completions"));
@@ -718,8 +733,8 @@ private slots:
 
     void pluginsAboutAndDictionaryPopoverWorkCleanly()
     {
-        SettingsWindow window(themes_, clipboardHistory_, {}, [](const CapturePreferences&, SettingsWindow::Change) {
-            return SettingsWindow::ApplyResult{};
+        SettingsWindow window(themes_, clipboardHistory_, {}, [](const CapturePreferences& next, SettingsWindow::Change) {
+            return SettingsWindow::ApplyResult{next.save() ? QString{} : QStringLiteral("save failed")};
         }, [](ActionId) {}, [](bool) {});
         window.show();
         QVERIFY(window.findChildren<QLabel*>(QStringLiteral("settingUnavailable")).isEmpty());

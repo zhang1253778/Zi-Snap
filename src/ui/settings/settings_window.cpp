@@ -189,7 +189,12 @@ SettingsWindow::SettingsWindow(ThemeManager& themes, ClipboardHistory& clipboard
 
     buildGlobalShortcuts();
 
-    quickTranslation_ = new QuickTranslationPage(themes, [this] { selectTranslationSettings(); }, pages_);
+    quickTranslation_ = new QuickTranslationPage(themes, [this] { selectTranslationSettings(); },
+        [this](bool enabled) {
+            auto next = preferences_;
+            next.quickTranslateNewSession = enabled;
+            apply(next);
+        }, pages_);
     pages_->addWidget(quickTranslation_);
 
     buildSystemKeys();

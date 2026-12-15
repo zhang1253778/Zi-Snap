@@ -288,6 +288,22 @@ QString buildSettingsQss()
         #settingsWindow QPushButton#toolbarThemeChoice:hover { background: {{outlineHover}}; }
         #settingsWindow QPushButton#toolbarThemeChoice:checked { border: 1px solid {{accent}}; }
         #settingsWindow QFrame#settingsDivider { background: {{border}}; }
+        #settingsWindow QFrame#translationConfigCard {
+            border: 1px solid {{border}}; border-radius: 14px; background: {{card}};
+        }
+        #settingsWindow QLabel#translationFieldLabel { color: {{secondary}}; font-size: 12px; }
+        #settingsWindow QFrame#translationConfigCard QLineEdit,
+        #settingsWindow QFrame#translationConfigCard QPlainTextEdit {
+            background: {{surface}}; color: {{foreground}}; border: 1px solid {{border}};
+            border-radius: 8px; padding: 6px 10px; font-size: 13px;
+        }
+        #settingsWindow QFrame#translationConfigCard QLineEdit:focus,
+        #settingsWindow QFrame#translationConfigCard QPlainTextEdit:focus {
+            border-color: {{secondary}}; background: {{card}};
+        }
+        #settingsWindow QLabel#translationStatus { color: {{secondary}}; font-size: 12px; }
+        #settingsWindow QLabel#translationStatus[statusTone="ok"] { color: {{successFg}}; }
+        #settingsWindow QLabel#translationStatus[statusTone="error"] { color: {{warning}}; }
         #settingsWindow QLabel#pluginTitle, #settingsWindow QLabel#featureFieldLabel { font-size: 13px; }
         #settingsWindow QLabel#pluginStatus, #settingsWindow QLabel#historyDirectoryPath { font-size: 12px; color: {{secondary}}; }
         #settingsWindow QLabel#aboutVersionBadge {
@@ -441,6 +457,7 @@ QString buildTranslationQss()
         }
         #quickTranslation QPlainTextEdit#quickTranslationInput { background: transparent; border: 0; font-size: 13px; }
         #quickTranslation QLabel#quickTranslationProviderLabel { color: {{secondary}}; font-size: 12px; }
+        #quickTranslation QLabel#quickAutoNewSessionLabel { color: {{secondary}}; font-size: 12px; }
         #quickTranslation QLabel#quickTranslationInputStatus { color: {{secondary}}; font-size: 11px; }
         #quickTranslation QPushButton#quickTranslationSend { border-radius: 18px; background: #0fdc78; padding: 0; }
         #quickTranslation QPushButton#quickTranslationSend:hover, #quickTranslation QPushButton#quickTranslationSend:focus {

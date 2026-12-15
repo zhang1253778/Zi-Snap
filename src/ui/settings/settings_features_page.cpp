@@ -22,6 +22,7 @@
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSpinBox>
+#include <QStyle>
 #include <QTabBar>
 #include <QVBoxLayout>
 #include <QtConcurrentRun>
@@ -190,29 +191,58 @@ void SettingsWindow::buildOcrSettings(QVBoxLayout& page)
 void SettingsWindow::buildTranslationSettings(QVBoxLayout& features)
 {
     using Provider = TranslationService::Provider;
-    const auto saved = TranslationService::loadSettings();
     translationSettingsAnchor_ = label(QStringLiteral("翻译"), "secondary");
     features.addWidget(translationSettingsAnchor_);
 
+    auto* card = new QFrame;
+    card->setObjectName(QStringLiteral("translationConfigCard"));
+    auto* cardLayout = new QVBoxLayout(card);
+    cardLayout->setContentsMargins(18, 16, 18, 16);
+    cardLayout->setSpacing(14);
+
+    const auto formField = [](const QString& title, QWidget* field) {
+        auto* box = new QWidget;
+        auto* column = new QVBoxLayout(box);
+        column->setContentsMargins(0, 0, 0, 0);
+        column->setSpacing(6);
+        auto* caption = new QLabel(title, box);
+        caption->setObjectName(QStringLiteral("translationFieldLabel"));
+        caption->setBuddy(field);
+        field->setAccessibleName(title);
+        column->addWidget(caption);
+        column->addWidget(field);
+        return box;
+    };
+
     auto* provider = new SettingsComboBox;
     provider->setObjectName(QStringLiteral("translationProvider"));
+    provider->setMinimumHeight(34);
     for (const auto& entry : TranslationService::providers()) provider->addItem(entry.name, int(entry.provider));
     const auto languageBox = [](const char* name, const auto& languages) {
         auto* box = new SettingsComboBox;
         box->setObjectName(QString::fromLatin1(name));
+        box->setMinimumHeight(34);
         for (const auto& entry : languages) box->addItem(entry.name, entry.code);
         return box;
     };
     auto* target = languageBox("translationDefaultLanguage", TranslationService::targetLanguages());
     auto* source = languageBox("screenshotTranslationSource", TranslationService::sourceLanguages());
-    auto* options = new QGridLayout;
-    options->setSpacing(10);
-    options->setColumnStretch(0, 1);
-    options->setColumnStretch(1, 1);
-    options->addWidget(featureField(QStringLiteral("翻译服务"), provider), 0, 0, 1, 2);
-    options->addWidget(featureField(QStringLiteral("截图原文语言"), source), 1, 0);
-    options->addWidget(featureField(QStringLiteral("截图目标语言"), target), 1, 1);
-    features.addLayout(options);
+
+    auto* baseGrid = new QGridLayout;
+    baseGrid->setContentsMargins(0, 0, 0, 0);
+    baseGrid->setHorizontalSpacing(12);
+    baseGrid->setVerticalSpacing(12);
+    baseGrid->setColumnStretch(0, 1);
+    baseGrid->setColumnStretch(1, 1);
+    baseGrid->addWidget(formField(QStringLiteral("翻译服务"), provider), 0, 0, 1, 2);
+    baseGrid->addWidget(formField(QStringLiteral("截图原文语言"), source), 1, 0);
+    baseGrid->addWidget(formField(QStringLiteral("截图目标语言"), target), 1, 1);
+    cardLayout->addLayout(baseGrid);
+
+    auto* providerDivider = new QFrame(card);
+    providerDivider->setObjectName(QStringLiteral("settingsDivider"));
+    providerDivider->setFixedHeight(1);
+    cardLayout->addWidget(providerDivider);
 
     struct CustomControls {
         QWidget* panel;
@@ -220,24 +250,33 @@ void SettingsWindow::buildTranslationSettings(QVBoxLayout& features)
         QLineEdit* endpoint;
         QLineEdit* key;
     };
-    const auto customControls = [&](const char* name, const char* endpointName, const char* keyName, const QString& example) {
-        auto* panel = new QWidget;
+    const auto customControls = [&](const char* name, const char* endpointName, const char* keyName,
+                                    const QString& example, bool fullWidthEndpoint) {
+        auto* panel = new QWidget(card);
         panel->setObjectName(QString::fromLatin1(name));
         auto* fields = new QGridLayout(panel);
         fields->setContentsMargins(0, 0, 0, 0);
-        fields->setSpacing(10);
+        fields->setHorizontalSpacing(12);
+        fields->setVerticalSpacing(12);
         fields->setColumnStretch(0, 1);
         fields->setColumnStretch(1, 1);
-        auto* endpoint = new QLineEdit;
+        auto* endpoint = new QLineEdit(panel);
         endpoint->setObjectName(QString::fromLatin1(endpointName));
+        endpoint->setMinimumHeight(34);
         endpoint->setPlaceholderText(example);
-        fields->addWidget(featureField(QStringLiteral("服务接口"), endpoint), 0, 0);
-        auto* key = new QLineEdit;
+        auto* key = new QLineEdit(panel);
         key->setObjectName(QString::fromLatin1(keyName));
+        key->setMinimumHeight(34);
         key->setEchoMode(QLineEdit::Password);
         key->setPlaceholderText(QStringLiteral("服务需要时输入"));
-        fields->addWidget(featureField(QStringLiteral("API 密钥"), key), 0, 1);
-        features.addWidget(panel);
+        if (fullWidthEndpoint) {
+            fields->addWidget(formField(QStringLiteral("服务接口"), endpoint), 0, 0, 1, 2);
+            fields->addWidget(formField(QStringLiteral("API 密钥"), key), 1, 1);
+        } else {
+            fields->addWidget(formField(QStringLiteral("服务接口"), endpoint), 0, 0);
+            fields->addWidget(formField(QStringLiteral("API 密钥"), key), 0, 1);
+        }
+        cardLayout->addWidget(panel);
         connect(endpoint, &QLineEdit::textEdited, key, [key] {
             key->clear();
             key->setModified(false);
@@ -248,40 +287,62 @@ void SettingsWindow::buildTranslationSettings(QVBoxLayout& features)
         return CustomControls{panel, fields, endpoint, key};
     };
     const auto libre = customControls("customTranslationOptions", "translationEndpoint", "translationApiKey",
-                                      QStringLiteral("https://服务地址/translate"));
+                                      QStringLiteral("https://服务地址/translate"), false);
     const auto openAi = customControls("openAiTranslationOptions", "openAiTranslationEndpoint", "openAiTranslationApiKey",
-                                       QStringLiteral("https://api.openai.com/v1/chat/completions"));
-    auto* model = new QLineEdit;
+                                       QStringLiteral("https://api.openai.com/v1/chat/completions"), true);
+    auto* model = new QLineEdit(openAi.panel);
     model->setObjectName(QStringLiteral("openAiTranslationModel"));
-    openAi.fields->addWidget(featureField(QStringLiteral("模型 ID"), model), 1, 0, 1, 2);
-    auto* prompt = new QPlainTextEdit;
+    model->setMinimumHeight(34);
+    model->setPlaceholderText(QStringLiteral("例如：gpt-4o-mini / qwen-plus"));
+    openAi.fields->addWidget(formField(QStringLiteral("模型 ID"), model), 1, 0);
+    auto* prompt = new QPlainTextEdit(openAi.panel);
     prompt->setObjectName(QStringLiteral("openAiTranslationPrompt"));
     prompt->setPlaceholderText(QStringLiteral("例如：保留产品名，workspace 统一译为「工作区」。"));
-    prompt->setFixedHeight(72);
-    openAi.fields->addWidget(featureField(QStringLiteral("翻译偏好（可选）"), prompt), 2, 0, 1, 2);
+    prompt->setFixedHeight(68);
+    openAi.fields->addWidget(formField(QStringLiteral("翻译偏好（可选）"), prompt), 2, 0, 1, 2);
 
-    auto* behavior = optionGrid(features);
-    option(*behavior, QStringLiteral("打开时新建会话"), preferenceToggle(themes_, "quickTranslateNewSession", &CapturePreferences::quickTranslateNewSession));
-    option(*behavior, QStringLiteral("词典模式"), preferenceToggle(themes_, "dictionaryMode", &CapturePreferences::dictionaryMode),
-        QStringLiteral("开启后在 OCR 或截图翻译结果中选中单词时弹出轻量词典释义气泡。"));
+    auto* footerDivider = new QFrame(card);
+    footerDivider->setObjectName(QStringLiteral("settingsDivider"));
+    footerDivider->setFixedHeight(1);
+    cardLayout->addWidget(footerDivider);
+
     auto* footer = new QHBoxLayout;
-    auto* status = label({}, "secondary");
+    footer->setContentsMargins(0, 0, 0, 0);
+    footer->setSpacing(8);
+    auto* status = new QLabel(card);
+    status->setObjectName(QStringLiteral("translationStatus"));
     status->setWordWrap(true);
     status->setTextFormat(Qt::PlainText);
     footer->addWidget(status, 1);
-    auto* test = new QPushButton(QStringLiteral("测试翻译"));
+    auto* test = new QPushButton(QStringLiteral("测试翻译"), card);
     test->setObjectName(QStringLiteral("testOpenAiTranslation"));
+    test->setCursor(Qt::PointingHandCursor);
+    test->setMinimumHeight(34);
+    test->setMinimumWidth(88);
     footer->addWidget(test);
-    auto* save = new QPushButton(QStringLiteral("保存翻译设置"));
+    auto* save = new QPushButton(QStringLiteral("保存翻译设置"), card);
     save->setObjectName(QStringLiteral("saveTranslationSettings"));
-    save->setMinimumHeight(32);
+    save->setProperty("buttonVariant", QStringLiteral("primary"));
+    save->setCursor(Qt::PointingHandCursor);
+    save->setMinimumHeight(34);
+    save->setMinimumWidth(112);
     footer->addWidget(save);
-    features.addLayout(footer);
+    cardLayout->addLayout(footer);
+
+    features.addWidget(card);
     features.addSpacing(10);
 
+    const auto setStatus = [status](const QString& text, const char* tone = "") {
+        status->setText(text);
+        status->setProperty("statusTone", QString::fromLatin1(tone));
+        status->style()->unpolish(status);
+        status->style()->polish(status);
+    };
+
     const auto selected = [provider] { return Provider(provider->currentData().toInt()); };
-    const auto updateCustom = [this, libre, openAi, selected, test] {
+    const auto updateCustom = [this, libre, openAi, providerDivider, selected, test] {
         const auto choice = selected();
+        providerDivider->setVisible(choice != Provider::Online);
         libre.panel->setVisible(choice == Provider::LibreTranslate);
         openAi.panel->setVisible(choice == Provider::OpenAI);
         test->setVisible(choice == Provider::OpenAI);
@@ -305,17 +366,17 @@ void SettingsWindow::buildTranslationSettings(QVBoxLayout& features)
         }
         return settings;
     };
-    connect(save, &QPushButton::clicked, this, [this, readSettings, libre, openAi, status] {
+    connect(save, &QPushButton::clicked, this, [this, readSettings, libre, openAi, setStatus] {
         const auto settings = readSettings();
         const auto error = TranslationService::configurationError(settings);
         if (!error.isEmpty()) {
-            status->setText(error);
+            setStatus(error, "error");
             return;
         }
         const auto& controls = settings.provider == Provider::OpenAI ? openAi : libre;
         if (settings.provider != Provider::Online && controls.key->isModified()
             && !saveTranslationKey(settings.activeEndpoint(), controls.key->text().trimmed())) {
-            status->setText(QStringLiteral("无法将 API 密钥保存到系统凭据库。"));
+            setStatus(QStringLiteral("无法将 API 密钥保存到系统凭据库。"), "error");
             return;
         }
         const bool saved = TranslationService::saveSettings(settings);
@@ -323,37 +384,39 @@ void SettingsWindow::buildTranslationSettings(QVBoxLayout& features)
             if (settings.provider != Provider::Online) controls.key->setModified(false);
             updateResetButtons();
         }
-        status->setText(saved ? QStringLiteral("翻译设置已保存。") : QStringLiteral("无法保存翻译设置。"));
+        setStatus(saved ? QStringLiteral("翻译设置已保存。") : QStringLiteral("无法保存翻译设置。"),
+                  saved ? "ok" : "error");
     });
-    connect(test, &QPushButton::clicked, this, [this, test, readSettings, openAi, status] {
+    connect(test, &QPushButton::clicked, this, [this, test, readSettings, openAi, setStatus] {
         auto settings = readSettings();
         const auto error = TranslationService::configurationError(settings);
         if (!error.isEmpty()) {
-            status->setText(error);
+            setStatus(error, "error");
             return;
         }
         settings.quickSource = QStringLiteral("en");
         settings.quickTarget = QStringLiteral("zh");
         const auto key = openAi.key->isModified() ? openAi.key->text().trimmed() : loadTranslationKey(settings.activeEndpoint());
         test->setEnabled(false);
-        status->setText(QStringLiteral("正在测试翻译…"));
+        setStatus(QStringLiteral("正在测试翻译…"));
         auto* service = new TranslationService;
         service->setParent(this);
-        service->requestQuick(settings, QStringLiteral("Hello, world!"), key, [service, test, status](const QString& text, const QString& error) {
+        service->requestQuick(settings, QStringLiteral("Hello, world!"), key, [service, test, setStatus](const QString& text, const QString& error) {
             service->deleteLater();
             test->setEnabled(true);
-            status->setText(error.isEmpty() ? QStringLiteral("测试译文：%1").arg(text) : error);
+            setStatus(error.isEmpty() ? QStringLiteral("测试成功：%1").arg(text) : error,
+                      error.isEmpty() ? "ok" : "error");
         });
     });
-    connect(provider, &QComboBox::currentIndexChanged, this, [this, selected, updateCustom, status] {
+    connect(provider, &QComboBox::currentIndexChanged, this, [this, selected, updateCustom, setStatus] {
         auto settings = TranslationService::loadSettings();
         settings.provider = selected();
         if (!TranslationService::saveSettings(settings)) showMessage(QStringLiteral("无法保存翻译服务设置。"));
         updateCustom();
-        status->clear();
+        setStatus({});
         updateResetButtons();
     });
-    restoreTranslationControls_ = [provider, libre, openAi, model, prompt, target, source, status, updateCustom] {
+    restoreTranslationControls_ = [provider, libre, openAi, model, prompt, target, source, setStatus, updateCustom] {
         const auto settings = TranslationService::loadSettings();
         const QSignalBlocker guard(provider);
         provider->setCurrentIndex(provider->findData(int(settings.provider)));
@@ -366,7 +429,7 @@ void SettingsWindow::buildTranslationSettings(QVBoxLayout& features)
         target->setCurrentIndex(target->findData(settings.target));
         source->setCurrentIndex(source->findData(settings.screenshotSource));
         updateCustom();
-        status->clear();
+        setStatus({});
     };
     restoreTranslationControls_();
 }
