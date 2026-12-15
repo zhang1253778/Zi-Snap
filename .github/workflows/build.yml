@@ -68,6 +68,15 @@ jobs:
           mkdir -p build/packages
           ditto -c -k --sequesterRsrc "$stage" "build/packages/$ZISNAP_PACKAGE.zip"
 
+          dmg_stage="$RUNNER_TEMP/dmg-stage"
+          rm -rf "$dmg_stage"
+          mkdir -p "$dmg_stage"
+          ditto "$app" "$dmg_stage/ZiSnap.app"
+          ln -s /Applications "$dmg_stage/Applications"
+          cp "$stage/LICENSE" "$stage/NOTICE" "$dmg_stage/"
+          hdiutil create -volname "Zi-Snap" -srcfolder "$dmg_stage" -ov -format UDZO \
+            "build/packages/$ZISNAP_PACKAGE.dmg"
+
       - name: Package and check Windows application
         if: runner.os == 'Windows'
         shell: pwsh
@@ -79,19 +88,47 @@ jobs:
           foreach ($dll in 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll') {
             if (!(Test-Path -PathType Leaf "$stage\bin\$dll")) { throw "Missing packaged runtime $dll" }
           }
+          $origPath = $env:Path
           $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
           Remove-Item Env:QT_PLUGIN_PATH, Env:QT_QPA_PLATFORM_PLUGIN_PATH -ErrorAction SilentlyContinue
           $start = Start-Process -FilePath "$stage\bin\ZiSnap.exe" -ArgumentList '--check-runtime' `
             -WorkingDirectory $stage -PassThru -Wait
+          $env:Path = $origPath
           if ($start.ExitCode -ne 0) { throw "ZiSnap runtime check exited with $($start.ExitCode)" }
 
-          New-Item -ItemType Directory -Force build/packages | Out-Null
-          Compress-Archive -Path "$stage/*" -DestinationPath "build/packages/$env:ZISNAP_PACKAGE.zip"
+          $pkgDir = Join-Path $env:GITHUB_WORKSPACE 'build\packages'
+          New-Item -ItemType Directory -Force $pkgDir | Out-Null
+          Compress-Archive -Path "$stage/*" -DestinationPath "$pkgDir\$env:ZISNAP_PACKAGE.zip"
 
-      - name: Upload package
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+          if (-not $iscc) { $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' }
+          if (!(Test-Path -PathType Leaf $iscc)) { throw "Inno Setup compiler not found at $iscc" }
+          $appVersion = if ($env:GITHUB_REF_NAME -match '^v?(\d+\.\d+\.\d+)') { $Matches[1] } else { '0.1.0' }
+          & $iscc "/DAppVersion=$appVersion" "/DStageDir=$stage" "/DOutputDir=$pkgDir" `
+            "/DOutputBaseName=$env:ZISNAP_PACKAGE-setup" `
+            (Join-Path $env:GITHUB_WORKSPACE 'packaging\windows\zisnap.iss')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload portable zip
         uses: actions/upload-artifact@v7
         with:
           path: build/packages/${{ matrix.package }}.zip
+          archive: false
+          if-no-files-found: error
+
+      - name: Upload macOS dmg
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v7
+        with:
+          path: build/packages/${{ matrix.package }}.dmg
+          archive: false
+          if-no-files-found: error
+
+      - name: Upload Windows installer
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          path: build/packages/${{ matrix.package }}-setup.exe
           archive: false
           if-no-files-found: error
 
@@ -103,13 +140,25 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Download macOS package
+      - name: Download macOS dmg
+        uses: actions/download-artifact@v8
+        with:
+          name: Zi-Snap-macos-arm64.dmg
+          path: dist
+
+      - name: Download macOS zip
         uses: actions/download-artifact@v8
         with:
           name: Zi-Snap-macos-arm64.zip
           path: dist
 
-      - name: Download Windows package
+      - name: Download Windows installer
+        uses: actions/download-artifact@v8
+        with:
+          name: Zi-Snap-windows-x64-setup.exe
+          path: dist
+
+      - name: Download Windows zip
         uses: actions/download-artifact@v8
         with:
           name: Zi-Snap-windows-x64.zip
@@ -117,19 +166,31 @@ jobs:
 
       - name: Generate checksums
         working-directory: dist
-        run: sha256sum Zi-Snap-macos-arm64.zip Zi-Snap-windows-x64.zip > SHA256SUMS.txt
+        run: |
+          sha256sum \
+            Zi-Snap-macos-arm64.dmg \
+            Zi-Snap-macos-arm64.zip \
+            Zi-Snap-windows-x64-setup.exe \
+            Zi-Snap-windows-x64.zip > SHA256SUMS.txt
 
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
+          assets=(
+            dist/Zi-Snap-macos-arm64.dmg
+            dist/Zi-Snap-macos-arm64.zip
+            dist/Zi-Snap-windows-x64-setup.exe
+            dist/Zi-Snap-windows-x64.zip
+            dist/SHA256SUMS.txt
+          )
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/Zi-Snap-macos-arm64.zip dist/Zi-Snap-windows-x64.zip dist/SHA256SUMS.txt --clobber
+            gh release upload "$TAG" "${assets[@]}" --clobber
           else
             flags=(--title "Zi-Snap $TAG" --generate-notes)
             if [[ "$TAG" == *-* ]]; then
               flags+=(--prerelease)
             fi
-            gh release create "$TAG" dist/Zi-Snap-macos-arm64.zip dist/Zi-Snap-windows-x64.zip dist/SHA256SUMS.txt "${flags[@]}"
+            gh release create "$TAG" "${assets[@]}" "${flags[@]}"
           fi
