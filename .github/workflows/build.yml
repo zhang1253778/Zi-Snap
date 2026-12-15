@@ -94,3 +94,42 @@ jobs:
           path: build/packages/${{ matrix.package }}.zip
           archive: false
           if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download macOS package
+        uses: actions/download-artifact@v8
+        with:
+          name: Zi-Snap-macos-arm64.zip
+          path: dist
+
+      - name: Download Windows package
+        uses: actions/download-artifact@v8
+        with:
+          name: Zi-Snap-windows-x64.zip
+          path: dist
+
+      - name: Generate checksums
+        working-directory: dist
+        run: sha256sum Zi-Snap-macos-arm64.zip Zi-Snap-windows-x64.zip > SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/Zi-Snap-macos-arm64.zip dist/Zi-Snap-windows-x64.zip dist/SHA256SUMS.txt --clobber
+          else
+            flags=(--title "Zi-Snap $TAG" --generate-notes)
+            if [[ "$TAG" == *-* ]]; then
+              flags+=(--prerelease)
+            fi
+            gh release create "$TAG" dist/Zi-Snap-macos-arm64.zip dist/Zi-Snap-windows-x64.zip dist/SHA256SUMS.txt "${flags[@]}"
+          fi
