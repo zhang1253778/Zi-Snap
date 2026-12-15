@@ -52,7 +52,7 @@ jobs:
         shell: bash
 
       - name: Test
-        run: ctest --preset "$ZISNAP_PRESET"
+        run: ctest --preset "$ZISNAP_PRESET" --output-on-failure
         shell: bash
 
       - name: Package and check macOS application
