@@ -45,9 +45,8 @@ enum HistoryRange { All, Today, Week, Month, Custom };
 CaptureHistoryPage::CaptureHistoryPage(ThemeManager& themes, ClipboardHistory& clipboard, Category category, QWidget* parent)
     : QWidget(parent), themes_(themes), clipboard_(clipboard), category_(category)
 {
-    static const std::array names{QStringLiteral("allHistory"), QStringLiteral("screenshotHistory"),
-                                  QStringLiteral("recordingHistory"), QStringLiteral("otherHistory"),
-                                  QStringLiteral("clipboardHistory")};
+    static const std::array names{QStringLiteral("screenshotHistory"), QStringLiteral("clipboardHistory"),
+                                  QStringLiteral("recordingHistory")};
     setObjectName(names.at(int(category_)));
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -56,9 +55,9 @@ CaptureHistoryPage::CaptureHistoryPage(ThemeManager& themes, ClipboardHistory& c
     auto* filters = new QHBoxLayout;
     fileName_ = new QLineEdit;
     fileName_->setObjectName(QStringLiteral("historyFilter"));
-    auto placeholder = QStringLiteral("搜索文件名或标签");
-    if (category_ == Category::All) placeholder = QStringLiteral("搜索历史记录");
-    if (category_ == Category::Clipboard) placeholder = QStringLiteral("搜索内容、文件名或标签");
+    const auto placeholder = category_ == Category::Clipboard
+        ? QStringLiteral("搜索内容、文件名或标签")
+        : QStringLiteral("搜索文件名或标签");
     fileName_->setPlaceholderText(placeholder);
     fileName_->setAccessibleName(fileName_->placeholderText());
     fileName_->setClearButtonEnabled(true);
@@ -168,16 +167,7 @@ CaptureHistoryPage::CaptureHistoryPage(ThemeManager& themes, ClipboardHistory& c
     connect(from_, &QDateEdit::dateChanged, this, &CaptureHistoryPage::refresh);
     connect(through_, &QDateEdit::dateChanged, this, &CaptureHistoryPage::refresh);
     connect(tagFilter_, &QComboBox::currentIndexChanged, this, &CaptureHistoryPage::refresh);
-    connect(&directoryScan_, &QFutureWatcher<QList<SavedCapture>>::finished, this, [this] {
-        if (std::exchange(rescanPending_, false)) {
-            directoryScan_.setFuture(QtConcurrent::run(otherCaptures));
-            return;
-        }
-        other_ = directoryScan_.result();
-        refreshTags();
-        refresh();
-    });
-    if (category_ == Category::All || category_ == Category::Clipboard) {
+    if (category_ == Category::Clipboard) {
         connect(&clipboard_, &ClipboardHistory::changed, this, [this] {
             if (!isVisible()) return;
             refreshTags();
@@ -191,14 +181,8 @@ CaptureHistoryPage::CaptureHistoryPage(ThemeManager& themes, ClipboardHistory& c
 void CaptureHistoryPage::reload()
 {
     indexed_.clear();
-    if (category_ == Category::All || category_ == Category::Screenshot) indexed_ = savedCaptures();
-    if (category_ == Category::All || category_ == Category::Recording) {
-        indexed_.append(savedCaptures({}, CaptureOutputKind::Recording));
-    }
-    if (category_ == Category::All || category_ == Category::Other) {
-        if (directoryScan_.isRunning()) rescanPending_ = true;
-        else directoryScan_.setFuture(QtConcurrent::run(otherCaptures));
-    }
+    if (category_ == Category::Screenshot) indexed_ = savedCaptures({}, CaptureOutputKind::Screenshot);
+    else if (category_ == Category::Recording) indexed_ = savedCaptures({}, CaptureOutputKind::Recording);
     refreshTags();
     refresh();
 }
@@ -207,8 +191,7 @@ void CaptureHistoryPage::refreshTags()
 {
     QStringList tags;
     for (const auto& item : indexed_) tags.append(item.tags);
-    for (const auto& item : other_) tags.append(item.tags);
-    if (category_ == Category::All || category_ == Category::Clipboard) tags.append(clipboard_.availableTags());
+    if (category_ == Category::Clipboard) tags.append(clipboard_.availableTags());
     tags = normalizedHistoryTags(tags);
     tags.sort(Qt::CaseInsensitive);
     const auto selected = tagFilter_->currentData().toString();
@@ -239,35 +222,31 @@ void CaptureHistoryPage::refresh()
         filter.through = through_->date();
     }
     const bool valid = range != Custom || filter.from <= filter.through;
-    const bool taggedOverview = category_ == Category::All && !filter.tag.isEmpty();
     QList<Entry> records;
     if (valid) {
         for (const auto& item : indexed_) {
             if (filter.matches(item)) records.append({item});
         }
-        if (category_ == Category::Other || taggedOverview) {
-            for (const auto& item : other_) {
-                if (filter.matches(item)) records.append({item});
-            }
-        }
-        if (category_ == Category::Clipboard || taggedOverview) {
+        if (category_ == Category::Clipboard) {
             for (const auto& clip : clipboard_.entries({filter.fileName, filter.tag, filter.from, filter.through})) {
                 records.append({{.path = clip.path, .savedAt = clip.copiedAt, .tags = clip.tags}, clip});
             }
         }
         std::ranges::stable_sort(records, std::greater{}, [](const auto& entry) { return entry.media.savedAt; });
     }
-    clear_->setEnabled(!indexed_.isEmpty() || (category_ == Category::Other && !other_.isEmpty())
-                       || ((category_ == Category::All || category_ == Category::Clipboard) && !clipboard_.isEmpty()));
+    clear_->setEnabled(category_ == Category::Clipboard ? !clipboard_.isEmpty() : !indexed_.isEmpty());
     auto message = QStringLiteral("未找到符合筛选条件的记录。");
     if (!valid) message = QStringLiteral("起始日期不能晚于结束日期。");
     else if (filter.fileName.trimmed().isEmpty() && filter.tag.isEmpty() && range == All) {
-        message = category_ == Category::Other ? QStringLiteral("已设置的输出目录中没有其他图片或视频。")
-                                                : QStringLiteral("还没有已保存的历史记录。");
-        if (category_ == Category::Other && configuredCaptureDirectories().isEmpty()) {
-            message = QStringLiteral("在「功能设置 → 文件输出」设置保存目录后，可在此浏览目录中的其他图片或视频。");
+        if (category_ == Category::Screenshot) {
+            message = QStringLiteral("还没有已保存的截图记录。\n截图后点击「保存图片」，或在「功能设置 → 基本功能 → 截图完成执行」中选择「保存并复制图片」。");
+        } else if (category_ == Category::Recording) {
+            message = QStringLiteral("还没有已保存的录屏记录。");
+        } else {
+            message = CapturePreferences::current().clipboardHistoryEnabled
+                ? QStringLiteral("复制的文字、图片和文件会显示在这里。")
+                : QStringLiteral("开启上方「记录剪贴板」后，新复制的文字、图片和文件会显示在这里。");
         }
-        if (category_ == Category::Clipboard) message = QStringLiteral("复制的文字、图片和文件会显示在这里。");
     }
     empty_->setText(message);
     body_->setCurrentWidget(records.isEmpty() ? static_cast<QWidget*>(empty_) : scroll_);
@@ -440,7 +419,6 @@ void CaptureHistoryPage::confirmRemoval(const QString& question, std::function<b
         const bool removed = remove();
         thumbnailCache_.clear();
         thumbnailCacheOrder_.clear();
-        other_.removeIf([](const auto& item) { return !QFileInfo::exists(item.path); });
         reload();
         status_->setText(removed ? QStringLiteral("历史记录已更新") : QStringLiteral("有记录未能删除，请检查文件权限"));
         status_->show();
@@ -450,33 +428,25 @@ void CaptureHistoryPage::confirmRemoval(const QString& question, std::function<b
 
 void CaptureHistoryPage::clearHistory()
 {
-    auto question = QStringLiteral("清空此分类的历史？对应文件会移到废纸篓。");
-    if (category_ == Category::All) question = QStringLiteral("清空截图、录屏和剪贴板历史？截图和录屏文件会移到废纸篓。");
-    if (category_ == Category::Clipboard) question = QStringLiteral("确定删除所有剪贴板历史记录和图片缓存吗？");
-    const auto media = category_ == Category::Other ? other_ : indexed_;
+    const auto question = category_ == Category::Clipboard
+        ? QStringLiteral("确定删除所有剪贴板历史记录和图片缓存吗？")
+        : QStringLiteral("清空此分类的历史？对应文件会移到废纸篓。");
+    const auto media = indexed_;
     confirmRemoval(question, [this, media] {
         QStringList paths;
         paths.reserve(media.size());
         for (const auto& item : media) paths.append(item.path);
         bool removed = trashCaptureHistoryFiles(paths);
-        if ((category_ == Category::All || category_ == Category::Clipboard) && !clipboard_.clearHistory()) removed = false;
+        if (category_ == Category::Clipboard && !clipboard_.clearHistory()) removed = false;
         return removed;
     });
 }
 
 void CaptureHistoryPage::openOutputDirectory(QWidget& anchor)
 {
-    QStringList directories;
-    if (category_ == Category::Other) {
-        directories = configuredCaptureDirectories();
-    } else {
-        for (const auto kind : CaptureOutput::kinds) {
-            if (category_ == Category::Screenshot && kind != CaptureOutputKind::Screenshot) continue;
-            if (category_ == Category::Recording && kind != CaptureOutputKind::Recording) continue;
-            directories.append(captureDirectory(kind, CapturePreferences::currentOutput(kind)));
-        }
-    }
-    openDirectories(directories, anchor);
+    if (category_ == Category::Clipboard) return;
+    const auto kind = category_ == Category::Recording ? CaptureOutputKind::Recording : CaptureOutputKind::Screenshot;
+    openDirectories({captureDirectory(kind, CapturePreferences::currentOutput(kind))}, anchor);
 }
 
 void CaptureHistoryPage::openDirectories(QStringList directories, QWidget& anchor)

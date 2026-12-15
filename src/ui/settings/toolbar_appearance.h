@@ -15,7 +15,7 @@ class ToolbarAppearance final : public QWidget
 {
 public:
     ToolbarAppearance(ThemeManager& themes, std::function<void(CaptureToolbar::Layout)> apply, QWidget* parent = nullptr);
-    void setItems(const CaptureToolbar::Layout& items);
+    void setItems(const CaptureToolbar::Layout& items, CaptureToolbar::Kind kind = CaptureToolbar::Kind::Screenshot);
     void showPreview();
 
 protected:
@@ -23,12 +23,14 @@ protected:
 
 private:
     class ToolGrid;
+    QColor accentColor() const;
     void dragTool(CaptureToolbar::Item item, QPoint global, bool finished);
     void fitPreview();
     void updateActions();
 
     ThemeManager& themes_;
     std::function<void(CaptureToolbar::Layout)> apply_;
+    CaptureToolbar::Kind kind_ = CaptureToolbar::Kind::Screenshot;
     CaptureToolbar::Layout items_;
     QDialog* previewDialog_;
     QHBoxLayout* preview_;

@@ -267,8 +267,17 @@ QString buildSettingsQss()
         #settingsWindow QFrame#pluginCard { border-radius: 10px; background: transparent; }
         #settingsWindow QSpinBox {
             background: {{card}}; color: {{foreground}}; border: 1px solid {{border}}; border-radius: 8px;
-            padding: 3px 8px; font-size: 13px; min-height: 24px;
+            padding: 0; font-size: 13px; min-height: 30px;
         }
+        #settingsWindow QSpinBox:focus { border-color: {{secondary}}; }
+        #settingsWindow QSpinBox:disabled { color: {{faint}}; background: {{surface}}; }
+        #settingsWindow QSpinBox QLineEdit {
+            background: transparent; color: {{foreground}}; border: 0; padding: 0; margin: 0;
+            selection-background-color: {{selected}}; selection-color: {{foreground}};
+        }
+        #settingsWindow QSpinBox QLineEdit:disabled { color: {{faint}}; }
+        #settingsWindow QSpinBox::up-button, #settingsWindow QSpinBox::down-button { width: 0; border: 0; }
+        #settingsWindow QSpinBox::up-arrow, #settingsWindow QSpinBox::down-arrow { width: 0; height: 0; }
         #settingsWindow QPushButton#settingHelp {
             border: 0; border-radius: 9px; padding: 0; background: transparent; color: {{faint}};
         }
@@ -280,7 +289,7 @@ QString buildSettingsQss()
         #settingsWindow QPushButton#toolbarThemeChoice:checked { border: 1px solid {{accent}}; }
         #settingsWindow QFrame#settingsDivider { background: {{border}}; }
         #settingsWindow QLabel#pluginTitle, #settingsWindow QLabel#featureFieldLabel { font-size: 13px; }
-        #settingsWindow QLabel#pluginStatus { font-size: 12px; color: {{secondary}}; }
+        #settingsWindow QLabel#pluginStatus, #settingsWindow QLabel#historyDirectoryPath { font-size: 12px; color: {{secondary}}; }
         #settingsWindow QLabel#aboutVersionBadge {
             background: {{card}}; color: {{secondary}}; border: 1px solid {{border}}; border-radius: 11px;
             padding: 2px 10px; font-size: 11px;
@@ -297,8 +306,10 @@ QString buildSettingsQss()
         #settingsWindow QListWidget[toolbarGrid="true"]::item {
             background: {{card}}; border: 1px solid {{border}}; border-radius: 10px; margin: 3px; padding: 4px;
         }
-        #settingsWindow QListWidget[toolbarGrid="true"]::item:hover,
-        #settingsWindow QListWidget[toolbarGrid="true"]::item:selected { background: {{outlineHover}}; }
+        #settingsWindow QListWidget[toolbarGrid="true"]::item:hover { background: {{outlineHover}}; }
+        #settingsWindow QListWidget[toolbarGrid="true"]::item:selected {
+            background: {{outlineHover}}; border: 1px solid {{accent}};
+        }
         #settingsWindow QLabel, #settingsWindow QPushButton, #settingsWindow QComboBox, #settingsWindow QCheckBox, #settingsWindow QLineEdit {
             color: {{foreground}}; font-size: 13px;
         }
@@ -332,6 +343,11 @@ QString buildSettingsQss()
             background: transparent; color: {{secondary}}; border: 0; border-radius: 10px;
         }
         #settingsWindow QPushButton[buttonVariant="ghost"]:hover { background: {{selected}}; color: {{foreground}}; }
+        #settingsWindow QPushButton[buttonVariant="ghost"]:disabled { background: transparent; color: {{faint}}; }
+        #settingsWindow QPushButton[buttonVariant="toggle"]:checked {
+            background: {{primary}}; color: {{primaryFg}}; border-color: {{primary}};
+        }
+        #settingsWindow QPushButton[buttonVariant="toggle"]:checked:hover { background: {{primaryHover}}; }
         #settingsWindow QPushButton:disabled { color: {{secondary}}; background: {{card}}; }
         #settingsWindow QComboBox[settingsCombo="true"] { padding: 0 28px 0 10px; }
         #settingsWindow QComboBox[settingsCombo="true"]:focus { border-color: {{secondary}}; }
@@ -365,8 +381,13 @@ QString buildCaptureQss()
         QFrame#captureToolbarDivider { background: {{toolbarBorder}}; }
         QLabel#longCaptureStatus { color: {{toolbarFg}}; font-size: 11px; }
         QLabel#longCapturePreview { background: {{toolbarBg}}; border: 1px solid {{toolbarBorder}}; border-radius: 10px; }
+        QLabel#recordingDuration { color: {{toolbarFg}}; padding: 0 4px; }
         QLabel#recordingNotice { background: {{toolbarBg}}; color: {{toolbarFg}}; border: 1px solid {{toolbarBorder}}; border-radius: 8px; padding: 5px 8px; }
-        QComboBox#recordingFormat { padding: 0 24px 0 8px; font-size: 12px; }
+        QComboBox#recordingFormat {
+            background: {{toolbarHover}}; color: {{toolbarFg}}; border: 1px solid {{toolbarBorder}};
+            border-radius: 8px; padding: 0 26px 0 10px; font-size: 12px;
+        }
+        QComboBox#recordingFormat:disabled { color: {{secondary}}; }
         #captureToolbar QToolButton, #annotationOptions QToolButton, #toolPickerPopover QToolButton {
             border: 0; border-radius: 8px; background: transparent; color: {{toolbarFg}};
         }

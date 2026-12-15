@@ -94,7 +94,6 @@ private:
     void placeSelectionInfo();
     void setupCanvasAndPopovers();
     void setupToolbar();
-    void setupDemoControls();
     void setupShortcuts();
     QToolButton* addToolbarButton(CaptureToolbar::Item item, QAction* action = nullptr);
     void orderToolbar();

@@ -41,7 +41,7 @@ QToolButton* makeIconButton(QWidget* parent, wchar_t glyph, const QString& tip, 
 // ─── ToolPickerPopover ────────────────────────────────────────────────────────
 
 ToolPickerPopover::ToolPickerPopover(QWidget* parent)
-    : PopoverBubble(parent, false, Surface::Toolbar)
+    : PopoverBubble(parent, parent == nullptr, Surface::Toolbar)
 {
     setObjectName(QStringLiteral("toolPickerPopover"));
     setCursor(Qt::ArrowCursor);
@@ -186,7 +186,7 @@ const QList<QPair<QColor, QString>>& ColorPopover::presetColors(Palette palette)
 }
 
 ColorPopover::ColorPopover(QWidget* parent, QString dialogTitle)
-    : PopoverBubble(parent, false, Surface::Toolbar), dialogTitle_(std::move(dialogTitle))
+    : PopoverBubble(parent, parent == nullptr, Surface::Toolbar), dialogTitle_(std::move(dialogTitle))
 {
     setObjectName(QStringLiteral("colorPopover"));
     hide();

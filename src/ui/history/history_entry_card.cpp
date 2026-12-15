@@ -269,12 +269,9 @@ CaptureHistoryPage::Card::Card(CaptureHistoryPage& page, Entry entry)
             if (clip) return page.clipboard_.setTags(path, updated);
             if (!setCaptureHistoryTags(path, updated)) return false;
             const auto normalized = normalizedHistoryTags(updated);
-            for (auto* records : {&page.indexed_, &page.other_}) {
-                for (auto& record : *records) {
-                    if (record.path == path) record.tags = normalized;
-                }
+            for (auto& record : page.indexed_) {
+                if (record.path == path) record.tags = normalized;
             }
-            if (page.directoryScan_.isRunning()) page.rescanPending_ = true;
             page.refreshTags();
             page.refresh();
             return true;
@@ -357,8 +354,6 @@ void CaptureHistoryPage::Card::addMediaActions(QVBoxLayout& layout)
     const bool recording = entry_.media.kind == CaptureOutputKind::Recording;
     if (recording) {
         footer->addWidget(HistoryMedia::secondaryLabel(QFileInfo(entry_.media.path).suffix().toUpper()));
-    } else if (page_.category_ == Category::All) {
-        footer->addWidget(HistoryMedia::secondaryLabel(QStringLiteral("图片")));
     } else if (entry_.media.size.isValid()) {
         footer->addWidget(HistoryMedia::secondaryLabel(QStringLiteral("%1 × %2").arg(entry_.media.size.width()).arg(entry_.media.size.height())));
     }

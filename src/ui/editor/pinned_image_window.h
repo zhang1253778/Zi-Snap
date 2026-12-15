@@ -17,6 +17,7 @@ class AnnotationCanvas;
 class CaptureOcrView;
 class NestedPropPopover;
 class QFrame;
+class QHBoxLayout;
 class QToolButton;
 class QWheelEvent;
 class WorkspacePicture;
@@ -45,6 +46,7 @@ private:
     template <typename Op>
     void transformPin(Op operation);
     void setPinEditing(bool editing, bool commit);
+    void rebuildPinEditBar();
     void placePinEditBars();
     void togglePinOpacityPopover(bool open);
     bool dismissPinOpacityPopover();
@@ -82,6 +84,8 @@ private:
     qreal pinResizeStartZoom_ = 1.0;
     QTimer pinStatusTimer_;
     QPointer<QFrame> pinEditBar_;
+    QHBoxLayout* pinEditBarLayout_ = nullptr;
+    CaptureToolbar::Layout pinEditLayout_;
     QPointer<QFrame> pinEditOptions_;
     QPointer<QToolButton> pinEditShadow_;
     QPointer<QToolButton> pinEditOpacity_;

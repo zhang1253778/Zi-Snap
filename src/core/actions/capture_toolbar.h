@@ -24,7 +24,9 @@ struct Appearance {
 
 enum class Item {
     Rectangle, Arrow, Line, Pen, Text, Number, Mosaic, Watermark, Eraser, Undo, Record, Pin, Ocr, Translate, Long,
-    Editor, Divider, Save, Cancel, Copy, Count
+    Editor, Divider, Save, Cancel, Copy,
+    PinShadow, PinOpacity, PinDone, ClearAnnotations, Laser, Whiteboard, MouseThrough,
+    Count
 };
 
 struct Entry {
@@ -43,12 +45,13 @@ const std::array<Entry, int(Item::Count)>& entries();
 const Entry& entry(Item item);
 const Entry* find(const QString& key);
 Layout subTools(Item slot);
-bool required(Item item);
+bool allowed(Item item, Kind kind);
+bool required(Item item, Kind kind = Kind::Screenshot);
 Layout defaults();
 Layout defaults(Kind kind);
 QString kindName(Kind kind);
-Layout decode(const QStringList& keys);
+Layout decode(const QStringList& keys, Kind kind = Kind::Screenshot);
 QStringList encode(const Layout& layout);
-Layout moved(Layout layout, Item item, qsizetype position);
+Layout moved(Layout layout, Item item, qsizetype position, Kind kind = Kind::Screenshot);
 
 }

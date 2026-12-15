@@ -28,8 +28,6 @@ struct CaptureHistoryFilter
 };
 
 QList<SavedCapture> savedCaptures(const CaptureHistoryFilter& filter = {}, CaptureOutputKind kind = CaptureOutputKind::Screenshot);
-QList<SavedCapture> otherCaptures();
-QStringList configuredCaptureDirectories();
 bool setCaptureHistoryTags(const QString& path, const QStringList& tags);
 bool trashCaptureHistoryFile(const QString& path);
 bool trashCaptureHistoryFiles(const QStringList& paths);

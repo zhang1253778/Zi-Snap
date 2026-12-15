@@ -83,6 +83,7 @@ public:
 
     void setPreference(Qt::ColorScheme preference);
     void setToolbarAppearance(const CaptureToolbar::Appearance& appearance);
+    void notifyToolbarLayoutsChanged() { emit toolbarLayoutsChanged(); }
     const CaptureToolbar::Appearance& toolbarAppearance() const { return toolbarAppearance_; }
     const Tokens& tokens() const { return tokens_; }
     int toolbarButtonSize() const { return 28 + toolbarAppearance_.size * 6; }
@@ -116,6 +117,7 @@ public:
 
 signals:
     void themeChanged();
+    void toolbarLayoutsChanged();
 
 private:
     void apply(bool force = false);

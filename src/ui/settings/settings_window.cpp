@@ -11,6 +11,8 @@
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDir>
+#include <QFileDialog>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -61,7 +63,7 @@ QCheckBox* SettingsWindow::preferenceToggle(ThemeManager& themes, const char* na
 
 QSpinBox* SettingsWindow::preferenceNumber(const char* name, int CapturePreferences::* member, int minimum, int maximum)
 {
-    auto* control = new QSpinBox;
+    auto* control = new SettingsSpinBox;
     control->setObjectName(QString::fromLatin1(name));
     control->setRange(minimum, maximum);
     control->setSuffix(QStringLiteral(" px"));
@@ -281,52 +283,100 @@ void SettingsWindow::buildHistory(ThemeManager& themes, ClipboardHistory& clipbo
     auto* layout = new QVBoxLayout(page);
     layout->setContentsMargins(contentInset, contentInset, contentInset, 16);
     layout->setSpacing(12);
+
     auto* header = new QHBoxLayout;
     header->setSpacing(12);
     historyTabs_ = settingsTabs(QStringLiteral("historyTabs"), QStringLiteral("历史记录分类"));
-    historyTabs_->setMaximumWidth(390);
-    historyTabs_->addTab(QStringLiteral("全部"));
+    historyTabs_->setFixedWidth(288);
     historyTabs_->addTab(QStringLiteral("截图"));
-    historyTabs_->addTab(QStringLiteral("录屏"));
-    historyTabs_->addTab(QStringLiteral("其他"));
     historyTabs_->addTab(QStringLiteral("剪贴板"));
-    header->addWidget(historyTabs_, 1);
+    historyTabs_->addTab(QStringLiteral("录屏"));
+    header->addWidget(historyTabs_);
     header->addStretch();
-    auto* directory = new QPushButton(QStringLiteral("打开输出目录"));
-    directory->setMinimumHeight(32);
-    header->addWidget(directory);
+    layout->addLayout(header);
+
+    // Context bar: fixed 44px height across all 3 tabs (save directory bar on Screenshot/Recording, toggle on Clipboard)
+    auto* dirBar = new QFrame;
+    dirBar->setObjectName(QStringLiteral("settingsOption"));
+    dirBar->setMinimumHeight(44);
+    auto* dirRow = new QHBoxLayout(dirBar);
+    dirRow->setContentsMargins(16, 6, 8, 6);
+    dirRow->setSpacing(8);
+    auto* dirLabel = new QLabel(QStringLiteral("保存目录"), dirBar);
+    auto* dirPath = new QLabel(dirBar);
+    dirPath->setObjectName(QStringLiteral("historyDirectoryPath"));
+    dirPath->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    auto* changeDir = new QPushButton(QStringLiteral("更改目录"), dirBar);
+    changeDir->setObjectName(QStringLiteral("historyChangeDirectory"));
+    changeDir->setMinimumHeight(30);
+    auto* openDir = new QPushButton(QStringLiteral("打开目录"), dirBar);
+    openDir->setObjectName(QStringLiteral("historyOpenDirectory"));
+    openDir->setMinimumHeight(30);
+    dirRow->addWidget(dirLabel);
+    dirRow->addWidget(dirPath, 1);
+    dirRow->addWidget(changeDir);
+    dirRow->addWidget(openDir);
+    layout->addWidget(dirBar);
+
     auto* clipboardToggle = preferenceToggle(themes, "clipboardHistoryEnabled", &CapturePreferences::clipboardHistoryEnabled);
     auto* clipboardOption = settingsOption(QStringLiteral("记录剪贴板"), clipboardToggle,
         QStringLiteral("开启后，新复制的内容会保存在本机。关闭后暂停记录，已有历史仍可查看或清空。"));
     clipboardOption->hide();
-    header->addWidget(clipboardOption);
-    layout->addLayout(header);
+    layout->addWidget(clipboardOption);
 
     historyPages_ = new QStackedWidget;
     using Category = CaptureHistoryPage::Category;
-    for (const auto category : {Category::All, Category::Screenshot, Category::Recording, Category::Other, Category::Clipboard}) {
+    for (const auto category : {Category::Screenshot, Category::Clipboard, Category::Recording}) {
         historyPages_->addWidget(new CaptureHistoryPage(themes, clipboardHistory, category, historyPages_));
     }
     constexpr auto clipboardTab = int(Category::Clipboard);
     layout->addWidget(historyPages_, 1);
-    connect(historyTabs_, &QTabBar::currentChanged, this, [this, directory, clipboardOption, clipboardTab](int tab) {
+
+    const auto currentKind = [this] {
+        return historyTabs_->currentIndex() == int(Category::Recording)
+            ? CaptureOutputKind::Recording : CaptureOutputKind::Screenshot;
+    };
+    const auto updateDirectoryBar = [this, dirBar, dirLabel, dirPath, clipboardOption, clipboardTab, currentKind] {
+        const bool isClipboard = historyTabs_->currentIndex() == clipboardTab;
+        dirBar->setVisible(!isClipboard);
+        clipboardOption->setVisible(isClipboard);
+        if (isClipboard) {
+            static_cast<CaptureHistoryPage*>(historyPages_->widget(clipboardTab))->reload();
+            return;
+        }
+        const auto kind = currentKind();
+        dirLabel->setText(kind == CaptureOutputKind::Recording ? QStringLiteral("录屏保存目录") : QStringLiteral("截图保存目录"));
+        const QString resolved = QDir::toNativeSeparators(captureDirectory(kind, preferences_.output(kind)));
+        dirPath->setText(resolved);
+        dirPath->setToolTip(resolved);
+    };
+    refreshPreferences_.append(updateDirectoryBar);
+    connect(historyTabs_, &QTabBar::currentChanged, this, [this, updateDirectoryBar](int tab) {
         historyPages_->setCurrentIndex(tab);
-        directory->setVisible(tab != clipboardTab);
-        clipboardOption->setVisible(tab == clipboardTab);
-        if (tab == int(Category::Screenshot)) directory->setText(QStringLiteral("打开截图目录"));
-        else if (tab == int(Category::Recording)) directory->setText(QStringLiteral("打开录屏目录"));
-        else directory->setText(QStringLiteral("打开输出目录"));
+        updateDirectoryBar();
     });
-    connect(directory, &QPushButton::clicked, this, [this, directory, clipboardTab] {
+    connect(changeDir, &QPushButton::clicked, this, [this, currentKind] {
+        const auto kind = currentKind();
+        const QString current = captureDirectory(kind, preferences_.output(kind));
+        const QString title = kind == CaptureOutputKind::Recording
+            ? QStringLiteral("选择录屏保存目录") : QStringLiteral("选择截图保存目录");
+        const QString selected = QFileDialog::getExistingDirectory(this, title, current);
+        if (selected.isEmpty()) return;
+        auto next = preferences_;
+        next.output(kind).directory = QDir::cleanPath(selected);
+        apply(next);
+    });
+    connect(openDir, &QPushButton::clicked, this, [this, openDir, clipboardTab] {
         if (historyPages_->currentIndex() != clipboardTab) {
-            static_cast<CaptureHistoryPage*>(historyPages_->currentWidget())->openOutputDirectory(*directory);
+            static_cast<CaptureHistoryPage*>(historyPages_->currentWidget())->openOutputDirectory(*openDir);
         }
     });
+    updateDirectoryBar();
 }
 
 void SettingsWindow::selectHistoryPage()
 {
-    historyTabs_->setCurrentIndex(int(CaptureHistoryPage::Category::All));
+    historyTabs_->setCurrentIndex(int(CaptureHistoryPage::Category::Screenshot));
     auto* item = navigation_->button(historyPage_);
     if (item->isChecked()) static_cast<CaptureHistoryPage*>(historyPages_->currentWidget())->reload();
     else item->setChecked(true);
@@ -359,11 +409,14 @@ void SettingsWindow::showMessage(const QString& error)
 
 bool SettingsWindow::apply(CapturePreferences preferences, Change change, int shortcutRow)
 {
+    const bool layoutsChanged = preferences_.captureToolbar != preferences.captureToolbar
+        || preferences_.toolbarLayouts != preferences.toolbarLayouts;
     const auto result = applySettings_(preferences, change);
     if (result.error.isEmpty()) {
         preferences_ = std::move(preferences);
     }
     refreshControls();
+    if (result.error.isEmpty() && layoutsChanged) themes_.notifyToolbarLayoutsChanged();
     const int row = result.shortcutRow < 0 ? shortcutRow : result.shortcutRow;
     if (row >= 0 && !result.error.isEmpty()) {
         showShortcutMessage(row, result.error);
@@ -390,7 +443,7 @@ void SettingsWindow::refreshControls()
     const QSignalBlocker ocrEngineGuard(ocrEngine_);
     theme_->setCurrentIndex(theme_->findData(int(preferences_.theme)));
     themes_.setToolbarAppearance(preferences_.toolbarAppearance);
-    toolbarAppearance_->setItems(preferences_.toolbarLayout(toolbarKind_));
+    toolbarAppearance_->setItems(preferences_.toolbarLayout(toolbarKind_), toolbarKind_);
     if (resetSystemKeys_) resetSystemKeys_->setEnabled(!preferences_.atDefaults(CapturePreferences::Section::SystemKeys));
 
     snap_->setChecked(preferences_.snapToWindows);

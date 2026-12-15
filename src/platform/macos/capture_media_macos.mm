@@ -1,9 +1,11 @@
 #include "recording_backends.h"
 
+#include <QApplication>
 #include <QGuiApplication>
 #include <QMetaObject>
 #include <QPointer>
 #include <QTemporaryDir>
+#include <QWidget>
 
 #import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
@@ -70,6 +72,7 @@ struct Mp4Recording::State
     CMTime hostOrigin = kCMTimeInvalid;
     qint64 timelineOriginMs = 0;
     qint64 lastVideoTimestampMs = -1;
+    qint64 lastAudioTimestampMs = -1;
     std::atomic<int> frames{0};
     bool capturesVideo = false;
     bool wantsSystemAudio = false;
@@ -132,6 +135,10 @@ struct Mp4Recording::State
     CMSampleBufferRef timed = nullptr;
     if (CMSampleBufferCreateCopyWithNewTiming(kCFAllocatorDefault, sampleBuffer, count, timing.data(), &timed) == noErr) {
         if ([input appendSampleBuffer:timed]) {
+            const CMTime endPts = CMTimeAdd(CMSampleBufferGetPresentationTimeStamp(timed), CMSampleBufferGetDuration(timed));
+            if (CMTIME_IS_NUMERIC(endPts)) {
+                state->lastAudioTimestampMs = qMax(state->lastAudioTimestampMs, qint64(CMTimeGetSeconds(endPts) * 1000.0 + 0.5));
+            }
             if (type == SCStreamOutputTypeAudio) state->wroteSystemAudio = true;
             else state->wroteMicrophone = true;
         }
@@ -203,9 +210,18 @@ void openCaptureStream(std::shared_ptr<Mp4Recording::State> state, SCShareableCo
     SCContentFilter* filter = nil;
     if (video) {
         const pid_t processId = getpid();
+        NSMutableSet<NSNumber*>* excludedIds = [NSMutableSet set];
+        for (QWidget* widget : QApplication::topLevelWidgets()) {
+            if (!widget->property("zisnapExcludeFromRecording").toBool()) continue;
+            if (!widget->testAttribute(Qt::WA_WState_Created)) continue;
+            if (auto* view = (__bridge NSView*)reinterpret_cast<void*>(widget->winId())) {
+                if (NSWindow* nsWin = view.window) [excludedIds addObject:@(nsWin.windowNumber)];
+            }
+        }
         NSMutableArray<SCWindow*>* excludedWindows = [NSMutableArray array];
         for (SCWindow* candidate in content.windows) {
-            if (candidate.owningApplication.processID == processId) {
+            if (candidate.owningApplication.processID == processId
+                && [excludedIds containsObject:@(candidate.windowID)]) {
                 [excludedWindows addObject:candidate];
             }
         }
@@ -489,14 +505,17 @@ bool Mp4Recording::save(const QString& path)
     if (!state_->finished) {
         stopAudio();
         __block qint64 lastTs = 0;
+        __block qint64 lastAudioTs = -1;
         dispatch_sync(state_->mediaQueue, ^{
             lastTs = state_->lastVideoTimestampMs;
+            lastAudioTs = state_->lastAudioTimestampMs;
             state_->finished = true;
         });
         [state_->videoInput markAsFinished];
         [state_->systemAudioInput markAsFinished];
         [state_->microphoneInput markAsFinished];
-        [state_->writer endSessionAtSourceTime:CMTimeMake(lastTs + 1000 / fps_, 1000)];
+        const qint64 endTs = qMax(lastTs + 1000 / fps_, lastAudioTs);
+        [state_->writer endSessionAtSourceTime:CMTimeMake(endTs, 1000)];
         const auto completed = dispatch_semaphore_create(0);
         [state_->writer finishWritingWithCompletionHandler:^{ dispatch_semaphore_signal(completed); }];
         dispatch_semaphore_wait(completed, DISPATCH_TIME_FOREVER);
@@ -534,11 +553,13 @@ void Mp4Recording::saveAsync(const QString& path, QObject& context, std::functio
     const int fps = fps_;
     dispatch_group_notify(state->streamTransition, state->mediaQueue, ^{
         const qint64 lastTs = state->lastVideoTimestampMs;
+        const qint64 lastAudioTs = state->lastAudioTimestampMs;
         state->finished = true;
         [state->videoInput markAsFinished];
         [state->systemAudioInput markAsFinished];
         [state->microphoneInput markAsFinished];
-        [state->writer endSessionAtSourceTime:CMTimeMake(lastTs + 1000 / fps, 1000)];
+        const qint64 endTs = qMax(lastTs + 1000 / fps, lastAudioTs);
+        [state->writer endSessionAtSourceTime:CMTimeMake(endTs, 1000)];
         [state->writer finishWritingWithCompletionHandler:^{
             if (state->writer.status != AVAssetWriterStatusCompleted) {
                 deliver(false);

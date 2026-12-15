@@ -74,7 +74,7 @@ private:
     void buildGlobalShortcuts();
     void buildSystemKeys();
     void buildAppearance(ThemeManager& themes);
-    QFrame* buildInitialToolPropsPanel();
+    QFrame* buildInitialToolPropsPanel(QPushButton& toggleButton);
     void buildToolbarThemeSection(QVBoxLayout& toolbarPage);
     void buildSoftwareAppearanceTab(QVBoxLayout& software, ThemeManager& themes);
     void buildFileOutput(QVBoxLayout& page, ThemeManager& themes);

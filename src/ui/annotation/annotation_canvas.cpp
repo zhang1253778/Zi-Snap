@@ -8,6 +8,7 @@
 #include "imaging/coordinate_mapper.h"
 #include "common/popover_bubble.h"
 #include "common/prop_slider.h"
+#include "overlay/capture_toolbar_widgets.h"
 #include "theme/snowair_icons.h"
 #include "theme/theme_manager.h"
 
@@ -111,6 +112,61 @@ AnnotationCanvas::AnnotationCanvas(QWidget& surface, const QImage& baseImage, An
     }
 }
 
+AnnotationCanvas::~AnnotationCanvas()
+{
+    if (colorPopover_ && !colorPopover_->parentWidget()) colorPopover_->deleteLater();
+    if (nestedPopover_ && !nestedPopover_->parentWidget()) nestedPopover_->deleteLater();
+    if (toolPicker_ && !toolPicker_->parentWidget()) toolPicker_->deleteLater();
+}
+
+QToolButton* AnnotationCanvas::addFloatingToolButton(QBoxLayout& toolbar, CaptureToolbar::Item id, bool enablePopovers)
+{
+    const auto& item = CaptureToolbar::entry(id);
+    if (!item.annotation || !actions_.contains(*item.annotation)) return nullptr;
+    if (enablePopovers && !buttonTip_) {
+        buttonTip_ = new FloatingTip(surface_.window());
+    }
+    if (enablePopovers && !toolPicker_) {
+        toolPicker_ = new ToolPickerPopover(annotationOptions_->parentWidget());
+        toolPicker_->setBorderless(popoversBorderless_);
+        if (buttonTip_) {
+            buttonTip_->setSuppressed([this] { return toolPicker_ && toolPicker_->isVisible(); });
+        }
+        connect(toolPicker_, &ToolPickerPopover::entrySelected, this, [this](const QString& entryId) {
+            if (const auto* entry = CaptureToolbar::find(entryId); entry && entry->annotation) {
+                setTool(entry->annotation);
+            }
+        });
+    }
+    auto* action = drawingAction(*item.annotation);
+    QToolButton* button = nullptr;
+    if (auto* themes = ThemeManager::active()) {
+        button = CaptureToolbarWidgets::button(*themes, id, *toolbar.parentWidget(), action);
+        for (const auto subTool : CaptureToolbar::subTools(id)) {
+            if (subTool == id) continue;
+            if (const auto subAnn = CaptureToolbar::entry(subTool).annotation) {
+                if (auto* subAct = drawingAction(*subAnn)) CaptureToolbarWidgets::bindActionIcon(*themes, subTool, *subAct);
+            }
+        }
+    } else {
+        button = new QToolButton(toolbar.parentWidget());
+        button->setAccessibleName(action->text());
+        button->setDefaultAction(action);
+        button->setToolButtonStyle(Qt::ToolButtonIconOnly);
+        button->setFixedSize(32, 32);
+        EditorChrome::icon(*button, item.glyph, 24, action);
+    }
+    button->setProperty("canvasToolbarItem", int(id));
+    if (enablePopovers) {
+        button->installEventFilter(this);
+        if (buttonTip_) {
+            buttonTip_->bind(button, [button] { return button->accessibleName(); });
+        }
+    }
+    toolbar.addWidget(button, 0, Qt::AlignVCenter);
+    return button;
+}
+
 void AnnotationCanvas::addToolButtons(QBoxLayout& toolbar, Qt::ToolButtonStyle style,
                                       const CaptureToolbar::Layout* customLayout,
                                       bool enablePopovers)
@@ -119,8 +175,7 @@ void AnnotationCanvas::addToolButtons(QBoxLayout& toolbar, Qt::ToolButtonStyle s
         buttonTip_ = new FloatingTip(surface_.window());
     }
     if (enablePopovers && !toolPicker_) {
-        auto* host = annotationOptions_->parentWidget() ? annotationOptions_->parentWidget() : surface_.window();
-        toolPicker_ = new ToolPickerPopover(host);
+        toolPicker_ = new ToolPickerPopover(annotationOptions_->parentWidget());
         toolPicker_->setBorderless(popoversBorderless_);
         if (buttonTip_) {
             buttonTip_->setSuppressed([this] { return toolPicker_ && toolPicker_->isVisible(); });

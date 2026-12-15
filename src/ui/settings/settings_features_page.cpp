@@ -84,7 +84,7 @@ void SettingsWindow::buildRecording(QVBoxLayout& page, ThemeManager& themes)
         next.recordingFormat = RecordingFormat(format->currentData().toInt());
         apply(next);
     });
-    recordFps_ = new QSpinBox;
+    recordFps_ = new SettingsSpinBox;
     recordFps_->setObjectName(QStringLiteral("recordingFrameRate"));
 #ifdef Q_OS_MACOS
     recordFps_->setRange(2, 60);
@@ -475,7 +475,8 @@ void SettingsWindow::buildFileOutput(QVBoxLayout& page, ThemeManager& themes)
     recordHistory_ = new SettingsToggle(themes);
     addRow(page, QStringLiteral("保存成功后同时复制图片"), copy_);
     addRow(page, QStringLiteral("记录已保存的截图"), recordHistory_);
-    screenshotRadius_ = new QSpinBox;
+    screenshotRadius_ = new SettingsSpinBox;
+    screenshotRadius_->setFixedWidth(140);
     screenshotRadius_->setRange(0, 32);
     screenshotRadius_->setSuffix(QStringLiteral(" px"));
     addRow(page, QStringLiteral("截图导出圆角"), screenshotRadius_);

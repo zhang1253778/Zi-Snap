@@ -4,11 +4,13 @@
 #include "common/ui_helpers.h"
 #include "theme/theme_manager.h"
 
+#include <QAbstractButton>
 #include <QApplication>
 #include <QColorDialog>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QEasingCurve>
+#include <QEvent>
 #include <QFocusEvent>
 #include <QFontMetrics>
 #include <QFrame>
@@ -340,6 +342,125 @@ SettingsDateEdit::SettingsDateEdit(QDate date, QWidget* parent) : QDateEdit(date
     setKeyboardTracking(false);
     setMinimumHeight(32);
     addDownChevron(*this);
+}
+
+class SettingsSpinBox::StepButton final : public QAbstractButton
+{
+public:
+    StepButton(bool increment, QWidget* parent) : QAbstractButton(parent), increment_(increment)
+    {
+        setCursor(Qt::PointingHandCursor);
+        setFocusPolicy(Qt::NoFocus);
+        setAutoRepeat(true);
+        setAutoRepeatDelay(350);
+        setAutoRepeatInterval(60);
+        setMouseTracking(true);
+        setAccessibleName(increment ? QStringLiteral("增加") : QStringLiteral("减少"));
+        if (auto* manager = ThemeManager::active()) {
+            connect(manager, &ThemeManager::themeChanged, this, [this] { update(); });
+        }
+    }
+
+protected:
+    void enterEvent(QEnterEvent* event) override
+    {
+        hovered_ = true;
+        update();
+        QAbstractButton::enterEvent(event);
+    }
+
+    void leaveEvent(QEvent* event) override
+    {
+        hovered_ = false;
+        update();
+        QAbstractButton::leaveEvent(event);
+    }
+
+    void paintEvent(QPaintEvent*) override
+    {
+        const auto tokens = ThemeManager::resolvedTokens(*this);
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        if (isEnabled() && (hovered_ || isDown())) {
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(isDown() ? tokens.hover : tokens.outlineHover);
+            painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6, 6);
+        }
+        QColor stroke = isEnabled() ? (hovered_ ? tokens.foreground : tokens.secondary) : tokens.faint;
+        if (!isEnabled()) stroke.setAlpha(120);
+        painter.setPen(QPen(stroke, 1.5, Qt::SolidLine, Qt::RoundCap));
+        const QPointF c = QRectF(rect()).center();
+        constexpr qreal half = 4.0;
+        painter.drawLine(QPointF(c.x() - half, c.y()), QPointF(c.x() + half, c.y()));
+        if (increment_) {
+            painter.drawLine(QPointF(c.x(), c.y() - half), QPointF(c.x(), c.y() + half));
+        }
+    }
+
+private:
+    bool increment_;
+    bool hovered_ = false;
+};
+
+SettingsSpinBox::SettingsSpinBox(QWidget* parent)
+    : QSpinBox(parent), minus_(new StepButton(false, this)), plus_(new StepButton(true, this))
+{
+    setButtonSymbols(QAbstractSpinBox::NoButtons);
+    setAlignment(Qt::AlignCenter);
+    setMinimumHeight(32);
+    if (auto* edit = lineEdit()) {
+        edit->setFrame(false);
+        edit->setAlignment(Qt::AlignCenter);
+        edit->setTextMargins(0, 0, 0, 0);
+    }
+    connect(minus_, &QAbstractButton::clicked, this, &QSpinBox::stepDown);
+    connect(plus_, &QAbstractButton::clicked, this, &QSpinBox::stepUp);
+    connect(this, &QSpinBox::valueChanged, this, [this](int) { syncButtons(); });
+    syncButtons();
+}
+
+void SettingsSpinBox::layoutChildren()
+{
+    const int inset = 3;
+    const int side = qMax(20, height() - inset * 2);
+    minus_->setGeometry(inset, inset, side, side);
+    plus_->setGeometry(width() - inset - side, inset, side, side);
+    if (auto* edit = lineEdit()) {
+        const int left = inset + side + 2;
+        const int right = width() - inset - side - 2;
+        edit->setGeometry(left, 2, qMax(10, right - left), qMax(16, height() - 4));
+    }
+}
+
+void SettingsSpinBox::resizeEvent(QResizeEvent* event)
+{
+    QSpinBox::resizeEvent(event);
+    layoutChildren();
+}
+
+void SettingsSpinBox::showEvent(QShowEvent* event)
+{
+    QSpinBox::showEvent(event);
+    layoutChildren();
+    syncButtons();
+}
+
+void SettingsSpinBox::changeEvent(QEvent* event)
+{
+    QSpinBox::changeEvent(event);
+    if (event->type() == QEvent::StyleChange || event->type() == QEvent::FontChange
+        || event->type() == QEvent::LayoutDirectionChange) {
+        layoutChildren();
+    }
+    if (event->type() == QEvent::EnabledChange) syncButtons();
+}
+
+void SettingsSpinBox::syncButtons()
+{
+    minus_->setEnabled(isEnabled() && value() > minimum());
+    plus_->setEnabled(isEnabled() && value() < maximum());
+    minus_->update();
+    plus_->update();
 }
 
 void SettingsComboBox::showPopup()

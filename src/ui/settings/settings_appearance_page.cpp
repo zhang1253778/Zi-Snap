@@ -1,6 +1,5 @@
 #include "settings/settings_page_helpers.h"
 
-#include "common/popup_menu.h"
 #include "common/prop_slider.h"
 #include "editor/image_workspace.h"
 #include "imaging/export_service.h"
@@ -14,6 +13,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSpinBox>
@@ -29,43 +29,92 @@ namespace {
 class PinAppearancePreview final : public QWidget
 {
 public:
-    explicit PinAppearancePreview(std::function<CapturePreferences()> preferences)
-        : preferences_(std::move(preferences))
+    explicit PinAppearancePreview(ThemeManager& themes, std::function<CapturePreferences()> preferences)
+        : themes_(themes), preferences_(std::move(preferences))
     {
         setObjectName(QStringLiteral("pinAppearancePreview"));
-        setMinimumHeight(144);
+        setMinimumHeight(148);
         setAccessibleName(QStringLiteral("贴图边框预览"));
+        connect(&themes_, &ThemeManager::themeChanged, this, QOverload<>::of(&QWidget::update));
     }
 protected:
     void paintEvent(QPaintEvent*) override
     {
-        QPixmap sample(240, 96);
-        sample.fill(palette().color(QPalette::Base));
-        QPainter content(&sample);
-        content.setPen(palette().color(QPalette::Text));
-        content.drawText(sample.rect(), Qt::AlignCenter, QStringLiteral("Zi-Snap\n贴图边框预览"));
-        content.end();
         QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        const auto& tokens = themes_.tokens();
+
+        // Subtle rounded canvas stage with light grid dots so shadows and corners read clearly
+        const QRectF stage = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(tokens.surface);
+        painter.drawRoundedRect(stage, 10, 10);
+        painter.save();
+        QPainterPath clip;
+        clip.addRoundedRect(stage, 10, 10);
+        painter.setClipPath(clip);
+        QColor dot = tokens.border;
+        dot.setAlpha(120);
+        painter.setBrush(dot);
+        for (int y = 12; y < height(); y += 16) {
+            for (int x = 12; x < width(); x += 16) {
+                painter.drawEllipse(QPointF(x, y), 1.1, 1.1);
+            }
+        }
+        painter.restore();
+
+        const qreal dpr = snowAirIconDpr();
+        QPixmap sample(qRound(240 * dpr), qRound(96 * dpr));
+        sample.setDevicePixelRatio(dpr);
+        sample.fill(tokens.card);
+        QPainter content(&sample);
+        content.setRenderHint(QPainter::Antialiasing);
+        content.setPen(tokens.foreground);
+        QFont titleFont = font();
+        titleFont.setPixelSize(13);
+        titleFont.setWeight(QFont::Medium);
+        content.setFont(titleFont);
+        content.drawText(QRectF(0, 24, 240, 24), Qt::AlignCenter, QStringLiteral("Zi-Snap 贴图"));
+        QFont subFont = font();
+        subFont.setPixelSize(11);
+        content.setFont(subFont);
+        content.setPen(tokens.secondary);
+        content.drawText(QRectF(0, 50, 240, 20), Qt::AlignCenter, QStringLiteral("边框与阴影实时预览"));
+        content.end();
+
         const auto prefs = preferences_();
         const auto shadow = CapturePreferences::currentScreenshotShadow();
         const QColor shadowColor = shadow.enabled ? shadow.color : QColor(0, 0, 0, 96);
-        const QRectF previewRect((width() - 240) / 2.0, 20, 240, 96);
+        const QRectF previewRect((width() - 240) / 2.0, (height() - 96) / 2.0, 240, 96);
         ExportService::paintSelectionShadow(painter, previewRect, prefs.pinBorder ? prefs.pinBorderRadius : 0, shadowColor);
         paintPinnedImage(painter, previewRect, sample, prefs);
     }
 private:
+    ThemeManager& themes_;
     std::function<CapturePreferences()> preferences_;
 };
 }
 
-QFrame* SettingsWindow::buildInitialToolPropsPanel()
+QFrame* SettingsWindow::buildInitialToolPropsPanel(QPushButton& toggleButton)
 {
     auto* initialPanel = new QFrame;
     initialPanel->setObjectName(QStringLiteral("initialPropsPanel"));
     auto* initialLayout = new QVBoxLayout(initialPanel);
-    initialLayout->setContentsMargins(0, 4, 0, 4);
-    initialLayout->setSpacing(8);
-    auto* initGrid = optionGrid(*initialLayout, QStringLiteral("工具初始形态与默认粗细"));
+    initialLayout->setContentsMargins(0, 0, 0, 4);
+    initialLayout->setSpacing(10);
+    auto* panelHeader = new QHBoxLayout;
+    auto* panelTitle = new QLabel(QStringLiteral("工具初始形态与默认粗细"));
+    panelTitle->setObjectName(QStringLiteral("featureFieldLabel"));
+    panelHeader->addWidget(panelTitle);
+    panelHeader->addStretch();
+    auto* backToLayout = new QPushButton(QStringLiteral("返回工具排布"));
+    backToLayout->setObjectName(QStringLiteral("backToToolbarLayout"));
+    backToLayout->setProperty("buttonVariant", QStringLiteral("ghost"));
+    backToLayout->setMinimumHeight(28);
+    connect(backToLayout, &QPushButton::clicked, &toggleButton, [&toggleButton] { toggleButton.setChecked(false); });
+    panelHeader->addWidget(backToLayout);
+    initialLayout->addLayout(panelHeader);
+    auto* initGrid = optionGrid(*initialLayout);
     const auto addInitChoice = [&](const char* name, const QString& title, const QStringList& opts,
                                    auto getter, auto setter) {
         auto* combo = new SettingsComboBox;
@@ -239,7 +288,9 @@ void SettingsWindow::buildSoftwareAppearanceTab(QVBoxLayout& software, ThemeMana
     pinColor->setObjectName(QStringLiteral("pinBorderColor"));
     option(*pin, QStringLiteral("边框颜色"), pinColor);
     auto* width = preferenceNumber("pinBorderWidth", &CapturePreferences::pinBorderWidth, 0, 12);
+    width->setSuffix(QStringLiteral(" px"));
     auto* radius = preferenceNumber("pinBorderRadius", &CapturePreferences::pinBorderRadius, 0, 32);
+    radius->setSuffix(QStringLiteral(" px"));
     option(*pin, QStringLiteral("边框宽度"), width);
     option(*pin, QStringLiteral("圆角半径"), radius);
     connect(pinColor, &SettingsColorButton::colorChanged, this, [this](QColor value) {
@@ -247,11 +298,30 @@ void SettingsWindow::buildSoftwareAppearanceTab(QVBoxLayout& software, ThemeMana
         next.pinBorderColor = value;
         apply(next);
     });
-    auto* pinPreview = new PinAppearancePreview([this] { return preferences_; });
-    software.addWidget(pinPreview);
-    refreshPreferences_.append([this, pinColor, width, radius, pinPreview] {
+
+    auto* previewCard = new QFrame;
+    previewCard->setObjectName(QStringLiteral("settingsOption"));
+    auto* previewCardLayout = new QVBoxLayout(previewCard);
+    previewCardLayout->setContentsMargins(16, 12, 16, 14);
+    previewCardLayout->setSpacing(10);
+    auto* previewHeader = new QHBoxLayout;
+    auto* previewTitle = new QLabel(QStringLiteral("贴图效果预览"), previewCard);
+    auto* previewStatus = new QLabel(previewCard);
+    previewStatus->setObjectName(QStringLiteral("secondary"));
+    previewHeader->addWidget(previewTitle);
+    previewHeader->addStretch();
+    previewHeader->addWidget(previewStatus);
+    previewCardLayout->addLayout(previewHeader);
+    auto* pinPreview = new PinAppearancePreview(themes, [this] { return preferences_; });
+    previewCardLayout->addWidget(pinPreview);
+    software.addWidget(previewCard);
+
+    refreshPreferences_.append([this, pinColor, width, radius, pinPreview, previewStatus] {
         pinColor->setColor(preferences_.pinBorderColor);
         for (auto* widget : QList<QWidget*>{pinColor, width, radius}) widget->setEnabled(preferences_.pinBorder);
+        previewStatus->setText(preferences_.pinBorder
+            ? QStringLiteral("%1 px 边框 · %2 px 圆角").arg(preferences_.pinBorderWidth).arg(preferences_.pinBorderRadius)
+            : QStringLiteral("无边框 · 立体悬浮阴影"));
         pinPreview->update();
     });
     software.addStretch();
@@ -264,33 +334,52 @@ void SettingsWindow::buildAppearance(ThemeManager& themes)
     auto* layout = new QVBoxLayout(page);
     layout->setContentsMargins(contentInset, contentInset, contentInset, contentInset);
     layout->setSpacing(16);
+
+    // Top bar keeps fixed composition across both tabs so the segmented bar never jumps width
     auto* header = new QHBoxLayout;
     header->setSpacing(8);
     appearanceTabs_ = settingsTabs(QStringLiteral("appearanceTabs"), QStringLiteral("外观设置页签"));
     appearanceTabs_->addTab(QStringLiteral("工具栏外观"));
     appearanceTabs_->addTab(QStringLiteral("软件外观"));
-    auto* segmentedAppearance = static_cast<SegmentedTabBar*>(appearanceTabs_);
-    segmentedAppearance->setTabDropdown(0, true);
     header->addWidget(appearanceTabs_, 1);
     resetToolbar_ = new QPushButton(QStringLiteral("恢复默认"));
     resetToolbar_->setObjectName(QStringLiteral("resetToolbarLayout"));
-    resetToolbar_->setToolTip(QStringLiteral("仅恢复当前外观页签的默认设置"));
+    resetToolbar_->setToolTip(QStringLiteral("恢复当前页签的默认外观设置"));
     resetToolbar_->setMinimumHeight(32);
     header->addWidget(resetToolbar_);
-    auto* initialPropsBtn = new QPushButton(QStringLiteral("初始属性"));
-    initialPropsBtn->setObjectName(QStringLiteral("toolbarInitialProps"));
-    initialPropsBtn->setCheckable(true);
-    initialPropsBtn->setMinimumHeight(32);
-    header->addWidget(initialPropsBtn);
-    auto* preview = new QPushButton(QStringLiteral("预览效果"));
-    preview->setObjectName(QStringLiteral("previewToolbarAppearance"));
-    preview->setMinimumHeight(32);
-    header->addWidget(preview);
     layout->addLayout(header);
 
     auto* content = new QStackedWidget;
     layout->addWidget(content, 1);
     auto* toolbarPage = addScrollPage(*content, {});
+
+    // Sub-toolbar row inside Toolbar Appearance: dedicated 4-toolbar switcher + initial props toggle + preview
+    auto* toolbarControls = new QHBoxLayout;
+    toolbarControls->setSpacing(8);
+    auto* kindPicker = new SettingsComboBox;
+    kindPicker->setObjectName(QStringLiteral("toolbarKindPicker"));
+    kindPicker->setAccessibleName(QStringLiteral("选择工具栏类型"));
+    kindPicker->setFixedWidth(148);
+    kindPicker->setMinimumHeight(32);
+    for (int k = 0; k < int(CaptureToolbar::Kind::Count); ++k) {
+        kindPicker->addItem(CaptureToolbar::kindName(CaptureToolbar::Kind(k)), k);
+    }
+    toolbarControls->addWidget(kindPicker);
+    toolbarControls->addStretch();
+    auto* initialPropsBtn = new QPushButton(QStringLiteral("初始属性"));
+    initialPropsBtn->setObjectName(QStringLiteral("toolbarInitialProps"));
+    initialPropsBtn->setProperty("buttonVariant", QStringLiteral("toggle"));
+    initialPropsBtn->setToolTip(QStringLiteral("切换编辑标注工具的默认形态与粗细"));
+    initialPropsBtn->setCheckable(true);
+    initialPropsBtn->setMinimumHeight(32);
+    toolbarControls->addWidget(initialPropsBtn);
+    auto* preview = new QPushButton(QStringLiteral("预览效果"));
+    preview->setObjectName(QStringLiteral("previewToolbarAppearance"));
+    preview->setToolTip(QStringLiteral("打开当前工具栏的实时悬浮预览"));
+    preview->setMinimumHeight(32);
+    toolbarControls->addWidget(preview);
+    toolbarPage->addLayout(toolbarControls);
+
     toolbarAppearance_ = new ToolbarAppearance(themes, [this](CaptureToolbar::Layout items) {
         auto next = preferences_;
         next.toolbarLayout(toolbarKind_) = std::move(items);
@@ -301,39 +390,28 @@ void SettingsWindow::buildAppearance(ThemeManager& themes)
     });
     toolbarPage->addWidget(toolbarAppearance_);
 
-    auto* initialPanel = buildInitialToolPropsPanel();
+    auto* initialPanel = buildInitialToolPropsPanel(*initialPropsBtn);
     toolbarPage->addWidget(initialPanel);
     connect(initialPropsBtn, &QPushButton::toggled, this, [this, initialPanel](bool shown) {
         initialPanel->setVisible(shown);
         toolbarAppearance_->setVisible(!shown);
     });
-    connect(segmentedAppearance, &SegmentedTabBar::dropdownRequested, this, [this, segmentedAppearance](int) {
-        QList<PopupMenu::Item> items;
-        for (int k = 0; k < int(CaptureToolbar::Kind::Count); ++k) {
-            const auto kind = CaptureToolbar::Kind(k);
-            items.append({
-                .text = CaptureToolbar::kindName(kind),
-                .checkable = true,
-                .checked = (toolbarKind_ == kind),
-                .action = [this, kind, segmentedAppearance] {
-                    toolbarKind_ = kind;
-                    segmentedAppearance->setTabText(0, CaptureToolbar::kindName(kind));
-                    toolbarAppearance_->setItems(preferences_.toolbarLayout(toolbarKind_));
-                },
-            });
-        }
-        const QPoint below = segmentedAppearance->mapToGlobal(segmentedAppearance->tabRect(0).bottomLeft() + QPoint(0, 4));
-        PopupMenu::popup(std::move(items), below, this);
+    connect(kindPicker, &QComboBox::currentIndexChanged, this, [this, kindPicker, initialPropsBtn](int index) {
+        const auto kind = CaptureToolbar::Kind(kindPicker->itemData(index).toInt());
+        toolbarKind_ = kind;
+        if (initialPropsBtn->isChecked()) initialPropsBtn->setChecked(false);
+        toolbarAppearance_->setItems(preferences_.toolbarLayout(toolbarKind_), toolbarKind_);
     });
     buildToolbarThemeSection(*toolbarPage);
     toolbarPage->addStretch();
 
     buildSoftwareAppearanceTab(*addScrollPage(*content, {}), themes);
 
-    connect(appearanceTabs_, &QTabBar::currentChanged, this, [this, content, preview, initialPropsBtn](int index) {
+    connect(appearanceTabs_, &QTabBar::currentChanged, this, [this, content](int index) {
         content->setCurrentIndex(index);
-        preview->setVisible(index == 0);
-        initialPropsBtn->setVisible(index == 0);
+        resetToolbar_->setToolTip(index == 0
+            ? QStringLiteral("恢复所有工具栏布局、初始属性与主题默认设置")
+            : QStringLiteral("恢复软件主题与贴图边框默认设置"));
         updateResetButtons();
     });
     connect(resetToolbar_, &QPushButton::clicked, this, [this] {

@@ -353,7 +353,18 @@ private:
                 showCaptureError(QStringLiteral("显示器已断开，请重试。"));
                 return;
             }
-            const auto includedWindows = !silentDirect && !nextTool ? visiblePinnedImages() : QList<QWidget*>{};
+            auto includedWindows = !silentDirect && !nextTool ? visiblePinnedImages() : QList<QWidget*>{};
+            if (!silentDirect && !nextTool && recordingControls_ && recordingControls_->isVisible()) {
+                for (auto* top : QApplication::topLevelWidgets()) {
+                    if (!top->isVisible()) continue;
+                    const auto name = top->objectName();
+                    if (top == recordingControls_
+                        || name == QLatin1String("captureSelectionFrame")
+                        || name == QLatin1String("recordingAnnotationOverlay")) {
+                        includedWindows.append(top);
+                    }
+                }
+            }
             captureScreen(*screen, *this, !silentDirect && preferences_.snapToWindows,
                 [this, screen, initialRegion, request, nextTool, silentDirect](ScreenCapture capture) {
                     if (request != captureRequest_) return;

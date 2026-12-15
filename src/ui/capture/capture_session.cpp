@@ -46,7 +46,9 @@ public:
           controller_(makeCaptureSessionController(Controller::Mode::Recording,
                                                    region, screen.geometry(), framesPerSecond, {
             .capture = [this](QObject& context, auto finished) {
-                captureScreen(*screen_, context, false, std::move(finished));
+                QList<QWidget*> included;
+                if (annotOverlay_ && annotOverlay_->isVisible()) included.append(annotOverlay_);
+                captureScreen(*screen_, context, false, std::move(finished), false, included);
             },
             .controlsOverlap = [this] { return overlapsSelection(); },
 #ifdef Q_OS_MACOS
@@ -98,17 +100,20 @@ public:
         font.setPixelSize(13);
         font.setWeight(QFont::DemiBold);
         duration_->setFont(font);
-        duration_->setMinimumWidth(duration_->fontMetrics().horizontalAdvance(QStringLiteral("00:00:00")) + 8);
+        duration_->setMinimumWidth(duration_->fontMetrics().horizontalAdvance(QStringLiteral("00:00:00")) + 16);
         row->addWidget(duration_);
         row->addWidget(CaptureToolbarWidgets::divider(*bar), 0, Qt::AlignVCenter);
 
         format_ = new SettingsComboBox(bar);
         format_->setObjectName(QStringLiteral("recordingFormat"));
         format_->setAccessibleName(QStringLiteral("录制格式"));
-        format_->setFixedSize(104, 32);
+        int maxFormatWidth = 0;
+        const QFontMetrics formatMetrics(format_->font());
         for (const auto& format : supportedRecordingFormats()) {
             format_->addItem(format.label, int(format.id));
+            maxFormatWidth = qMax(maxFormatWidth, formatMetrics.horizontalAdvance(format.label));
         }
+        format_->setFixedSize(qMax(124, maxFormatWidth + 46), 32);
         const auto preferences = CapturePreferences::current();
         format_->setCurrentIndex(format_->findData(int(preferences.recordingFormat)));
         row->addWidget(format_);
@@ -131,7 +136,7 @@ public:
         connect(annotate_, &QToolButton::toggled, this, [this](bool enabled) {
             if (enabled) {
                 if (!annotOverlay_) {
-                    annotOverlay_ = new RecordingAnnotationOverlay(region_.toAlignedRect());
+                    annotOverlay_ = new RecordingAnnotationOverlay(region_.toAlignedRect(), this);
                 }
                 annotOverlay_->setMouseThrough(mouseThrough_ && mouseThrough_->isChecked());
                 annotOverlay_->show();
@@ -164,7 +169,7 @@ public:
         notice_->setObjectName(QStringLiteral("recordingNotice"));
         notice_->setTextFormat(Qt::PlainText);
         notice_->setWordWrap(true);
-        notice_->setFixedWidth(bar->sizeHint().width());
+        notice_->setFixedWidth(qMax(bar->sizeHint().width(), 360));
         layout->addWidget(notice_);
         notice_->hide();
 
@@ -199,6 +204,7 @@ protected:
     {
         QWidget::moveEvent(event);
         if (!isVisible()) return;
+        if (annotOverlay_ && annotOverlay_->isVisible()) annotOverlay_->repositionForAnchor();
         if (overlapsSelection() && controller_.state() == State::Capturing) controller_.togglePause();
         else render();
     }

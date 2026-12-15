@@ -278,6 +278,28 @@ private slots:
         QVERIFY(shadowBtn->isChecked());
         QCOMPARE(pin->size(), picture->size() + QSize(40, 40));
 
+        // Pin edit bar tracks ThemeManager toolbar size (Small/Medium/Large) and live layout edits.
+        auto pinPrefs = CapturePreferences::load();
+        const auto savedAppearance = pinPrefs.toolbarAppearance;
+        const auto savedPinLayout = pinPrefs.toolbarLayout(CaptureToolbar::Kind::Pin);
+        pinPrefs.toolbarAppearance.size = 2;
+        themes_.setToolbarAppearance(pinPrefs.toolbarAppearance);
+        QCoreApplication::processEvents();
+        QCOMPARE(editBar->findChild<QToolButton*>(QStringLiteral("pinEditDone"))->height(), 40);
+        pinPrefs.toolbarLayout(CaptureToolbar::Kind::Pin) = CaptureToolbar::moved(savedPinLayout, CaptureToolbar::Item::PinShadow, -1, CaptureToolbar::Kind::Pin);
+        QVERIFY(pinPrefs.save());
+        themes_.notifyToolbarLayoutsChanged();
+        QCoreApplication::processEvents();
+        QVERIFY(!editBar->findChild<QToolButton*>(QStringLiteral("pinEditShadow")));
+        pinPrefs.toolbarAppearance = savedAppearance;
+        pinPrefs.toolbarLayout(CaptureToolbar::Kind::Pin) = savedPinLayout;
+        QVERIFY(pinPrefs.save());
+        themes_.setToolbarAppearance(savedAppearance);
+        themes_.notifyToolbarLayoutsChanged();
+        QCoreApplication::processEvents();
+        opacityBtn = editBar->findChild<QToolButton*>(QStringLiteral("pinEditOpacity"));
+        QVERIFY(opacityBtn);
+
         opacityBtn->click();
         QVERIFY(opacityBtn->isChecked());
         QWidget* opacityPop = nullptr;

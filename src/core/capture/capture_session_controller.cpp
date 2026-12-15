@@ -146,6 +146,8 @@ void CaptureSessionController::recordFrame(QImage frame)
         const int targetFps = options_.format == RecordingFormat::Mp4 ? fps_ : qMin(fps_, 15);
         writer_ = dependencies_.createRecording(options_.format, frame.size(), targetFps, options_.systemAudio, options_.microphone);
         if (writer_ && !nativeStreamDisabled_ && writer_->supportsNativeStream()) {
+            frame.setDevicePixelRatio(1);
+            writer_->add(frame, 0);
             stopSampling();
             startNativeRecording();
             return;

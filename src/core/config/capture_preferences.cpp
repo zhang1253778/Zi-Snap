@@ -267,7 +267,7 @@ CapturePreferences CapturePreferences::load()
         if (!settings.contains(key)) continue;
         auto items = settings.value(key).toStringList();
         if (items.removeAll(QStringLiteral("highlight")) > 0) settings.setValue(key, items);
-        state.toolbarLayout(kind) = CaptureToolbar::decode(items);
+        state.toolbarLayout(kind) = CaptureToolbar::decode(items, kind);
     }
     state.toolbarLayouts[int(CaptureToolbar::Kind::Screenshot)] = state.captureToolbar;
     for (const auto& action : ActionRegistry::actions()) {

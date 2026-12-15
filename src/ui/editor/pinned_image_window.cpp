@@ -359,44 +359,11 @@ void PinnedImageWindow::setPinEditing(bool editing, bool commit)
         picture_->pinHover = WorkspacePicture::PinHover::None;
         if (!pinEditBar_) {
             pinEditBar_ = new QFrame(nullptr, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint);
-            pinEditBar_->setObjectName(QStringLiteral("captureToolbar"));
             pinEditBar_->setAttribute(Qt::WA_ShowWithoutActivating);
 #ifdef Q_OS_MACOS
             pinEditBar_->setAttribute(Qt::WA_MacAlwaysShowToolWindow);
 #endif
-            auto* row = new QHBoxLayout(pinEditBar_);
-            row->setContentsMargins(8, 4, 8, 4);
-            row->setSpacing(4);
-            if (auto* themes = ThemeManager::active()) {
-                auto* grip = CaptureToolbarWidgets::dragHandle(*themes, *pinEditBar_, [this](QPoint position) {
-                    pinEditBarPos_ = position;
-                    placePinEditBars();
-                });
-                row->addWidget(grip);
-            }
-            pinEditShadow_ = new QToolButton(pinEditBar_);
-            pinEditShadow_->setObjectName(QStringLiteral("pinEditShadow"));
-            pinEditShadow_->setCheckable(true);
-            pinEditShadow_->setChecked(pinShadow_.enabled);
-            pinEditShadow_->setAccessibleName(QStringLiteral("显示阴影"));
-            pinEditShadow_->setToolTip(pinEditShadow_->accessibleName());
-            pinEditShadow_->setCursor(Qt::PointingHandCursor);
-            pinEditShadow_->setFixedSize(32, 32);
-            EditorChrome::icon(*pinEditShadow_, SnowAirIcon::Shadow, 20);
-            connect(pinEditShadow_, &QToolButton::toggled, this, [this](bool enabled) { setPinShadow(enabled); });
-            row->addWidget(pinEditShadow_);
-
-            pinEditOpacity_ = new QToolButton(pinEditBar_);
-            pinEditOpacity_->setObjectName(QStringLiteral("pinEditOpacity"));
-            pinEditOpacity_->setCheckable(true);
-            pinEditOpacity_->setAccessibleName(QStringLiteral("调整不透明度"));
-            pinEditOpacity_->setToolTip(pinEditOpacity_->accessibleName());
-            pinEditOpacity_->setCursor(Qt::PointingHandCursor);
-            pinEditOpacity_->setFixedSize(32, 32);
-            EditorChrome::icon(*pinEditOpacity_, SnowAirIcon::Opacity, 20);
-            connect(pinEditOpacity_, &QToolButton::clicked, this, [this](bool checked) { togglePinOpacityPopover(checked); });
-            row->addWidget(pinEditOpacity_);
-            row->addWidget(CaptureToolbarWidgets::divider(*pinEditBar_));
+            pinEditBarLayout_ = CaptureToolbarWidgets::initialize(*pinEditBar_);
 
             pinEditOptions_ = new QFrame(nullptr, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint);
             pinEditOptions_->setAttribute(Qt::WA_ShowWithoutActivating);
@@ -404,36 +371,19 @@ void PinnedImageWindow::setPinEditing(bool editing, bool commit)
             pinEditOptions_->setAttribute(Qt::WA_MacAlwaysShowToolWindow);
 #endif
             canvas_ = new AnnotationCanvas(*picture_, document_.image(), document_.annotations(), *pinEditOptions_, false);
-            const auto pinLayout = CapturePreferences::current().toolbarLayout(CaptureToolbar::Kind::Pin);
-            canvas_->addToolButtons(*row, Qt::ToolButtonIconOnly, &pinLayout, true);
-            row->addWidget(CaptureToolbarWidgets::divider(*pinEditBar_));
-            auto* undoBtn = new QToolButton(pinEditBar_);
-            undoBtn->setObjectName(QStringLiteral("pinEditUndo"));
-            undoBtn->setDefaultAction(canvas_->undoAction());
-            undoBtn->setFixedSize(32, 32);
-            EditorChrome::icon(*undoBtn, SnowAirIcon::Undo, 20, canvas_->undoAction());
-            row->addWidget(undoBtn);
-            row->addWidget(CaptureToolbarWidgets::divider(*pinEditBar_));
-            auto* cancelBtn = new QToolButton(pinEditBar_);
-            cancelBtn->setObjectName(QStringLiteral("pinEditCancel"));
-            cancelBtn->setAccessibleName(QStringLiteral("取消贴图标注"));
-            cancelBtn->setToolTip(cancelBtn->accessibleName());
-            cancelBtn->setFixedSize(32, 32);
-            cancelBtn->setIcon(snowAirIcon(SnowAirIcon::Cancel, 20, QColor("#e84a4d")));
-            connect(cancelBtn, &QToolButton::clicked, this, [this] { setPinEditing(false, false); });
-            row->addWidget(cancelBtn);
-            auto* doneBtn = new QToolButton(pinEditBar_);
-            doneBtn->setObjectName(QStringLiteral("pinEditDone"));
-            doneBtn->setAccessibleName(QStringLiteral("完成贴图标注"));
-            doneBtn->setToolTip(doneBtn->accessibleName());
-            doneBtn->setFixedSize(32, 32);
-            doneBtn->setIcon(snowAirIcon(SnowAirIcon::Done, 20, QColor("#24a749")));
-            connect(doneBtn, &QToolButton::clicked, this, [this] { setPinEditing(false, true); });
-            row->addWidget(doneBtn);
             connect(canvas_, &AnnotationCanvas::toolChanged, this, [this] {
                 if (canvas_ && canvas_->tool()) dismissPinOpacityPopover();
                 placePinEditBars();
             });
+            if (auto* themes = ThemeManager::active()) {
+                connect(themes, &ThemeManager::toolbarLayoutsChanged, this, &PinnedImageWindow::rebuildPinEditBar);
+                connect(themes, &ThemeManager::themeChanged, this, [this] {
+                    QTimer::singleShot(0, this, [this] { if (pinEditing_) placePinEditBars(); });
+                });
+            }
+        }
+        if (pinEditLayout_ != CapturePreferences::current().toolbarLayout(CaptureToolbar::Kind::Pin)) {
+            rebuildPinEditBar();
         }
         if (pinEditShadow_) {
             const QSignalBlocker block(pinEditShadow_);
@@ -464,6 +414,94 @@ void PinnedImageWindow::setPinEditing(bool editing, bool commit)
         if (pinEditOptions_) pinEditOptions_->hide();
         refreshPin();
     }
+}
+
+void PinnedImageWindow::rebuildPinEditBar()
+{
+    if (!pinEditBar_ || !pinEditBarLayout_ || !canvas_) return;
+    dismissPinOpacityPopover();
+    pinEditShadow_ = nullptr;
+    pinEditOpacity_ = nullptr;
+    UiHelpers::clearLayout(pinEditBar_, true);
+
+    auto* themes = ThemeManager::active();
+    if (themes) {
+        auto* grip = CaptureToolbarWidgets::dragHandle(*themes, *pinEditBar_, [this](QPoint position) {
+            pinEditBarPos_ = position;
+            placePinEditBars();
+        });
+        pinEditBarLayout_->addWidget(grip, 0, Qt::AlignVCenter);
+    }
+
+    const auto makeButton = [this, themes](CaptureToolbar::Item item, QAction* action = nullptr) {
+        if (themes) {
+            auto* button = CaptureToolbarWidgets::button(*themes, item, *pinEditBar_, action);
+            pinEditBarLayout_->addWidget(button, 0, Qt::AlignVCenter);
+            return button;
+        }
+        const auto& data = CaptureToolbar::entry(item);
+        auto* button = new QToolButton(pinEditBar_);
+        button->setCursor(Qt::PointingHandCursor);
+        button->setFixedSize(32, 32);
+        button->setAccessibleName(data.name);
+        button->setToolTip(data.name);
+        if (action) button->setDefaultAction(action);
+        EditorChrome::icon(*button, data.glyph, 20, action);
+        pinEditBarLayout_->addWidget(button, 0, Qt::AlignVCenter);
+        return button;
+    };
+
+    using CaptureToolbar::Item;
+    pinEditLayout_ = CapturePreferences::current().toolbarLayout(CaptureToolbar::Kind::Pin);
+    for (const auto item : pinEditLayout_) {
+        const auto& data = CaptureToolbar::entry(item);
+        if (data.annotation) {
+            canvas_->addFloatingToolButton(*pinEditBarLayout_, item, true);
+            continue;
+        }
+        switch (item) {
+        case Item::PinShadow:
+            pinEditShadow_ = makeButton(item);
+            pinEditShadow_->setObjectName(QStringLiteral("pinEditShadow"));
+            pinEditShadow_->setCheckable(true);
+            pinEditShadow_->setChecked(pinShadow_.enabled);
+            connect(pinEditShadow_, &QToolButton::toggled, this, [this](bool enabled) { setPinShadow(enabled); });
+            break;
+        case Item::PinOpacity:
+            pinEditOpacity_ = makeButton(item);
+            pinEditOpacity_->setObjectName(QStringLiteral("pinEditOpacity"));
+            pinEditOpacity_->setCheckable(true);
+            connect(pinEditOpacity_, &QToolButton::clicked, this, [this](bool checked) { togglePinOpacityPopover(checked); });
+            break;
+        case Item::Divider:
+            pinEditBarLayout_->addWidget(CaptureToolbarWidgets::divider(*pinEditBar_), 0, Qt::AlignVCenter);
+            break;
+        case Item::Undo: {
+            auto* undoBtn = makeButton(item, canvas_->undoAction());
+            undoBtn->setObjectName(QStringLiteral("pinEditUndo"));
+            break;
+        }
+        case Item::Cancel: {
+            auto* cancelBtn = makeButton(item);
+            cancelBtn->setObjectName(QStringLiteral("pinEditCancel"));
+            cancelBtn->setAccessibleName(QStringLiteral("取消贴图标注"));
+            cancelBtn->setToolTip(cancelBtn->accessibleName());
+            connect(cancelBtn, &QToolButton::clicked, this, [this] { setPinEditing(false, false); });
+            break;
+        }
+        case Item::PinDone: {
+            auto* doneBtn = makeButton(item);
+            doneBtn->setObjectName(QStringLiteral("pinEditDone"));
+            doneBtn->setAccessibleName(QStringLiteral("完成贴图标注"));
+            doneBtn->setToolTip(doneBtn->accessibleName());
+            connect(doneBtn, &QToolButton::clicked, this, [this] { setPinEditing(false, true); });
+            break;
+        }
+        default:
+            break;
+        }
+    }
+    if (pinEditing_) placePinEditBars();
 }
 
 void PinnedImageWindow::placePinEditBars()

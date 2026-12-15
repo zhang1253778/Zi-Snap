@@ -416,7 +416,7 @@ private slots:
         settings.resize(930, 556);
         settings.show();
         settings.selectHistoryPage();
-        settings.findChild<QTabBar*>(QStringLiteral("historyTabs"))->setCurrentIndex(1);
+        settings.findChild<QTabBar*>(QStringLiteral("historyTabs"))->setCurrentIndex(0);
         auto* screenshots = settings.findChild<QWidget*>(QStringLiteral("screenshotHistory"));
         QVERIFY(screenshots);
         const auto cards = [&] { return screenshots->findChildren<QFrame*>(QStringLiteral("captureHistoryCard")); };
@@ -520,9 +520,11 @@ private slots:
         auto* screenshots = window.findChild<QWidget*>(QStringLiteral("screenshotHistory"));
         auto* recordings = window.findChild<QWidget*>(QStringLiteral("recordingHistory"));
         QVERIFY(tabs && screenshots && recordings);
-        QCOMPARE(tabs->count(), 5);
+        QCOMPARE(tabs->count(), 3);
+        QCOMPARE(tabs->tabText(0), QStringLiteral("截图"));
+        QCOMPARE(tabs->tabText(1), QStringLiteral("剪贴板"));
         QCOMPARE(tabs->tabText(2), QStringLiteral("录屏"));
-        tabs->setCurrentIndex(1);
+        tabs->setCurrentIndex(0);
         QVERIFY(screenshots->isVisible() && !recordings->isVisible());
         auto* shotFilter = screenshots->findChild<QLineEdit*>(QStringLiteral("historyFilter"));
         QVERIFY(shotFilter);
@@ -570,57 +572,50 @@ private slots:
         QCOMPARE(cards().size(), 1);
     }
 
-    void browsesHistoryOverviewAndKeepsOtherFilesWhenClearing()
+    void browsesHistoryTabsManagesSaveDirectoryAndClearsByCategory()
     {
         using Kind = CaptureOutputKind;
         const auto output = temp_.filePath(QStringLiteral("overview-media"));
+        const auto recOutput = temp_.filePath(QStringLiteral("overview-recordings"));
         QVERIFY(QDir().mkpath(output));
-        const auto other = QDir(output).filePath(QStringLiteral("外部图片.png"));
+        QVERIFY(QDir().mkpath(recOutput));
         QImage image(32, 28, QImage::Format_RGB32);
         image.fill(Qt::green);
-        QVERIFY(ImageIO::writePng(other, image));
         const auto shot = QDir(output).filePath(QStringLiteral("索引截图.png"));
-        const auto movie = QDir(output).filePath(QStringLiteral("索引录屏.mp4"));
+        const auto movie = QDir(recOutput).filePath(QStringLiteral("索引录屏.mp4"));
+        QVERIFY(ImageIO::writePng(shot, image));
         recordSavedCapture(shot, image.size(), true, Kind::Screenshot);
         recordSavedCapture(movie, {}, true, Kind::Recording);
         CapturePreferences prefs;
         prefs.output(Kind::Screenshot).directory = output;
+        prefs.output(Kind::Recording).directory = recOutput;
         QVERIFY(prefs.save());
         ClipboardHistory history(temp_.filePath(QStringLiteral("overview-clipboard")));
         history.recordText(QStringLiteral("外部材料"));
         const auto tag = QStringLiteral("项目");
         QVERIFY(history.setTags(history.entries().first().path, {tag}));
-        QVERIFY(setCaptureHistoryTags(other, {tag}));
 
-        SettingsWindow window(themes_, history, prefs, [](const CapturePreferences&, SettingsWindow::Change) {
-            return SettingsWindow::ApplyResult{};
+        SettingsWindow window(themes_, history, prefs, [](const CapturePreferences& next, SettingsWindow::Change) {
+            return SettingsWindow::ApplyResult{next.save() ? QString{} : QStringLiteral("save failed")};
         }, [](ActionId) {}, [](bool) {});
         window.show();
         window.selectHistoryPage();
         auto* tabs = window.findChild<QTabBar*>(QStringLiteral("historyTabs"));
-        const QStringList titles{QStringLiteral("全部"), QStringLiteral("截图"), QStringLiteral("录屏"),
-                                 QStringLiteral("其他"), QStringLiteral("剪贴板")};
+        const QStringList titles{QStringLiteral("截图"), QStringLiteral("剪贴板"), QStringLiteral("录屏")};
         QCOMPARE(tabs->count(), titles.size());
         for (int index = 0; index < titles.size(); ++index) QCOMPARE(tabs->tabText(index), titles.at(index));
         QCOMPARE(tabs->currentIndex(), 0);
-        auto* all = window.findChild<QWidget*>(QStringLiteral("allHistory"));
-        const auto cards = [](const QWidget* page) { return page->findChildren<QFrame*>(QStringLiteral("captureHistoryCard")); };
-        QCOMPARE(cards(all).size(), 2);
-        auto* tagFilter = all->findChild<QComboBox*>(QStringLiteral("historyTagFilter"));
-        tagFilter->setCurrentIndex(tagFilter->findText(tag));
-        QTRY_COMPARE(cards(all).size(), 2);
-        QTRY_VERIFY(std::ranges::any_of(cards(all), [](QWidget* card) { return card->accessibleName() == QStringLiteral("外部图片.png"); }));
-        auto* search = all->findChild<QLineEdit*>(QStringLiteral("historyFilter"));
-        search->setText(QStringLiteral("材料"));
-        QCOMPARE(cards(all).size(), 1);
-        QVERIFY(cards(all).first()->findChild<QToolButton*>(QStringLiteral("historyRestoreClipboard")));
 
-        tabs->setCurrentIndex(3);
-        auto* others = window.findChild<QWidget*>(QStringLiteral("otherHistory"));
-        QTRY_COMPARE(cards(others).size(), 1);
-        QCOMPARE(cards(others).first()->accessibleName(), QFileInfo(other).fileName());
-        tabs->setCurrentIndex(1);
+        auto* dirPath = window.findChild<QLabel*>(QStringLiteral("historyDirectoryPath"));
+        auto* changeDir = window.findChild<QPushButton*>(QStringLiteral("historyChangeDirectory"));
+        auto* openDir = window.findChild<QPushButton*>(QStringLiteral("historyOpenDirectory"));
+        QVERIFY(dirPath && changeDir && openDir);
+        QVERIFY(dirPath->isVisible() && changeDir->isVisible() && openDir->isVisible());
+        QCOMPARE(dirPath->text(), QDir::toNativeSeparators(output));
+
+        const auto cards = [](const QWidget* page) { return page->findChildren<QFrame*>(QStringLiteral("captureHistoryCard")); };
         auto* screenshots = window.findChild<QWidget*>(QStringLiteral("screenshotHistory"));
+        QCOMPARE(cards(screenshots).size(), 1);
         auto* card = cards(screenshots).first();
         card->findChild<QPushButton*>(QStringLiteral("historyEditTags"))->click();
         auto* editor = screenshots->findChild<QDialog*>(QStringLiteral("historyTagEditor"));
@@ -648,13 +643,26 @@ private slots:
         QVERIFY(savedCaptures().isEmpty());
         QCOMPARE(savedCaptures({}, Kind::Recording).size(), 1);
 
-        window.selectHistoryPage();
-        all->findChild<QPushButton*>(QStringLiteral("historyClear"))->click();
-        QVERIFY(removal(all));
-        confirm(*removal(all));
-        QVERIFY(savedCaptures({}, Kind::Recording).isEmpty());
+        // Clipboard tab hides directory bar and shows clipboard toggle & records
+        tabs->setCurrentIndex(1);
+        QVERIFY(!dirPath->isVisible());
+        auto* clipPage = window.findChild<QWidget*>(QStringLiteral("clipboardHistory"));
+        QCOMPARE(cards(clipPage).size(), 1);
+        clipPage->findChild<QPushButton*>(QStringLiteral("historyClear"))->click();
+        QVERIFY(removal(clipPage));
+        confirm(*removal(clipPage));
         QVERIFY(history.isEmpty());
-        QVERIFY(QFileInfo::exists(other));
+
+        // Recording tab shows recording save directory and clears recordings independently
+        tabs->setCurrentIndex(2);
+        QVERIFY(dirPath->isVisible());
+        QCOMPARE(dirPath->text(), QDir::toNativeSeparators(recOutput));
+        auto* recPage = window.findChild<QWidget*>(QStringLiteral("recordingHistory"));
+        QCOMPARE(cards(recPage).size(), 1);
+        recPage->findChild<QPushButton*>(QStringLiteral("historyClear"))->click();
+        QVERIFY(removal(recPage));
+        confirm(*removal(recPage));
+        QVERIFY(savedCaptures({}, Kind::Recording).isEmpty());
     }
 
     void optsInAndPausesClipboardHistory()
@@ -671,7 +679,7 @@ private slots:
         window.show();
         window.selectHistoryPage();
         auto* tabs = window.findChild<QTabBar*>(QStringLiteral("historyTabs"));
-        tabs->setCurrentIndex(4);
+        tabs->setCurrentIndex(1);
         auto* toggle = window.findChild<QCheckBox*>(QStringLiteral("clipboardHistoryEnabled"));
         QVERIFY(toggle && toggle->isVisible() && !toggle->isChecked());
 
@@ -733,8 +741,8 @@ private slots:
         QCOMPARE(history.entries().size(), 2);
 
         auto* tabs = window.findChild<QTabBar*>(QStringLiteral("historyTabs"));
-        QCOMPARE(tabs->tabText(4), QStringLiteral("剪贴板"));
-        tabs->setCurrentIndex(4);
+        QCOMPARE(tabs->tabText(1), QStringLiteral("剪贴板"));
+        tabs->setCurrentIndex(1);
         auto* page = window.findChild<QWidget*>(QStringLiteral("clipboardHistory"));
         auto* search = page->findChild<QLineEdit*>(QStringLiteral("historyFilter"));
         const auto cards = [&] { return page->findChildren<QFrame*>(QStringLiteral("captureHistoryCard")); };
@@ -800,7 +808,7 @@ private slots:
         }, [](ActionId) {}, [](bool) {});
         window.show();
         window.selectHistoryPage();
-        window.findChild<QTabBar*>(QStringLiteral("historyTabs"))->setCurrentIndex(4);
+        window.findChild<QTabBar*>(QStringLiteral("historyTabs"))->setCurrentIndex(1);
         auto* page = window.findChild<QWidget*>(QStringLiteral("clipboardHistory"));
         auto* search = page->findChild<QLineEdit*>(QStringLiteral("historyFilter"));
         const auto cards = [&] { return page->findChildren<QFrame*>(QStringLiteral("captureHistoryCard")); };
@@ -878,7 +886,7 @@ private slots:
         QTRY_COMPARE(history.entries().size(), 2);
 
         auto* tabs = window.findChild<QTabBar*>(QStringLiteral("historyTabs"));
-        tabs->setCurrentIndex(4);
+        tabs->setCurrentIndex(1);
         auto* page = window.findChild<QWidget*>(QStringLiteral("clipboardHistory"));
         auto* search = page->findChild<QLineEdit*>(QStringLiteral("historyFilter"));
         const auto cards = [&] { return page->findChildren<QFrame*>(QStringLiteral("captureHistoryCard")); };
@@ -938,7 +946,7 @@ private slots:
         }, [](ActionId) {}, [](bool) {});
         window.show();
         window.selectHistoryPage();
-        window.findChild<QTabBar*>(QStringLiteral("historyTabs"))->setCurrentIndex(4);
+        window.findChild<QTabBar*>(QStringLiteral("historyTabs"))->setCurrentIndex(1);
         auto* page = window.findChild<QWidget*>(QStringLiteral("clipboardHistory"));
         auto* search = page->findChild<QLineEdit*>(QStringLiteral("historyFilter"));
         const auto cards = [&] { return page->findChildren<QFrame*>(QStringLiteral("captureHistoryCard")); };
@@ -1009,7 +1017,7 @@ private slots:
         window.show();
         window.selectHistoryPage();
         auto* tabs = window.findChild<QTabBar*>(QStringLiteral("historyTabs"));
-        tabs->setCurrentIndex(4);
+        tabs->setCurrentIndex(1);
         auto* page = window.findChild<QWidget*>(QStringLiteral("clipboardHistory"));
         auto* search = page->findChild<QLineEdit*>(QStringLiteral("historyFilter"));
         const auto cards = [&] { return page->findChildren<QFrame*>(QStringLiteral("captureHistoryCard")); };
@@ -1661,10 +1669,31 @@ private slots:
         QVERIFY(annotate->isChecked());
         QWidget* annotWin = windowNamed(QStringLiteral("recordingAnnotationOverlay"));
         QVERIFY(annotWin && annotWin->isVisible());
+        QWidget* annotBar = windowNamed(QStringLiteral("recordingAnnotationToolbar"));
+        QVERIFY(annotBar && annotBar->isVisible());
+        QWidget* annotOptions = windowNamed(QStringLiteral("annotationOptions"));
+        QVERIFY(annotOptions && annotOptions->isVisible());
+        // Annotation toolbar anchors adjacent to the recording controls bar rather than jumping above the region.
+        QVERIFY(qAbs(annotBar->geometry().top() - session->geometry().bottom()) <= 16
+                || qAbs(session->geometry().top() - annotBar->geometry().bottom()) <= 16);
+        // Options bubble anchors adjacent to the annotation toolbar.
+        QVERIFY(qAbs(annotOptions->geometry().top() - annotBar->geometry().bottom()) <= 16
+                || qAbs(annotBar->geometry().top() - annotOptions->geometry().bottom()) <= 16);
+
         through->click();
         QVERIFY(through->isChecked());
+        QVERIFY(!annotBar->isVisible());
+        QVERIFY(!annotOptions->isVisible());
+        through->click();
+        QVERIFY(!through->isChecked());
+        QVERIFY(annotBar->isVisible());
+        QVERIFY(annotOptions->isVisible());
+
         annotate->click();
         QVERIFY(!annotate->isChecked());
+        QVERIFY(!annotWin->isVisible());
+        QVERIFY(!annotBar->isVisible());
+        QVERIFY(!annotOptions->isVisible());
     }
 
     void configuresFourToolbarsInitialPropertiesAndCustomSystemKeys()
@@ -1682,13 +1711,72 @@ private slots:
         }
         auto* initBtn = window.findChild<QPushButton*>(QStringLiteral("toolbarInitialProps"));
         auto* initPanel = window.findChild<QFrame*>(QStringLiteral("initialPropsPanel"));
+        auto* kindPicker = window.findChild<QComboBox*>(QStringLiteral("toolbarKindPicker"));
+        auto* appearanceTabs = window.findChild<QTabBar*>(QStringLiteral("appearanceTabs"));
         QVERIFY(initBtn && initPanel && !initPanel->isVisible());
+        QVERIFY(kindPicker && appearanceTabs);
+
+        // Header tab bar width must stay stable across tab switches (no horizontal jump)
+        QCoreApplication::processEvents();
+        const int tabWidthOnToolbar = appearanceTabs->width();
+        appearanceTabs->setCurrentIndex(1);
+        QCoreApplication::processEvents();
+        QCOMPARE(appearanceTabs->width(), tabWidthOnToolbar);
+        auto* pinRadius = window.findChild<QSpinBox*>(QStringLiteral("pinBorderRadius"));
+        QVERIFY(pinRadius);
+        QCOMPARE(pinRadius->suffix(), QStringLiteral(" px"));
+        // Verify SettingsSpinBox renders visible text inside its center edit area (never blank)
+        for (auto* button : window.findChildren<QPushButton*>(QStringLiteral("navigationItem"))) {
+            if (button->text() == QStringLiteral("功能设置")) button->click();
+        }
+        auto* featureTabs = window.findChild<QTabBar*>(QStringLiteral("featureTabs"));
+        QVERIFY(featureTabs);
+        featureTabs->setCurrentIndex(1);
+        QCoreApplication::processEvents();
+        auto* fpsSpin = window.findChild<QSpinBox*>(QStringLiteral("recordingFrameRate"));
+        QVERIFY(fpsSpin && fpsSpin->isVisible());
+        auto* fpsEdit = fpsSpin->findChild<QLineEdit*>();
+        QVERIFY(fpsEdit && fpsEdit->width() >= 50 && fpsEdit->height() >= 18);
+        const QImage rendered = fpsSpin->grab().toImage().convertToFormat(QImage::Format_ARGB32);
+        const QRgb bg = rendered.pixel(rendered.width() / 2, 3);
+        int textPixels = 0;
+        for (int y = rendered.height() / 4; y < rendered.height() * 3 / 4; ++y) {
+            for (int x = rendered.width() / 3; x < rendered.width() * 2 / 3; ++x) {
+                if (rendered.pixel(x, y) != bg) ++textPixels;
+            }
+        }
+        QVERIFY2(textPixels > 10, "SettingsSpinBox center text must render visibly");
+        for (auto* button : window.findChildren<QPushButton*>(QStringLiteral("navigationItem"))) {
+            if (button->text() == QStringLiteral("外观设置")) button->click();
+        }
+        appearanceTabs->setCurrentIndex(0);
+        QCoreApplication::processEvents();
+
+        // Initial Properties toggle + inline back button
         initBtn->click();
         QVERIFY(initPanel->isVisible());
         auto* lineSlider = initPanel->findChild<PropSlider*>(QStringLiteral("initLineWidth"));
         QVERIFY(lineSlider);
         lineSlider->setValue(10);
         QCOMPARE(prefs.initialTools.lineWidth, 10);
+        auto* backBtn = initPanel->findChild<QPushButton*>(QStringLiteral("backToToolbarLayout"));
+        QVERIFY(backBtn);
+        backBtn->click();
+        QVERIFY(!initPanel->isVisible());
+        QVERIFY(!initBtn->isChecked());
+
+        // Switching to Pin toolbar keeps hidden pool scoped to Pin tools and updates preview title
+        kindPicker->setCurrentIndex(int(CaptureToolbar::Kind::Pin));
+        QCoreApplication::processEvents();
+        auto* visibleList = window.findChild<QListWidget*>(QStringLiteral("visibleToolbarTools"));
+        auto* hiddenList = window.findChild<QListWidget*>(QStringLiteral("hiddenToolbarTools"));
+        auto* previewDialog = window.findChild<QDialog*>(QStringLiteral("toolbarPreviewDialog"));
+        QVERIFY(visibleList && hiddenList && previewDialog);
+        QCOMPARE(visibleList->count(), CaptureToolbar::defaults(CaptureToolbar::Kind::Pin).size());
+        QCOMPARE(hiddenList->count(), 0);
+        QCOMPARE(previewDialog->windowTitle(), QStringLiteral("贴图工具栏预览"));
+        QCOMPARE(CaptureToolbar::Item(visibleList->item(0)->data(Qt::UserRole).toInt()), CaptureToolbar::Item::PinShadow);
+        QCOMPARE(CaptureToolbar::Item(visibleList->item(visibleList->count() - 1)->data(Qt::UserRole).toInt()), CaptureToolbar::Item::PinDone);
 
         // 2. System Keys page allows live rebinding and reset
         for (auto* button : window.findChildren<QPushButton*>(QStringLiteral("navigationItem"))) {

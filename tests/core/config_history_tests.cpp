@@ -154,10 +154,28 @@ private slots:
         settings.sync();
 
         const auto preferences = CapturePreferences::load();
-        QCOMPARE(preferences.captureToolbar, CaptureToolbar::decode(screenshot));
-        QCOMPARE(preferences.toolbarLayout(CaptureToolbar::Kind::Demo), CaptureToolbar::decode({}));
-        QCOMPARE(preferences.toolbarLayout(CaptureToolbar::Kind::Pin), CaptureToolbar::decode(pin));
+        QCOMPARE(preferences.captureToolbar, CaptureToolbar::decode(screenshot, CaptureToolbar::Kind::Screenshot));
+        QCOMPARE(preferences.toolbarLayout(CaptureToolbar::Kind::Demo), CaptureToolbar::decode({}, CaptureToolbar::Kind::Demo));
+        QCOMPARE(preferences.toolbarLayout(CaptureToolbar::Kind::Pin), CaptureToolbar::decode(pin, CaptureToolbar::Kind::Pin));
+        QVERIFY(preferences.toolbarLayout(CaptureToolbar::Kind::Pin).contains(CaptureToolbar::Item::PinDone));
+        QVERIFY(!preferences.toolbarLayout(CaptureToolbar::Kind::Pin).contains(CaptureToolbar::Item::Copy));
         QCOMPARE(preferences.toolbarAppearance.size, 2);
+
+        // Verify per-kind required tools & defaults match actual runtime toolbars
+        using CaptureToolbar::Item;
+        using CaptureToolbar::Kind;
+        QVERIFY(CaptureToolbar::required(Item::PinDone, Kind::Pin));
+        QVERIFY(CaptureToolbar::required(Item::Cancel, Kind::Pin));
+        QVERIFY(!CaptureToolbar::required(Item::PinShadow, Kind::Pin));
+        QVERIFY(CaptureToolbar::defaults(Kind::Pin).contains(Item::PinShadow));
+        QVERIFY(CaptureToolbar::defaults(Kind::Pin).contains(Item::PinOpacity));
+        QVERIFY(CaptureToolbar::defaults(Kind::Pin).contains(Item::PinDone));
+        QVERIFY(CaptureToolbar::defaults(Kind::Recording).contains(Item::ClearAnnotations));
+        QVERIFY(!CaptureToolbar::defaults(Kind::Recording).contains(Item::Save));
+        QVERIFY(CaptureToolbar::defaults(Kind::Demo).contains(Item::Laser));
+        QVERIFY(CaptureToolbar::defaults(Kind::Demo).contains(Item::Whiteboard));
+        QVERIFY(CaptureToolbar::defaults(Kind::Demo).contains(Item::MouseThrough));
+        QVERIFY(CaptureToolbar::defaults(Kind::Demo).contains(Item::ClearAnnotations));
 
         QFile file(settings.fileName());
         QVERIFY(file.open(QIODevice::ReadOnly));
@@ -483,38 +501,21 @@ private slots:
         QCOMPARE(savedCaptures({QStringLiteral("work"), {}, {}}).size(), 2);
         QVERIFY(savedCaptures({{}, date.addDays(1), {}}).isEmpty());
     }
-    void discoversUnindexedMediaOnlyInConfiguredOutputs()
+    void filtersHistoryTagsAndRefusesToTrashDirectories()
     {
-        using Kind = CaptureOutputKind;
         const auto root = temp_.filePath(QStringLiteral("history-output"));
         const auto nested = QDir(root).filePath(QStringLiteral("sub"));
         QVERIFY(QDir().mkpath(nested));
         const auto indexed = QDir(nested).filePath(QStringLiteral("indexed.png"));
-        const auto image = QDir(nested).filePath(QStringLiteral("other.JPG"));
-        const auto movie = QDir(root).filePath(QStringLiteral("other.mp4"));
-        const auto text = QDir(root).filePath(QStringLiteral("metadata.txt"));
-        for (const auto& path : {indexed, image, movie, text}) {
-            QFile file(path);
-            QVERIFY(file.open(QIODevice::WriteOnly));
-        }
+        QFile file(indexed);
+        QVERIFY(file.open(QIODevice::WriteOnly));
         recordSavedCapture(indexed, QSize(12, 9), true);
-        QVERIFY(otherCaptures().isEmpty());
-        CapturePreferences preferences;
-        preferences.output(Kind::Screenshot).directory = root;
-        preferences.output(Kind::Recording).directory = nested;
-        QVERIFY(preferences.save());
-        QVERIFY(setCaptureHistoryTags(image, {QStringLiteral(" Project "), QStringLiteral("project")}));
-        const auto other = otherCaptures();
-        QCOMPARE(other.size(), 2);
-        const auto shot = std::ranges::find(other, image, &SavedCapture::path);
-        const auto video = std::ranges::find(other, movie, &SavedCapture::path);
-        QVERIFY(shot != other.end() && video != other.end());
-        QCOMPARE(shot->kind, Kind::Screenshot);
-        QCOMPARE(video->kind, Kind::Recording);
-        QCOMPARE(shot->tags, QStringList{QStringLiteral("Project")});
+        QVERIFY(setCaptureHistoryTags(indexed, {QStringLiteral(" Project "), QStringLiteral("project")}));
+        const auto captures = savedCaptures();
+        QCOMPARE(captures.size(), 1);
+        QCOMPARE(captures.first().tags, QStringList{QStringLiteral("Project")});
         const CaptureHistoryFilter filter{.fileName = QStringLiteral("project"), .tag = QStringLiteral("PROJECT")};
-        QVERIFY(filter.matches(*shot));
-        QVERIFY(!filter.matches(*video));
+        QVERIFY(filter.matches(captures.first()));
         QVERIFY(!trashCaptureHistoryFile(nested));
         QVERIFY(QFileInfo::exists(indexed));
     }

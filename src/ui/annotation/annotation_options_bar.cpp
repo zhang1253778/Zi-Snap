@@ -286,7 +286,7 @@ void AnnotationCanvas::buildControls()
 QRect AnnotationCanvas::popoverWorkArea() const
 {
     if (auto* host = annotationOptions_->parentWidget()) return host->rect();
-    return surface_.rect();
+    return UiHelpers::screenWorkAreaFor(annotationOptions_);
 }
 
 bool AnnotationCanvas::dismissPopovers()

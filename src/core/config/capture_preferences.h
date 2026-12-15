@@ -44,7 +44,7 @@ struct CapturePreferences
     bool snapToElements = true;
     bool copyAutomatically = false;
     bool recordHistory = true;
-    int recordFramesPerSecond = 6;
+    int recordFramesPerSecond = 30;
     int screenshotCornerRadius = 0;
     bool whiteboard = false;
     bool cancelConfirmDialog = false;

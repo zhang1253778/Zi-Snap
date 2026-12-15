@@ -1,13 +1,10 @@
 #include "capture_history.h"
 
 #include "capture_preferences.h"
-#include "capture/capture_media.h"
 #include "history_tags.h"
-#include "imaging/image_io.h"
 
 #include <QCryptographicHash>
 #include <QDir>
-#include <QDirIterator>
 #include <QFileInfo>
 #include <QSet>
 #include <QSettings>
@@ -81,48 +78,6 @@ bool CaptureHistoryFilter::matches(const SavedCapture& capture) const
     const auto term = fileName.trimmed();
     const auto contains = [&](const QString& text) { return text.contains(term, Qt::CaseInsensitive); };
     return contains(QFileInfo(capture.path).fileName()) || std::ranges::any_of(capture.tags, contains);
-}
-
-QStringList configuredCaptureDirectories()
-{
-    QStringList directories;
-    for (const auto kind : CaptureOutput::kinds) {
-        const auto directory = CapturePreferences::currentOutput(kind).directory;
-        if (QDir::isAbsolutePath(directory) && QFileInfo(directory).isDir()) directories.append(QDir::cleanPath(directory));
-    }
-    directories.removeDuplicates();
-    return directories;
-}
-
-QList<SavedCapture> otherCaptures()
-{
-    QSet<QString> seen;
-    const QSettings tags;
-    for (const auto kind : CaptureOutput::kinds) {
-        QSettings index;
-        index.beginGroup(filesGroup(kind));
-        for (const auto& key : index.childKeys()) {
-            seen.insert(pathIdentity(index.value(key).toMap().value(QStringLiteral("path")).toString()));
-        }
-    }
-    QList<SavedCapture> results;
-    for (const auto& directory : configuredCaptureDirectories()) {
-        QDirIterator files(directory, QDir::Files | QDir::NoSymLinks, QDirIterator::Subdirectories);
-        while (files.hasNext()) {
-            files.next();
-            const auto info = files.fileInfo();
-            const bool recording = recordingFormatForSuffix(info.suffix()).has_value();
-            if (!recording && !ImageIO::supportsFileSuffix(info.suffix())) continue;
-            const auto path = info.absoluteFilePath();
-            const auto key = pathIdentity(path);
-            if (seen.contains(key)) continue;
-            seen.insert(key);
-            const auto date = info.birthTime().isValid() ? info.birthTime() : info.lastModified();
-            results.append({path, {}, date, recording ? CaptureOutputKind::Recording : CaptureOutputKind::Screenshot,
-                            tags.value(tagsKey(path)).toStringList()});
-        }
-    }
-    return results;
 }
 
 bool setCaptureHistoryTags(const QString& path, const QStringList& tags)

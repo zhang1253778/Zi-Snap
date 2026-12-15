@@ -6,6 +6,7 @@
 #include <QPushButton>
 #include <QRectF>
 #include <QSet>
+#include <QSpinBox>
 #include <QTabBar>
 
 #include <functional>
@@ -52,6 +53,25 @@ class SettingsDateEdit final : public QDateEdit
 {
 public:
     explicit SettingsDateEdit(QDate date, QWidget* parent = nullptr);
+};
+
+class SettingsSpinBox final : public QSpinBox
+{
+public:
+    explicit SettingsSpinBox(QWidget* parent = nullptr);
+
+protected:
+    void resizeEvent(QResizeEvent* event) override;
+    void showEvent(QShowEvent* event) override;
+    void changeEvent(QEvent* event) override;
+
+private:
+    class StepButton;
+    void layoutChildren();
+    void syncButtons();
+
+    StepButton* minus_;
+    StepButton* plus_;
 };
 
 class SettingsToggle final : public QCheckBox

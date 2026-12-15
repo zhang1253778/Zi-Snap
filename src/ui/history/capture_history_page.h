@@ -29,7 +29,7 @@ class ThemeManager;
 class CaptureHistoryPage final : public QWidget
 {
 public:
-    enum class Category { All, Screenshot, Recording, Other, Clipboard };
+    enum class Category { Screenshot, Clipboard, Recording };
     CaptureHistoryPage(ThemeManager& themes, ClipboardHistory& clipboard, Category category, QWidget* parent = nullptr);
     void reload();
     void openOutputDirectory(QWidget& anchor);
@@ -89,7 +89,6 @@ private:
     QPushButton* clear_;
     HistoryPreviewPopup* preview_;
     QList<SavedCapture> indexed_;
-    QList<SavedCapture> other_;
     QList<Entry> records_;
     QList<Card*> cards_;
     int columns_ = 0;
@@ -100,6 +99,4 @@ private:
     QSet<const Card*> inFlightThumbnails_;
     QHash<QString, QImage> thumbnailCache_;
     QList<QString> thumbnailCacheOrder_;
-    QFutureWatcher<QList<SavedCapture>> directoryScan_;
-    bool rescanPending_ = false;
 };

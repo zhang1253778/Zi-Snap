@@ -24,7 +24,9 @@ ThemeManager::IconRole iconRole(CaptureToolbar::Item item)
 {
     using CaptureToolbar::Item;
     using Role = ThemeManager::IconRole;
-    return item == Item::Cancel ? Role::Cancel : item == Item::Copy ? Role::Confirm : Role::Toolbar;
+    if (item == Item::Cancel) return Role::Cancel;
+    if (item == Item::Copy || item == Item::PinDone) return Role::Confirm;
+    return Role::Toolbar;
 }
 
 QIcon toolbarIcon(const ThemeManager& themes, CaptureToolbar::Item item, int size, bool active)
@@ -144,10 +146,10 @@ QToolButton* CaptureToolbarWidgets::dragHandle(ThemeManager& themes, QWidget& pa
         QColor c = themes.iconColor(ThemeManager::IconRole::Toolbar);
         c.setAlpha(0x80);
         grip->setIcon(snowAirIcon(SnowAirIcon::DragHandle, 18, c));
+        grip->setFixedSize(22, themes.toolbarButtonSize());
     };
     QObject::connect(&themes, &ThemeManager::themeChanged, grip, refresh);
     refresh();
-    grip->setFixedSize(22, buttonSize);
     grip->setIconSize(QSize(18, 18));
     grip->setCursor(Qt::SizeAllCursor);
     grip->setFocusPolicy(Qt::NoFocus);

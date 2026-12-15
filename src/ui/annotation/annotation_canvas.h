@@ -36,10 +36,12 @@ public:
     AnnotationCanvas(QWidget& surface, const QImage& baseImage, AnnotationDocument& document,
                      QFrame& options, bool screenshotTools = false,
                      const CapturePreferences::InitialToolDefaults* initialDefaults = nullptr);
+    ~AnnotationCanvas() override;
 
     void addToolButtons(QBoxLayout& toolbar, Qt::ToolButtonStyle style = Qt::ToolButtonTextOnly,
                         const CaptureToolbar::Layout* customLayout = nullptr,
                         bool enablePopovers = false);
+    QToolButton* addFloatingToolButton(QBoxLayout& toolbar, CaptureToolbar::Item item, bool enablePopovers = true);
     QAction* drawingAction(AnnotationTool tool) const { return actions_.value(tool); }
     QAction* undoAction() const { return undoAction_; }
     void setViewport(QRectF imageBounds, QRectF viewport, QRectF clip);

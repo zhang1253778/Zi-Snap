@@ -145,7 +145,11 @@ CaptureTarget focusedCaptureTarget()
     return {};
 }
 
-bool excludeCaptureControls(QWidget&) { return true; }
+bool excludeCaptureControls(QWidget& controls)
+{
+    controls.setProperty("zisnapExcludeFromRecording", true);
+    return true;
+}
 
 void setScreenshotOverlayLevel(QWidget& overlay)
 {

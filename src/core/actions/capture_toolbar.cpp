@@ -28,6 +28,13 @@ const std::array<CaptureToolbar::Entry, int(CaptureToolbar::Item::Count)>& Captu
         {Item::Save, QStringLiteral("save"), QStringLiteral("保存图片"), L'\ue635'},
         {Item::Cancel, QStringLiteral("cancel"), QStringLiteral("取消截图"), L'\ue624'},
         {Item::Copy, QStringLiteral("copy"), QStringLiteral("复制图片"), L'\ue647'},
+        {Item::PinShadow, QStringLiteral("pinShadow"), QStringLiteral("显示阴影"), L'\ue61b'},
+        {Item::PinOpacity, QStringLiteral("pinOpacity"), QStringLiteral("调整不透明度"), L'\ue66b'},
+        {Item::PinDone, QStringLiteral("pinDone"), QStringLiteral("完成标注"), L'\ue616'},
+        {Item::ClearAnnotations, QStringLiteral("clearAnnotations"), QStringLiteral("清空标注"), L'\ue60a'},
+        {Item::Laser, QStringLiteral("laser"), QStringLiteral("激光笔"), L'\ue619'},
+        {Item::Whiteboard, QStringLiteral("whiteboard"), QStringLiteral("白板 / 黑板"), L'\ue696'},
+        {Item::MouseThrough, QStringLiteral("mouseThrough"), QStringLiteral("鼠标穿透"), L'\ue634'},
     }};
     return items;
 }
@@ -54,18 +61,35 @@ CaptureToolbar::Layout CaptureToolbar::subTools(Item slot)
     return tools;
 }
 
-bool CaptureToolbar::required(Item item)
+bool CaptureToolbar::allowed(Item item, Kind kind)
 {
+    const auto pool = defaults(kind);
+    if (pool.contains(item)) return true;
+    const auto& data = entry(item);
+    return data.parentSlot && pool.contains(*data.parentSlot);
+}
+
+bool CaptureToolbar::required(Item item, Kind kind)
+{
+    switch (kind) {
+    case Kind::Screenshot:
+    case Kind::Demo:
+        return item == Item::Cancel || item == Item::Copy;
+    case Kind::Pin:
+        return item == Item::Cancel || item == Item::PinDone;
+    case Kind::Recording:
+        return false;
+    case Kind::Count:
+        break;
+    }
     return item == Item::Cancel || item == Item::Copy;
 }
 
 CaptureToolbar::Layout CaptureToolbar::defaults()
 {
-    Layout layout;
-    for (const auto& item : entries()) {
-        if (!item.parentSlot) layout.append(item.id);
-    }
-    return layout;
+    return {Item::Rectangle, Item::Arrow, Item::Pen, Item::Text, Item::Number, Item::Mosaic,
+            Item::Eraser, Item::Undo, Item::Record, Item::Pin, Item::Ocr, Item::Translate,
+            Item::Long, Item::Editor, Item::Divider, Item::Save, Item::Cancel, Item::Copy};
 }
 
 CaptureToolbar::Layout CaptureToolbar::defaults(Kind kind)
@@ -75,13 +99,15 @@ CaptureToolbar::Layout CaptureToolbar::defaults(Kind kind)
         return defaults();
     case Kind::Recording:
         return {Item::Rectangle, Item::Arrow, Item::Pen, Item::Text, Item::Number, Item::Mosaic,
-                Item::Eraser, Item::Divider, Item::Undo, Item::Divider, Item::Save, Item::Cancel, Item::Copy};
+                Item::Eraser, Item::Divider, Item::Undo, Item::ClearAnnotations};
     case Kind::Demo:
         return {Item::Rectangle, Item::Arrow, Item::Pen, Item::Text, Item::Number, Item::Mosaic,
-                Item::Eraser, Item::Divider, Item::Undo, Item::Divider, Item::Save, Item::Cancel, Item::Copy};
+                Item::Eraser, Item::Undo, Item::Laser, Item::Whiteboard, Item::MouseThrough,
+                Item::Divider, Item::ClearAnnotations, Item::Cancel, Item::Copy};
     case Kind::Pin:
-        return {Item::Rectangle, Item::Arrow, Item::Pen, Item::Text, Item::Number, Item::Mosaic,
-                Item::Eraser, Item::Divider, Item::Undo, Item::Divider, Item::Cancel, Item::Copy};
+        return {Item::PinShadow, Item::PinOpacity, Item::Divider, Item::Rectangle, Item::Arrow,
+                Item::Pen, Item::Text, Item::Number, Item::Mosaic, Item::Eraser, Item::Undo,
+                Item::Cancel, Item::PinDone};
     case Kind::Count:
         break;
     }
@@ -100,18 +126,20 @@ QString CaptureToolbar::kindName(Kind kind)
     return QStringLiteral("截图工具栏");
 }
 
-CaptureToolbar::Layout CaptureToolbar::decode(const QStringList& keys)
+CaptureToolbar::Layout CaptureToolbar::decode(const QStringList& keys, Kind kind)
 {
     Layout layout;
+    const auto pool = defaults(kind);
     for (const auto& key : keys) {
         const auto* item = find(key);
         if (!item) continue;
         if (item->parentSlot && keys.contains(entry(*item->parentSlot).key)) continue;
         const auto slot = item->parentSlot.value_or(item->id);
+        if (!pool.contains(slot)) continue;
         if (!layout.contains(slot)) layout.append(slot);
     }
-    for (const auto& item : entries()) {
-        if (required(item.id) && !layout.contains(item.id)) layout.append(item.id);
+    for (const auto id : pool) {
+        if (required(id, kind) && !layout.contains(id)) layout.append(id);
     }
     return layout;
 }
@@ -123,9 +151,9 @@ QStringList CaptureToolbar::encode(const Layout& layout)
     return keys;
 }
 
-CaptureToolbar::Layout CaptureToolbar::moved(Layout layout, Item item, qsizetype position)
+CaptureToolbar::Layout CaptureToolbar::moved(Layout layout, Item item, qsizetype position, Kind kind)
 {
-    if (position < 0 && required(item)) return layout;
+    if (position < 0 && required(item, kind)) return layout;
     layout.removeAll(item);
     if (position >= 0) layout.insert(qMin(position, layout.size()), item);
     return layout;
