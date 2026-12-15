@@ -7,13 +7,14 @@
 #include "common/prop_slider.h"
 #include "common/qr_result_card.h"
 #include "overlay/capture_toolbar_widgets.h"
+#include "text/capture_ocr_view.h"
 #include "theme/snowair_icons.h"
 #include "theme/theme_manager.h"
 
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
-#include <QPainter>
+#include <QMouseEvent>
 #include <QPropertyAnimation>
 #include <QScreen>
 #include <QSignalBlocker>
@@ -32,7 +33,7 @@ constexpr int toolbarInset = 15;
 
 void RegionOverlay::buildSelectionInfo()
 {
-    shadow_ = CapturePreferences::loadScreenshotShadow();
+    shadow_ = CapturePreferences::currentScreenshotShadow();
     selectionInfo_ = new QFrame(this);
     selectionInfo_->setObjectName(QStringLiteral("captureSelectionInfo"));
     selectionInfo_->setAccessibleName(QStringLiteral("选区信息"));
@@ -68,15 +69,17 @@ void RegionOverlay::buildSelectionInfo()
     cornerToggle_ = button(QStringLiteral("本次截图圆角"), "captureCornerToggle", SnowAirIcon::RoundCorner);
     shadowToggle_ = button(QStringLiteral("截图阴影"), "captureShadowToggle", SnowAirIcon::Shadow);
     shadowToggle_->setChecked(shadow_.enabled);
-    shadowSwatch_ = new QToolButton(selectionInfo_);
-    shadowSwatch_->setObjectName(QStringLiteral("captureShadowColor"));
-    shadowSwatch_->setFixedSize(24, 26);
-    shadowSwatch_->setIconSize(QSize(18, 18));
-    shadowSwatch_->setAccessibleName(QStringLiteral("选择截图阴影颜色"));
-    shadowSwatch_->setToolTip(shadowSwatch_->accessibleName());
-    shadowSwatch_->setCursor(Qt::PointingHandCursor);
-    updateShadowSwatch();
-    shadowSwatch_->setVisible(shadow_.enabled);
+    shadowToggle_->setContextMenuPolicy(Qt::PreventContextMenu);
+    shadowToggle_->installEventFilter(this);
+    updateShadowToggleTip();
+    shadowPopoverHideTimer_.setSingleShot(true);
+    shadowPopoverHideTimer_.setInterval(180);
+    connect(&shadowPopoverHideTimer_, &QTimer::timeout, this, [this] {
+        if (!shadowPopoverHoverMode_) return;
+        if (shadowToggle_ && shadowToggle_->underMouse()) return;
+        if (shadowColorPopover_ && shadowColorPopover_->underMouse()) return;
+        dismissShadowColorPopover();
+    });
     cornerSize_ = new QSpinBox(selectionInfo_);
     cornerSize_->setObjectName(QStringLiteral("captureCornerSize"));
     cornerSize_->setAccessibleName(QStringLiteral("本次截图圆角半径"));
@@ -97,7 +100,6 @@ void RegionOverlay::buildSelectionInfo()
     row->addWidget(cornerToggle_);
     row->addWidget(cornerSlider_);
     row->addWidget(shadowToggle_);
-    row->addWidget(shadowSwatch_);
     connect(aspectLock_, &QToolButton::clicked, this, [this] { setFocus(Qt::OtherFocusReason); });
     connect(cornerToggle_, &QToolButton::toggled, this, [this](bool enabled) {
         cornerRadius_ = enabled ? cornerSize_->value() : 0;
@@ -119,46 +121,57 @@ void RegionOverlay::buildSelectionInfo()
     connect(shadowToggle_, &QToolButton::toggled, this, [this](bool enabled) {
         shadow_.enabled = enabled;
         CapturePreferences::saveScreenshotShadow(shadow_);
-        shadowSwatch_->setVisible(enabled);
-        placeSelectionInfo();
+        if (!enabled) dismissShadowColorPopover();
+        updateShadowToggleTip();
         update();
-    });
-    connect(shadowSwatch_, &QToolButton::clicked, this, [this] {
-        if (dismissShadowColorPopover()) return;
-        canvas_->dismissPopovers();
-        if (!shadowColorPopover_) {
-            shadowColorPopover_ = new ColorPopover(this, shadowSwatch_->accessibleName());
-            shadowColorPopover_->setObjectName(QStringLiteral("captureShadowColorPopover"));
-            connect(shadowColorPopover_, &ColorPopover::colorPicked, this, [this](QColor color) {
-                color.setAlphaF(shadow_.color.alphaF());
-                if (color == shadow_.color) return;
-                shadow_.color = color;
-                CapturePreferences::saveScreenshotShadow(shadow_);
-                updateShadowSwatch();
-                update();
-            });
-        }
-        shadowColorPopover_->openFor(shadowSwatch_, QColor::fromRgb(shadow_.color.rgb()), toolbarWorkArea());
     });
     selectionInfo_->hide();
 }
 
-void RegionOverlay::updateShadowSwatch()
+void RegionOverlay::updateShadowToggleTip()
 {
-    const qreal dpr = snowAirIconDpr();
-    QPixmap chip(qRound(18 * dpr), qRound(18 * dpr));
-    chip.setDevicePixelRatio(dpr);
-    chip.fill(Qt::transparent);
-    QPainter p(&chip);
-    p.setRenderHint(QPainter::Antialiasing);
-    p.setPen(QPen(QColor(255, 255, 255, 90), 1.0));
-    p.setBrush(QColor::fromRgb(shadow_.color.rgb()));
-    p.drawRoundedRect(QRectF(1.0, 1.0, 16.0, 16.0), 2.5, 2.5);
-    shadowSwatch_->setIcon(QIcon(chip));
+    if (!shadowToggle_) return;
+    shadowToggle_->setToolTip(shadow_.enabled
+        ? QString{}
+        : QStringLiteral("截图阴影（开启后悬停或右键选色）"));
+}
+
+void RegionOverlay::openShadowColorPopover(bool hoverTriggered)
+{
+    if (!shadow_.enabled || !shadowToggle_ || !selectionInfo_ || !selectionInfo_->isVisible()) return;
+    shadowPopoverHideTimer_.stop();
+    canvas_->dismissPopovers();
+    if (toolPicker_) toolPicker_->hide();
+    if (floatingTip_) floatingTip_->hideFor();
+    if (!shadowColorPopover_) {
+        shadowColorPopover_ = new ColorPopover(this, QStringLiteral("选择截图阴影颜色"));
+        shadowColorPopover_->setObjectName(QStringLiteral("captureShadowColorPopover"));
+        shadowColorPopover_->installEventFilter(this);
+        connect(shadowColorPopover_, &ColorPopover::colorPicked, this, [this](QColor color) {
+            shadowPopoverHideTimer_.stop();
+            shadowPopoverHoverMode_ = false;
+            color.setAlphaF(shadow_.color.alphaF());
+            if (color == shadow_.color) return;
+            shadow_.color = color;
+            CapturePreferences::saveScreenshotShadow(shadow_);
+            update();
+        });
+    }
+    shadowPopoverHoverMode_ = hoverTriggered;
+    shadowColorPopover_->openFor(shadowToggle_, QColor::fromRgb(shadow_.color.rgb()), toolbarWorkArea());
+}
+
+void RegionOverlay::scheduleHideShadowColorPopover()
+{
+    if (shadowPopoverHoverMode_ && shadowColorPopover_ && shadowColorPopover_->isVisible()) {
+        shadowPopoverHideTimer_.start();
+    }
 }
 
 bool RegionOverlay::dismissShadowColorPopover()
 {
+    shadowPopoverHideTimer_.stop();
+    shadowPopoverHoverMode_ = false;
     if (!shadowColorPopover_ || !shadowColorPopover_->isVisible()) return false;
     shadowColorPopover_->hide();
     return true;
@@ -192,6 +205,7 @@ void RegionOverlay::addToolbarChrome()
         toolbarPosition_ = position;
         moveToolbar(position, area);
         placeAnnotationOptions(area);
+        if (ocr_) ocr_->placeControls();
     });
     grip->setObjectName(QStringLiteral("captureToolbarGrip"));
     toolbarLayout_->insertWidget(0, grip);
@@ -209,9 +223,9 @@ void RegionOverlay::addToolbarChrome()
         connect(button, &QToolButton::clicked, this, &RegionOverlay::toggleToolbar);
         return button;
     };
-    collapseToolbar_ = control(toolbar_, "captureToolbarCollapse", QStringLiteral("收起截图工具栏"), L'\ue650');
+    collapseToolbar_ = control(toolbar_, "captureToolbarCollapse", QStringLiteral("收起截图工具栏"), SnowAirIcon::Collapse);
     toolbarLayout_->addWidget(collapseToolbar_);
-    expandToolbar_ = control(this, "captureToolbarExpand", QStringLiteral("展开截图工具栏"), L'\ue651');
+    expandToolbar_ = control(this, "captureToolbarExpand", QStringLiteral("展开截图工具栏"), SnowAirIcon::Expand);
     expandToolbar_->hide();
 }
 
@@ -296,6 +310,45 @@ void RegionOverlay::hideToolbar()
 
 bool RegionOverlay::eventFilter(QObject* watched, QEvent* event)
 {
+    if (watched == shadowToggle_) {
+        if (event->type() == QEvent::Enter) {
+            shadowPopoverHideTimer_.stop();
+            if (shadow_.enabled && (!shadowColorPopover_ || !shadowColorPopover_->isVisible())) {
+                openShadowColorPopover(true);
+            }
+        } else if (event->type() == QEvent::Leave) {
+            scheduleHideShadowColorPopover();
+        } else if (event->type() == QEvent::MouseButtonPress) {
+            const auto* mouse = static_cast<QMouseEvent*>(event);
+            if (mouse->button() == Qt::RightButton) {
+                if (shadow_.enabled) {
+                    if (shadowColorPopover_ && shadowColorPopover_->isVisible()) {
+                        if (shadowPopoverHoverMode_) {
+                            shadowPopoverHoverMode_ = false;
+                            shadowPopoverHideTimer_.stop();
+                        } else {
+                            dismissShadowColorPopover();
+                        }
+                    } else {
+                        openShadowColorPopover(false);
+                    }
+                }
+                return true;
+            }
+        } else if (event->type() == QEvent::MouseButtonRelease) {
+            const auto* mouse = static_cast<QMouseEvent*>(event);
+            if (mouse->button() == Qt::RightButton) return true;
+        } else if (event->type() == QEvent::ContextMenu) {
+            return true;
+        }
+    }
+    if (watched == shadowColorPopover_) {
+        if (event->type() == QEvent::Enter) {
+            shadowPopoverHideTimer_.stop();
+        } else if (event->type() == QEvent::Leave) {
+            scheduleHideShadowColorPopover();
+        }
+    }
     if (event->type() == QEvent::Enter && (watched == toolbar_ || watched == annotationOptions_ || watched == toolPicker_)) {
         canvas_->updateTextHover(std::nullopt);
     }
@@ -313,8 +366,8 @@ bool RegionOverlay::eventFilter(QObject* watched, QEvent* event)
                 auto entries = ToolPickerPopover::annotationEntries(item, selected, true);
                 if (item == CaptureToolbar::Item::Ocr) {
                     entries = {
-                        {QStringLiteral("ocr"),    QStringLiteral("OCR 文字识别"), L'\ue61d', ocr_ != nullptr},
-                        {QStringLiteral("qrcode"), QStringLiteral("扫描二维码"),   L'\ue604', qrCard_ && qrCard_->isVisible()},
+                        {QStringLiteral("ocr"),    QStringLiteral("OCR 文字识别"), SnowAirIcon::Ocr, ocr_ != nullptr},
+                        {QStringLiteral("qrcode"), QStringLiteral("扫描二维码"),   SnowAirIcon::Qrcode, qrCard_ && qrCard_->isVisible()},
                     };
                 }
                 if (!entries.isEmpty()) {
@@ -373,6 +426,7 @@ void RegionOverlay::placeToolbar()
         toolbar_->raise();
         placeAnnotationOptions(workArea);
     }
+    if (ocr_) ocr_->placeControls();
     update();
 }
 
@@ -393,42 +447,21 @@ void RegionOverlay::placeAnnotationOptions(const QRect& workArea)
         ? QRect(bar.center().x() - 16, bar.top(), 32, bar.height())
         : QRect(bar.topLeft() + (*active)->geometry().topLeft(), (*active)->size());
 
-    if (auto* bubble = qobject_cast<PopoverBubble*>(annotationOptions_)) {
-        const QSize size = bubble->sizeHint();
-        const int above = bar.y() - toolbarGap - size.height();
-        const int below = bar.y() + bar.height() + toolbarGap;
-        const int maxY = workArea.y() + workArea.height() - size.height();
-        bool preferBelow = true;
-        if (above >= workArea.y()) {
-            const int ax = qBound(workArea.x(), anchor.center().x() - size.width() / 2,
-                                  qMax(workArea.x(), workArea.x() + workArea.width() - size.width()));
-            const QRectF overlapAbove = confirmed_.intersected(QRectF(QPoint(ax, above), size));
-            const QRectF overlapBelow = confirmed_.intersected(QRectF(QPoint(ax, below), size));
-            if (below > maxY || overlapAbove.height() < overlapBelow.height()) preferBelow = false;
-        }
-        bubble->placeForAnchor(anchor, workArea, preferBelow, 4);
-        bubble->show();
-        bubble->raise();
-        return;
-    }
-
-    const QSize size = annotationOptions_->size();
-    int x = bar.x();
-    if (size.width() < bar.width()) {
-        x = qBound(bar.x(), anchor.center().x() - size.width() / 2, bar.x() + bar.width() - size.width());
-    }
-    x = qBound(workArea.x(), x, qMax(workArea.x(), workArea.x() + workArea.width() - size.width()));
-
+    auto* bubble = qobject_cast<PopoverBubble*>(annotationOptions_);
+    if (!bubble) return;
+    const QSize size = bubble->sizeHint();
     const int above = bar.y() - toolbarGap - size.height();
     const int below = bar.y() + bar.height() + toolbarGap;
     const int maxY = workArea.y() + workArea.height() - size.height();
-    int y = below;
+    bool preferBelow = true;
     if (above >= workArea.y()) {
-        const QRectF overlapAbove = confirmed_.intersected(QRectF(QPoint(x, above), size));
-        const QRectF overlapBelow = confirmed_.intersected(QRectF(QPoint(x, below), size));
-        if (below > maxY || overlapAbove.height() < overlapBelow.height()) y = above;
+        const int ax = qBound(workArea.x(), anchor.center().x() - size.width() / 2,
+                              qMax(workArea.x(), workArea.x() + workArea.width() - size.width()));
+        const QRectF overlapAbove = confirmed_.intersected(QRectF(QPoint(ax, above), size));
+        const QRectF overlapBelow = confirmed_.intersected(QRectF(QPoint(ax, below), size));
+        if (below > maxY || overlapAbove.height() < overlapBelow.height()) preferBelow = false;
     }
-    annotationOptions_->move(x, qBound(workArea.y(), y, qMax(workArea.y(), maxY)));
-    annotationOptions_->show();
-    annotationOptions_->raise();
+    bubble->placeForAnchor(anchor, workArea, preferBelow, 4);
+    bubble->show();
+    bubble->raise();
 }

@@ -256,12 +256,44 @@ private slots:
         auto checkedToolCount = [&] {
             int count = 0;
             for (auto* btn : editBar->findChildren<QToolButton*>()) {
-                if (btn->isCheckable() && btn->isChecked()) ++count;
+                if (btn->defaultAction() && btn->isCheckable() && btn->isChecked()) ++count;
             }
             return count;
         };
         QCOMPARE(checkedToolCount(), 0);
         QVERIFY(!editOptions->isVisible());
+
+        // Pin edit bar provides drag handle, shadow toggle (reusing setPinShadow), and opacity slider popover.
+        QVERIFY(editBar->findChild<QToolButton*>(QStringLiteral("toolbarDragHandle")));
+        auto* shadowBtn = editBar->findChild<QToolButton*>(QStringLiteral("pinEditShadow"));
+        auto* opacityBtn = editBar->findChild<QToolButton*>(QStringLiteral("pinEditOpacity"));
+        QVERIFY(shadowBtn && shadowBtn->isCheckable() && shadowBtn->isChecked());
+        QVERIFY(opacityBtn && opacityBtn->isCheckable() && !opacityBtn->isChecked());
+        auto* picture = pin->findChild<QLabel*>(QStringLiteral("workspaceImage"));
+        QVERIFY(picture);
+        shadowBtn->click();
+        QVERIFY(!shadowBtn->isChecked());
+        QCOMPARE(pin->size(), picture->size());
+        shadowBtn->click();
+        QVERIFY(shadowBtn->isChecked());
+        QCOMPARE(pin->size(), picture->size() + QSize(40, 40));
+
+        opacityBtn->click();
+        QVERIFY(opacityBtn->isChecked());
+        QWidget* opacityPop = nullptr;
+        for (auto* w : QApplication::topLevelWidgets()) {
+            if (w->objectName() == QStringLiteral("pinOpacityPopover") && w->isVisible()) {
+                opacityPop = w;
+                break;
+            }
+        }
+        QVERIFY(opacityPop);
+        auto* pinOpacitySlider = opacityPop->findChild<PropSlider*>(QStringLiteral("nestedPropSlider"));
+        QVERIFY(pinOpacitySlider);
+        QCOMPARE(pinOpacitySlider->value(), 65);
+        pinOpacitySlider->setValue(45);
+        QCOMPARE(qRound(pin->windowOpacity() * 100), 45);
+
         auto* penBtn = [&]() -> QToolButton* {
             for (auto* btn : editBar->findChildren<QToolButton*>()) {
                 if (btn->accessibleName() == QStringLiteral("画笔")) return btn;
@@ -270,6 +302,8 @@ private slots:
         }();
         QVERIFY(penBtn);
         penBtn->click();
+        QVERIFY(!opacityPop->isVisible());
+        QVERIFY(!opacityBtn->isChecked());
         QVERIFY(editOptions->isVisible());
         auto* colorBtn = editOptions->findChild<QToolButton*>(QStringLiteral("annotationColorPicker"));
         QVERIFY(colorBtn);
@@ -311,7 +345,7 @@ private slots:
         const auto origin = QApplication::primaryScreen()->availableGeometry().topLeft();
 
         // 1. Even with screenshot export shadow disabled, pin opens with default elevated neutral shadow.
-        CapturePreferences::saveScreenshotShadow({false, QColor(0, 0, 0, 64)});
+        CapturePreferences::saveScreenshotShadow({false, QColor(22, 119, 255, 64)});
         showPinnedImage(image, QRectF(origin + QPoint(80, 80), image.size()));
         QPointer<QWidget> defaultPin = windowNamed(QStringLiteral("pinnedImage"));
         QVERIFY(defaultPin && defaultPin->isVisible());
@@ -1154,6 +1188,9 @@ private slots:
         lockBtn->click();
         QVERIFY(!lockBtn->isChecked());
         QVERIFY(rowsBox->isEnabled() && colsBox->isEnabled());
+        lockBtn->click();
+        lockBtn->click();
+        QCOMPARE(lockBtn->findChildren<QObject*>(QStringLiteral("__editorChromeIconBinding"), Qt::FindDirectChildrenOnly).size(), 1);
     }
 };
 

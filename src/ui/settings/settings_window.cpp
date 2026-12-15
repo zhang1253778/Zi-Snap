@@ -36,9 +36,9 @@ struct PageInfo {
 };
 
 constexpr std::array<PageInfo, 8> pageInfo{{
-    {"全局热键", L'\ue64d'}, {"快捷翻译", L'\ue64e'}, {"系统按键", L'\ue66f'},
-    {"外观设置", L'\ue64b'}, {"功能设置", L'\ue64c'}, {"历史记录", L'\ue61c'},
-    {"插件集成", L'\ue649'}, {"关于", L'\ue636'},
+    {"全局热键", SnowAirIcon::Hotkey}, {"快捷翻译", SnowAirIcon::Quick}, {"系统按键", SnowAirIcon::SystemKeys},
+    {"外观设置", SnowAirIcon::Appearance}, {"功能设置", SnowAirIcon::Function}, {"历史记录", SnowAirIcon::Folder},
+    {"插件集成", SnowAirIcon::Plugin}, {"关于", SnowAirIcon::Logo},
 }};
 
 } // namespace
@@ -114,7 +114,7 @@ SettingsWindow::SettingsWindow(ThemeManager& themes, ClipboardHistory& clipboard
 
     auto* brand = new QHBoxLayout;
     brand->setSpacing(8);
-    auto* mark = label(QString(QChar(0xe636)), "brandMark");
+    auto* mark = label(QString(QChar(SnowAirIcon::Logo)), "brandMark");
     mark->setFont(snowAirIconFont(40));
     mark->setAlignment(Qt::AlignCenter);
     mark->setFixedSize(44, 44);
@@ -234,6 +234,7 @@ SettingsWindow::SettingsWindow(ThemeManager& themes, ClipboardHistory& clipboard
 
     buildOther(*addScrollPage(*featurePages_, {}), themes);
     buildHistory(themes, clipboardHistory);
+    pluginsPage_ = pages_->count();
     buildPlugins();
     buildAbout();
 
@@ -242,7 +243,7 @@ SettingsWindow::SettingsWindow(ThemeManager& themes, ClipboardHistory& clipboard
         endShortcutRecording();
         pages_->setCurrentIndex(page);
         if (page == featuresPage_) featureTabs_->setCurrentIndex(Basic);
-        if (page == 6) refreshOcrEngines();
+        if (page == pluginsPage_) refreshOcrEngines();
     });
     connect(theme_, &QComboBox::currentIndexChanged, this, [this] {
         auto next = preferences_;
@@ -347,7 +348,7 @@ void SettingsWindow::selectTranslationSettings()
 void SettingsWindow::showEvent(QShowEvent* event)
 {
     QWidget::showEvent(event);
-    if (pages_->currentIndex() == 6 || (pages_->currentIndex() == featuresPage_ && featureTabs_->currentIndex() == Recognition)) refreshOcrEngines();
+    if (pages_->currentIndex() == pluginsPage_ || (pages_->currentIndex() == featuresPage_ && featureTabs_->currentIndex() == Recognition)) refreshOcrEngines();
 }
 
 void SettingsWindow::showMessage(const QString& error)

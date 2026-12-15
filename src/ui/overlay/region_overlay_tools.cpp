@@ -110,7 +110,7 @@ void RegionOverlay::showQrResults(const QList<QrCodeResult>& results)
         badge->setCheckable(true);
         badge->setFixedSize(qrBadgeSize, qrBadgeSize);
         badge->setIconSize(QSize(24, 24));
-        themes_.bindIcon(badge, L'\ue604', 24, ThemeManager::IconRole::OnAccent);
+        themes_.bindIcon(badge, SnowAirIcon::Qrcode, 24, ThemeManager::IconRole::OnAccent);
         connect(badge, &QPushButton::clicked, this, [this, badge, result] { toggleQrCard(badge, result); });
 
         const auto center = toView.map(result.bounds.center());

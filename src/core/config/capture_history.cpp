@@ -21,11 +21,7 @@ constexpr qsizetype historyLimit = 100;
 
 QString pathIdentity(const QString& path)
 {
-    auto identity = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
-#ifdef Q_OS_WIN
-    identity = identity.toCaseFolded();
-#endif
-    return identity;
+    return normalizedPathIdentity(path, true);
 }
 
 QString tagsKey(const QString& path)
@@ -60,7 +56,7 @@ QList<SavedCapture> savedCaptures(const CaptureHistoryFilter& filter, CaptureOut
 {
     QSettings settings;
     settings.beginGroup(filesGroup(kind));
-    removeExpired(settings, CapturePreferences::loadOutput(kind).retentionDays);
+    removeExpired(settings, CapturePreferences::currentOutput(kind).retentionDays);
     const QSettings tags;
     QList<SavedCapture> records;
     for (const auto& key : settings.childKeys()) {
@@ -81,11 +77,7 @@ QList<SavedCapture> savedCaptures(const CaptureHistoryFilter& filter, CaptureOut
 
 bool CaptureHistoryFilter::matches(const SavedCapture& capture) const
 {
-    if (!tag.isEmpty() && !capture.tags.contains(tag, Qt::CaseInsensitive)) return false;
-    if (from.isValid() || through.isValid()) {
-        const auto day = capture.savedAt.toLocalTime().date();
-        if (!day.isValid() || (from.isValid() && day < from) || (through.isValid() && day > through)) return false;
-    }
+    if (!matchesHistoryDateAndTag(capture.savedAt, capture.tags, from, through, tag)) return false;
     const auto term = fileName.trimmed();
     const auto contains = [&](const QString& text) { return text.contains(term, Qt::CaseInsensitive); };
     return contains(QFileInfo(capture.path).fileName()) || std::ranges::any_of(capture.tags, contains);
@@ -95,7 +87,7 @@ QStringList configuredCaptureDirectories()
 {
     QStringList directories;
     for (const auto kind : CaptureOutput::kinds) {
-        const auto directory = CapturePreferences::loadOutput(kind).directory;
+        const auto directory = CapturePreferences::currentOutput(kind).directory;
         if (QDir::isAbsolutePath(directory) && QFileInfo(directory).isDir()) directories.append(QDir::cleanPath(directory));
     }
     directories.removeDuplicates();
@@ -146,20 +138,40 @@ bool setCaptureHistoryTags(const QString& path, const QStringList& tags)
 
 bool trashCaptureHistoryFile(const QString& path)
 {
-    const QFileInfo info(path);
-    if (info.exists() && (!info.isFile() || !QFile::moveToTrash(path))) return false;
-    const auto identity = pathIdentity(path);
+    return trashCaptureHistoryFiles({path});
+}
+
+bool trashCaptureHistoryFiles(const QStringList& paths)
+{
+    if (paths.isEmpty()) return true;
+    bool allRemoved = true;
+    QSet<QString> identities;
+    QStringList removedPaths;
+    removedPaths.reserve(paths.size());
+    for (const auto& path : paths) {
+        const QFileInfo info(path);
+        if (info.exists() && (!info.isFile() || !QFile::moveToTrash(path))) {
+            allRemoved = false;
+            continue;
+        }
+        identities.insert(pathIdentity(path));
+        removedPaths.append(path);
+    }
+    if (identities.isEmpty()) return allRemoved;
+
     QSettings settings;
     for (const auto kind : CaptureOutput::kinds) {
         settings.beginGroup(filesGroup(kind));
         for (const auto& key : settings.childKeys()) {
-            if (pathIdentity(settings.value(key).toMap().value(QStringLiteral("path")).toString()) == identity) settings.remove(key);
+            if (identities.contains(pathIdentity(settings.value(key).toMap().value(QStringLiteral("path")).toString()))) {
+                settings.remove(key);
+            }
         }
         settings.endGroup();
     }
-    settings.remove(tagsKey(path));
+    for (const auto& path : removedPaths) settings.remove(tagsKey(path));
     settings.sync();
-    return settings.status() == QSettings::NoError;
+    return allRemoved && settings.status() == QSettings::NoError;
 }
 
 void recordSavedCapture(const QString& path, QSize size, bool recordHistory, CaptureOutputKind kind)
@@ -170,9 +182,9 @@ void recordSavedCapture(const QString& path, QSize size, bool recordHistory, Cap
     if (!recordHistory) return;
 
     settings.beginGroup(filesGroup(kind));
-    removeExpired(settings, CapturePreferences::loadOutput(kind).retentionDays);
+    removeExpired(settings, CapturePreferences::currentOutput(kind).retentionDays);
     const auto absolutePath = info.absoluteFilePath();
-    const auto key = QString::fromLatin1(QCryptographicHash::hash(absolutePath.toUtf8(), QCryptographicHash::Sha256).toHex());
+    const auto key = QString::fromLatin1(QCryptographicHash::hash(pathIdentity(absolutePath).toUtf8(), QCryptographicHash::Sha256).toHex());
     settings.setValue(key, QVariantMap{{QStringLiteral("path"), absolutePath}, {QStringLiteral("size"), size},
                                       {QStringLiteral("savedAt"), QDateTime::currentDateTimeUtc()}});
     auto keys = settings.childKeys();
@@ -206,5 +218,5 @@ QString captureDirectory(CaptureOutputKind kind, const CaptureOutputSettings& ou
 QString screenshotDirectory()
 {
     constexpr auto kind = CaptureOutputKind::Screenshot;
-    return captureDirectory(kind, CapturePreferences::loadOutput(kind));
+    return captureDirectory(kind, CapturePreferences::currentOutput(kind));
 }

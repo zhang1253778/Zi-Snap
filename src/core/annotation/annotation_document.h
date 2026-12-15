@@ -56,6 +56,7 @@ public:
     bool setAnnotationColor(qsizetype index, const QColor& color);
     bool setAnnotationBold(qsizetype index, bool bold);
     bool setAnnotationItalic(qsizetype index, bool italic);
+    bool setAnnotationBlurred(qsizetype index, bool blurred, const QImage& baseImage);
     const TextStrokeStyle& textStroke(std::optional<qsizetype> index) const;
     bool setTextStroke(std::optional<qsizetype> index, const TextStrokeStyle& stroke);
     void replaceText(qsizetype index, const QString& text);
@@ -87,6 +88,14 @@ private:
     void eraseTo(QPointF position);
     void record(Step step);
     bool replay(bool forward);
+    template <typename T>
+    bool updateAnnotationField(qsizetype index, T CaptureAnnotation::* member, const T& value)
+    {
+        if (annotations_.at(index).*member == value) return false;
+        record({.type = Step::Edit, .snapshots = snapshot({index})});
+        annotations_[index].*member = value;
+        return true;
+    }
 
     QRectF imageBounds_;
     QRectF clip_;

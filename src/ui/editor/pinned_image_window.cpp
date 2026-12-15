@@ -1,7 +1,9 @@
 #include "pinned_image_window.h"
 
 #include "annotation/annotation_canvas.h"
+#include "annotation/annotation_popovers.h"
 #include "common/popup_menu.h"
+#include "common/ui_helpers.h"
 #include "config/capture_preferences.h"
 #include "editor/editor_chrome.h"
 #include "editor/editor_image_files.h"
@@ -9,6 +11,7 @@
 #include "editor/workspace_picture.h"
 #include "imaging/coordinate_mapper.h"
 #include "imaging/export_service.h"
+#include "overlay/capture_toolbar_widgets.h"
 #include "platform/screen_capture.h"
 #include "text/capture_ocr_view.h"
 #include "theme/snowair_icons.h"
@@ -25,6 +28,7 @@
 #include <QPainter>
 #include <QScreen>
 #include <QShortcut>
+#include <QSignalBlocker>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QWheelEvent>
@@ -37,12 +41,6 @@ namespace {
 constexpr int kPinShadowMargin = 20;
 const QColor kDefaultPinShadowColor{0, 0, 0, 96};
 
-QRect workAreaAt(QPoint point)
-{
-    const auto* screen = QApplication::screenAt(point);
-    return (screen ? screen : QApplication::primaryScreen())->availableGeometry();
-}
-
 } // namespace
 
 void PinnedImageWindow::open(QImage image, QRectF screenRegion)
@@ -50,7 +48,7 @@ void PinnedImageWindow::open(QImage image, QRectF screenRegion)
     auto* pin = new PinnedImageWindow(ImageEditDocument(std::move(image)), screenRegion);
     pin->show();
     setWindowShadowEnabled(*pin, false);
-    if (CapturePreferences::load().pinAutoOcr) {
+    if (CapturePreferences::current().pinAutoOcr) {
         QTimer::singleShot(0, pin, [pin] { pin->startPinOcr(); });
     }
 }
@@ -72,8 +70,8 @@ PinnedImageWindow::PinnedImageWindow(ImageEditDocument document, QRectF screenRe
     picture_ = new WorkspacePicture(this);
     picture_->installEventFilter(this);
 
-    const auto preferences = CapturePreferences::load();
-    const auto screenshotShadow = CapturePreferences::loadScreenshotShadow();
+    const auto preferences = CapturePreferences::current();
+    const auto screenshotShadow = CapturePreferences::currentScreenshotShadow();
     pinShadow_.enabled = true;
     pinShadow_.color = screenshotShadow.enabled ? screenshotShadow.color : kDefaultPinShadowColor;
     picture_->pinBorder = preferences.pinBorder;
@@ -89,7 +87,7 @@ PinnedImageWindow::PinnedImageWindow(ImageEditDocument document, QRectF screenRe
     });
     layout->addWidget(picture_);
 
-    const auto work = workAreaAt(screenRegion.center().toPoint());
+    const auto work = UiHelpers::screenWorkAreaFor(screenRegion.center().toPoint());
     baseSize_ = screenRegion.size().toSize();
     if (preferences.pinAutoFit && (baseSize_.width() > work.width() || baseSize_.height() > work.height())) {
         baseSize_.scale(work.size(), Qt::KeepAspectRatio);
@@ -101,6 +99,7 @@ PinnedImageWindow::PinnedImageWindow(ImageEditDocument document, QRectF screenRe
     new QShortcut(QKeySequence::Save, this, [this] { save(); });
     new QShortcut(QKeySequence(Qt::Key_Escape), this, [this] {
         if (dismissPinOcr()) return;
+        if (dismissPinOpacityPopover()) return;
         if (pinEditing_) {
             setPinEditing(false, false);
             return;
@@ -112,6 +111,7 @@ PinnedImageWindow::PinnedImageWindow(ImageEditDocument document, QRectF screenRe
 PinnedImageWindow::~PinnedImageWindow()
 {
     leavePinFocus();
+    if (pinOpacityPopover_) pinOpacityPopover_->deleteLater();
     if (pinEditBar_) pinEditBar_->deleteLater();
     if (pinEditOptions_) pinEditOptions_->deleteLater();
     delete canvas_;
@@ -121,7 +121,7 @@ void PinnedImageWindow::paintEvent(QPaintEvent*)
 {
     if (!pinShadow_.enabled || thumbnailRestore_) return;
     QPainter painter(this);
-    const int radius = picture_->pinBorder ? CapturePreferences::load().pinBorderRadius : 0;
+    const int radius = picture_->pinBorder ? CapturePreferences::current().pinBorderRadius : 0;
     ExportService::paintSelectionShadow(painter, QRectF(picture_->geometry()), radius, pinShadow_.color);
 }
 
@@ -174,10 +174,7 @@ void PinnedImageWindow::contextMenuEvent(QContextMenuEvent* event)
     items.append({.text = QStringLiteral("不透明度"), .slider = true,
                   .sliderMin = 10, .sliderMax = 100, .sliderValue = qBound(10, qRound(windowOpacity() * 100), 100),
                   .sliderSuffix = QStringLiteral("%"),
-                  .onSlide = [this](int percent) {
-        setWindowOpacity(percent / 100.0);
-        showPinPill(QStringLiteral("透明度 %1%").arg(percent));
-    }});
+                  .onSlide = [this](int percent) { setPinOpacityPercent(percent); }});
     items.append({.text = QStringLiteral("缩放模式"), .submenu = {
         {.text = QStringLiteral("直接缩放"), .checkable = true, .checked = !cropZoomMode_,
          .action = [this] { setCropZoomMode(false); }},
@@ -197,22 +194,91 @@ bool PinnedImageWindow::eventFilter(QObject* watched, QEvent* event)
     return handlePictureEvent(event);
 }
 
+bool PinnedImageWindow::handlePinPress(const QMouseEvent& mouse)
+{
+    if (mouse.button() != Qt::LeftButton) return false;
+    const auto hit = picture_->hitPinButton(mouse.position());
+    if (hit == WorkspacePicture::PinHover::Lock) {
+        picture_->pinLocked = !picture_->pinLocked;
+        picture_->update();
+        return true;
+    }
+    if (hit == WorkspacePicture::PinHover::Shadow) {
+        setPinShadow(!pinShadow_.enabled);
+        return true;
+    }
+    if (hit == WorkspacePicture::PinHover::Edit) {
+        setPinEditing(true, true);
+        return true;
+    }
+    if (hit == WorkspacePicture::PinHover::Close) {
+        close();
+        return true;
+    }
+    if (picture_->pinLocked) return true;
+    pinResizeEdges_ = (!thumbnailRestore_ && !cropZoomMode_) ? pinEdgeAt(mouse.position()) : Qt::Edges{};
+    if (pinResizeEdges_) {
+        pinResizeOrigin_ = mouse.globalPosition().toPoint();
+        pinResizeStartZoom_ = zoom_;
+        return true;
+    }
+    dragOffset_ = mouse.globalPosition().toPoint() - pos();
+    return true;
+}
+
+void PinnedImageWindow::updatePinHoverCursor(QPointF position)
+{
+    if (thumbnailRestore_) return;
+    picture_->pinChromeVisible = true;
+    const auto hit = picture_->hitPinButton(position);
+    if (hit != picture_->pinHover) {
+        picture_->pinHover = hit;
+        picture_->update();
+    }
+    if (hit != WorkspacePicture::PinHover::None) {
+        picture_->setCursor(Qt::PointingHandCursor);
+    } else if (!picture_->pinLocked && !cropZoomMode_) {
+        const auto edges = pinEdgeAt(position);
+        if ((edges.testFlag(Qt::LeftEdge) && edges.testFlag(Qt::TopEdge))
+            || (edges.testFlag(Qt::RightEdge) && edges.testFlag(Qt::BottomEdge))) {
+            picture_->setCursor(Qt::SizeFDiagCursor);
+        } else if ((edges.testFlag(Qt::RightEdge) && edges.testFlag(Qt::TopEdge))
+                   || (edges.testFlag(Qt::LeftEdge) && edges.testFlag(Qt::BottomEdge))) {
+            picture_->setCursor(Qt::SizeBDiagCursor);
+        } else if (edges.testFlag(Qt::LeftEdge) || edges.testFlag(Qt::RightEdge)) {
+            picture_->setCursor(Qt::SizeHorCursor);
+        } else if (edges.testFlag(Qt::TopEdge) || edges.testFlag(Qt::BottomEdge)) {
+            picture_->setCursor(Qt::SizeVerCursor);
+        } else {
+            picture_->setCursor(Qt::SizeAllCursor);
+        }
+    } else {
+        picture_->unsetCursor();
+    }
+}
+
+bool PinnedImageWindow::handlePinDrag(const QMouseEvent& mouse)
+{
+    if (picture_->pinLocked) return true;
+    if (pinResizeEdges_) {
+        const QPoint delta = mouse.globalPosition().toPoint() - pinResizeOrigin_;
+        qreal scaleDelta = 0;
+        if (pinResizeEdges_.testFlag(Qt::RightEdge)) scaleDelta = qreal(delta.x()) / qMax(1, baseSize_.width());
+        else if (pinResizeEdges_.testFlag(Qt::LeftEdge)) scaleDelta = qreal(-delta.x()) / qMax(1, baseSize_.width());
+        else if (pinResizeEdges_.testFlag(Qt::BottomEdge)) scaleDelta = qreal(delta.y()) / qMax(1, baseSize_.height());
+        else if (pinResizeEdges_.testFlag(Qt::TopEdge)) scaleDelta = qreal(-delta.y()) / qMax(1, baseSize_.height());
+        zoom_ = qBound(0.1, pinResizeStartZoom_ + scaleDelta, 10.0);
+        refreshPin();
+        showPinPill(QStringLiteral("%1%").arg(qRound(zoom_ * 100)));
+        return true;
+    }
+    move(mouse.globalPosition().toPoint() - dragOffset_);
+    return true;
+}
+
 bool PinnedImageWindow::handlePictureEvent(QEvent* event)
 {
-    if (pinEditing_ && canvas_) {
-        if (event->type() == QEvent::MouseButtonPress) {
-            const auto* mouse = static_cast<QMouseEvent*>(event);
-            return mouse->button() == Qt::LeftButton && canvas_->press(mouse->position());
-        }
-        if (event->type() == QEvent::MouseMove) {
-            return canvas_->move(static_cast<QMouseEvent*>(event)->position());
-        }
-        if (event->type() == QEvent::MouseButtonRelease) {
-            const auto* mouse = static_cast<QMouseEvent*>(event);
-            return mouse->button() == Qt::LeftButton && canvas_->release(mouse->position());
-        }
-        return false;
-    }
+    if (pinEditing_ && canvas_) return canvas_->handleMouseEvent(event);
     switch (event->type()) {
     case QEvent::Enter:
         if (!thumbnailRestore_) {
@@ -230,86 +296,15 @@ bool PinnedImageWindow::handlePictureEvent(QEvent* event)
         return false;
     case QEvent::Wheel:
         return zoomPin(*static_cast<QWheelEvent*>(event));
-    case QEvent::MouseButtonPress: {
-        const auto* mouse = static_cast<QMouseEvent*>(event);
-        if (mouse->button() != Qt::LeftButton) return false;
-        const auto hit = picture_->hitPinButton(mouse->position());
-        if (hit == WorkspacePicture::PinHover::Lock) {
-            picture_->pinLocked = !picture_->pinLocked;
-            picture_->update();
-            return true;
-        }
-        if (hit == WorkspacePicture::PinHover::Shadow) {
-            setPinShadow(!pinShadow_.enabled);
-            return true;
-        }
-        if (hit == WorkspacePicture::PinHover::Edit) {
-            setPinEditing(true, true);
-            return true;
-        }
-        if (hit == WorkspacePicture::PinHover::Close) {
-            close();
-            return true;
-        }
-        if (picture_->pinLocked) return true;
-        pinResizeEdges_ = (!thumbnailRestore_ && !cropZoomMode_) ? pinEdgeAt(mouse->position()) : Qt::Edges{};
-        if (pinResizeEdges_) {
-            pinResizeOrigin_ = mouse->globalPosition().toPoint();
-            pinResizeStartZoom_ = zoom_;
-            pinResizeStartRect_ = geometry();
-            return true;
-        }
-        dragOffset_ = mouse->globalPosition().toPoint() - pos();
-        return true;
-    }
+    case QEvent::MouseButtonPress:
+        return handlePinPress(*static_cast<QMouseEvent*>(event));
     case QEvent::MouseMove: {
         const auto* mouse = static_cast<QMouseEvent*>(event);
         if (!mouse->buttons().testFlag(Qt::LeftButton)) {
-            if (!thumbnailRestore_) {
-                picture_->pinChromeVisible = true;
-                const auto hit = picture_->hitPinButton(mouse->position());
-                if (hit != picture_->pinHover) {
-                    picture_->pinHover = hit;
-                    picture_->update();
-                }
-                if (hit != WorkspacePicture::PinHover::None) {
-                    picture_->setCursor(Qt::PointingHandCursor);
-                } else if (!picture_->pinLocked && !cropZoomMode_) {
-                    const auto edges = pinEdgeAt(mouse->position());
-                    if ((edges.testFlag(Qt::LeftEdge) && edges.testFlag(Qt::TopEdge))
-                        || (edges.testFlag(Qt::RightEdge) && edges.testFlag(Qt::BottomEdge))) {
-                        picture_->setCursor(Qt::SizeFDiagCursor);
-                    } else if ((edges.testFlag(Qt::RightEdge) && edges.testFlag(Qt::TopEdge))
-                               || (edges.testFlag(Qt::LeftEdge) && edges.testFlag(Qt::BottomEdge))) {
-                        picture_->setCursor(Qt::SizeBDiagCursor);
-                    } else if (edges.testFlag(Qt::LeftEdge) || edges.testFlag(Qt::RightEdge)) {
-                        picture_->setCursor(Qt::SizeHorCursor);
-                    } else if (edges.testFlag(Qt::TopEdge) || edges.testFlag(Qt::BottomEdge)) {
-                        picture_->setCursor(Qt::SizeVerCursor);
-                    } else {
-                        picture_->setCursor(Qt::SizeAllCursor);
-                    }
-                } else {
-                    picture_->unsetCursor();
-                }
-            }
+            updatePinHoverCursor(mouse->position());
             return false;
         }
-        if (picture_->pinLocked) return true;
-        if (pinResizeEdges_) {
-            const QPoint delta = mouse->globalPosition().toPoint() - pinResizeOrigin_;
-            qreal scaleDelta = 0;
-            if (pinResizeEdges_.testFlag(Qt::RightEdge)) scaleDelta = qreal(delta.x()) / qMax(1, baseSize_.width());
-            else if (pinResizeEdges_.testFlag(Qt::LeftEdge)) scaleDelta = qreal(-delta.x()) / qMax(1, baseSize_.width());
-            else if (pinResizeEdges_.testFlag(Qt::BottomEdge)) scaleDelta = qreal(delta.y()) / qMax(1, baseSize_.height());
-            else if (pinResizeEdges_.testFlag(Qt::TopEdge)) scaleDelta = qreal(-delta.y()) / qMax(1, baseSize_.height());
-            zoom_ = qBound(0.1, pinResizeStartZoom_ + scaleDelta, 10.0);
-            refreshPin();
-            showPinPill(QStringLiteral("%1%").arg(qRound(zoom_ * 100)));
-            return true;
-        }
-        move(mouse->globalPosition().toPoint() - dragOffset_);
-        return true;
+        return handlePinDrag(*mouse);
     }
     case QEvent::MouseButtonRelease:
         pinResizeEdges_ = {};
@@ -319,7 +314,7 @@ bool PinnedImageWindow::handlePictureEvent(QEvent* event)
         if (mouse->button() != Qt::LeftButton) return false;
         if (picture_->hitPinButton(mouse->position()) != WorkspacePicture::PinHover::None) return true;
         if (thumbnailRestore_) toggleThumbnail(mouse->position().toPoint());
-        else if (CapturePreferences::load().pinCloseOnDoubleClick) close();
+        else if (CapturePreferences::current().pinCloseOnDoubleClick) close();
         else toggleThumbnail(mouse->position().toPoint());
         return true;
     }
@@ -372,26 +367,59 @@ void PinnedImageWindow::setPinEditing(bool editing, bool commit)
             auto* row = new QHBoxLayout(pinEditBar_);
             row->setContentsMargins(8, 4, 8, 4);
             row->setSpacing(4);
+            if (auto* themes = ThemeManager::active()) {
+                auto* grip = CaptureToolbarWidgets::dragHandle(*themes, *pinEditBar_, [this](QPoint position) {
+                    pinEditBarPos_ = position;
+                    placePinEditBars();
+                });
+                row->addWidget(grip);
+            }
+            pinEditShadow_ = new QToolButton(pinEditBar_);
+            pinEditShadow_->setObjectName(QStringLiteral("pinEditShadow"));
+            pinEditShadow_->setCheckable(true);
+            pinEditShadow_->setChecked(pinShadow_.enabled);
+            pinEditShadow_->setAccessibleName(QStringLiteral("显示阴影"));
+            pinEditShadow_->setToolTip(pinEditShadow_->accessibleName());
+            pinEditShadow_->setCursor(Qt::PointingHandCursor);
+            pinEditShadow_->setFixedSize(32, 32);
+            EditorChrome::icon(*pinEditShadow_, SnowAirIcon::Shadow, 20);
+            connect(pinEditShadow_, &QToolButton::toggled, this, [this](bool enabled) { setPinShadow(enabled); });
+            row->addWidget(pinEditShadow_);
+
+            pinEditOpacity_ = new QToolButton(pinEditBar_);
+            pinEditOpacity_->setObjectName(QStringLiteral("pinEditOpacity"));
+            pinEditOpacity_->setCheckable(true);
+            pinEditOpacity_->setAccessibleName(QStringLiteral("调整不透明度"));
+            pinEditOpacity_->setToolTip(pinEditOpacity_->accessibleName());
+            pinEditOpacity_->setCursor(Qt::PointingHandCursor);
+            pinEditOpacity_->setFixedSize(32, 32);
+            EditorChrome::icon(*pinEditOpacity_, SnowAirIcon::Opacity, 20);
+            connect(pinEditOpacity_, &QToolButton::clicked, this, [this](bool checked) { togglePinOpacityPopover(checked); });
+            row->addWidget(pinEditOpacity_);
+            row->addWidget(CaptureToolbarWidgets::divider(*pinEditBar_));
+
             pinEditOptions_ = new QFrame(nullptr, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint);
             pinEditOptions_->setAttribute(Qt::WA_ShowWithoutActivating);
 #ifdef Q_OS_MACOS
             pinEditOptions_->setAttribute(Qt::WA_MacAlwaysShowToolWindow);
 #endif
             canvas_ = new AnnotationCanvas(*picture_, document_.image(), document_.annotations(), *pinEditOptions_, false);
-            const auto pinLayout = CapturePreferences::load().toolbarLayout(CaptureToolbar::Kind::Pin);
+            const auto pinLayout = CapturePreferences::current().toolbarLayout(CaptureToolbar::Kind::Pin);
             canvas_->addToolButtons(*row, Qt::ToolButtonIconOnly, &pinLayout, true);
+            row->addWidget(CaptureToolbarWidgets::divider(*pinEditBar_));
             auto* undoBtn = new QToolButton(pinEditBar_);
             undoBtn->setObjectName(QStringLiteral("pinEditUndo"));
             undoBtn->setDefaultAction(canvas_->undoAction());
             undoBtn->setFixedSize(32, 32);
-            EditorChrome::icon(*undoBtn, L'\ue63f', 20, canvas_->undoAction());
+            EditorChrome::icon(*undoBtn, SnowAirIcon::Undo, 20, canvas_->undoAction());
             row->addWidget(undoBtn);
+            row->addWidget(CaptureToolbarWidgets::divider(*pinEditBar_));
             auto* cancelBtn = new QToolButton(pinEditBar_);
             cancelBtn->setObjectName(QStringLiteral("pinEditCancel"));
             cancelBtn->setAccessibleName(QStringLiteral("取消贴图标注"));
             cancelBtn->setToolTip(cancelBtn->accessibleName());
             cancelBtn->setFixedSize(32, 32);
-            cancelBtn->setIcon(snowAirIcon(L'\ue624', 20, QColor("#e84a4d")));
+            cancelBtn->setIcon(snowAirIcon(SnowAirIcon::Cancel, 20, QColor("#e84a4d")));
             connect(cancelBtn, &QToolButton::clicked, this, [this] { setPinEditing(false, false); });
             row->addWidget(cancelBtn);
             auto* doneBtn = new QToolButton(pinEditBar_);
@@ -399,11 +427,20 @@ void PinnedImageWindow::setPinEditing(bool editing, bool commit)
             doneBtn->setAccessibleName(QStringLiteral("完成贴图标注"));
             doneBtn->setToolTip(doneBtn->accessibleName());
             doneBtn->setFixedSize(32, 32);
-            doneBtn->setIcon(snowAirIcon(L'\ue616', 20, QColor("#24a749")));
+            doneBtn->setIcon(snowAirIcon(SnowAirIcon::Done, 20, QColor("#24a749")));
             connect(doneBtn, &QToolButton::clicked, this, [this] { setPinEditing(false, true); });
             row->addWidget(doneBtn);
-            connect(canvas_, &AnnotationCanvas::toolChanged, this, [this] { placePinEditBars(); });
+            connect(canvas_, &AnnotationCanvas::toolChanged, this, [this] {
+                if (canvas_ && canvas_->tool()) dismissPinOpacityPopover();
+                placePinEditBars();
+            });
         }
+        if (pinEditShadow_) {
+            const QSignalBlocker block(pinEditShadow_);
+            pinEditShadow_->setChecked(pinShadow_.enabled);
+        }
+        dismissPinOpacityPopover();
+        pinEditBarPos_.reset();
         picture_->canvas = canvas_;
         canvas_->setViewport(QRectF(QPointF(), document_.image().deviceIndependentSize()), picture_->rect(), picture_->rect());
         canvas_->resetDefaults();
@@ -411,6 +448,8 @@ void PinnedImageWindow::setPinEditing(bool editing, bool commit)
         picture_->update();
     } else {
         pinEditing_ = false;
+        dismissPinOpacityPopover();
+        pinEditBarPos_.reset();
         if (canvas_) {
             canvas_->finishText(commit);
             if (!commit) {
@@ -432,12 +471,19 @@ void PinnedImageWindow::placePinEditBars()
     if (!pinEditBar_ || !pinEditing_) return;
     pinEditBar_->adjustSize();
     const QRect imageRect(mapToGlobal(picture_->pos()), picture_->size());
-    const QRect work = workAreaAt(imageRect.center());
-    const int bx = qBound(work.left(), imageRect.center().x() - pinEditBar_->width() / 2,
-                          qMax(work.left(), work.right() - pinEditBar_->width() + 1));
+    const QRect work = UiHelpers::screenWorkAreaFor(pinEditBarPos_.value_or(imageRect.center()));
+    const int maxX = qMax(work.left(), work.right() - pinEditBar_->width() + 1);
+    const int maxY = qMax(work.top(), work.bottom() - pinEditBar_->height() + 1);
+    int bx = qBound(work.left(), imageRect.center().x() - pinEditBar_->width() / 2, maxX);
     int by = imageRect.bottom() + 8;
     if (by + pinEditBar_->height() > work.bottom()) by = imageRect.top() - 8 - pinEditBar_->height();
-    pinEditBar_->move(bx, qBound(work.top(), by, qMax(work.top(), work.bottom() - pinEditBar_->height() + 1)));
+    by = qBound(work.top(), by, maxY);
+    if (pinEditBarPos_) {
+        bx = qBound(work.left(), pinEditBarPos_->x(), maxX);
+        by = qBound(work.top(), pinEditBarPos_->y(), maxY);
+        pinEditBarPos_ = QPoint(bx, by);
+    }
+    pinEditBar_->move(bx, by);
     pinEditBar_->show();
     pinEditBar_->raise();
     if (pinEditOptions_ && canvas_ && canvas_->hasOptions()) {
@@ -451,6 +497,50 @@ void PinnedImageWindow::placePinEditBars()
     } else if (pinEditOptions_) {
         pinEditOptions_->hide();
     }
+    if (pinOpacityPopover_ && pinOpacityPopover_->isVisible() && pinEditOpacity_) {
+        const QRect anchor(pinEditOpacity_->mapToGlobal(QPoint(0, 0)), pinEditOpacity_->size());
+        pinOpacityPopover_->placeForAnchor(anchor, work, true, PopoverBubble::kDefaultGap);
+        pinOpacityPopover_->raise();
+    }
+}
+
+void PinnedImageWindow::togglePinOpacityPopover(bool open)
+{
+    if (!open || !pinEditOpacity_ || !pinEditBar_) {
+        dismissPinOpacityPopover();
+        return;
+    }
+    if (canvas_ && canvas_->tool()) canvas_->setTool(std::nullopt);
+    if (!pinOpacityPopover_) {
+        pinOpacityPopover_ = new NestedPropPopover(nullptr);
+        pinOpacityPopover_->setObjectName(QStringLiteral("pinOpacityPopover"));
+    }
+    const int percent = qBound(10, qRound(windowOpacity() * 100), 100);
+    const QRect work = UiHelpers::screenWorkAreaFor(pinEditBar_->geometry().center());
+    pinOpacityPopover_->openSlider(
+        NestedPropPopover::Kind::PinOpacity, pinEditOpacity_, work,
+        10, 100, percent, QStringLiteral("%"),
+        [this](int value) { setPinOpacityPercent(value); });
+    const QSignalBlocker block(pinEditOpacity_);
+    pinEditOpacity_->setChecked(pinOpacityPopover_->isVisible());
+}
+
+bool PinnedImageWindow::dismissPinOpacityPopover()
+{
+    const bool wasOpen = pinOpacityPopover_ && pinOpacityPopover_->isVisible();
+    if (pinOpacityPopover_) pinOpacityPopover_->closePopover();
+    if (pinEditOpacity_) {
+        const QSignalBlocker block(pinEditOpacity_);
+        pinEditOpacity_->setChecked(false);
+    }
+    return wasOpen;
+}
+
+void PinnedImageWindow::setPinOpacityPercent(int percent)
+{
+    const int clamped = qBound(10, percent, 100);
+    setWindowOpacity(clamped / 100.0);
+    showPinPill(QStringLiteral("透明度 %1%").arg(clamped));
 }
 
 void PinnedImageWindow::startPinOcr()
@@ -462,7 +552,7 @@ void PinnedImageWindow::startPinOcr()
     }
     auto* themes = ThemeManager::active();
     if (!themes) return;
-    const auto preferences = CapturePreferences::load();
+    const auto preferences = CapturePreferences::current();
     const QImage img = document_.renderedImage();
     const QTransform toView = CoordinateMapper::between(QRectF(img.rect()), QRectF(picture_->geometry()));
     pinOcr_ = new CaptureOcrView(*this, *themes, picture_->geometry(), img, toView, preferences.ocrEngine);
@@ -496,7 +586,7 @@ void PinnedImageWindow::toggleThumbnail(QPoint anchor)
         const auto global = picture_->mapToGlobal(anchor);
         thumbnailRestore_ = QRect(mapToGlobal(picture_->pos()), picture_->size());
         refreshPin();
-        placePin(global - rect().center(), workAreaAt(global));
+        placePin(global - rect().center(), UiHelpers::screenWorkAreaFor(global));
     }
 }
 
@@ -511,6 +601,10 @@ void PinnedImageWindow::setPinShadow(bool enabled)
     const QPoint pictureTopLeft = mapToGlobal(picture_->pos());
     pinShadow_.enabled = enabled;
     picture_->pinShadowEnabled = enabled;
+    if (pinEditShadow_) {
+        const QSignalBlocker block(pinEditShadow_);
+        pinEditShadow_->setChecked(enabled);
+    }
     refreshPin();
     move(pictureTopLeft - QPoint(shadowMargin(), shadowMargin()));
     update();
@@ -572,12 +666,10 @@ void PinnedImageWindow::setCropZoomMode(bool crop)
 
 bool PinnedImageWindow::zoomPin(const QWheelEvent& wheel)
 {
-    const auto angle = wheel.angleDelta().y();
-    const auto steps = angle ? angle / 120.0 : wheel.pixelDelta().y() / 40.0;
+    const auto steps = UiHelpers::wheelSteps(wheel);
     if (steps == 0) return false;
     if (opacityWheel_) {
-        setWindowOpacity(qBound(0.1, windowOpacity() + steps * 0.05, 1.0));
-        showPinPill(QStringLiteral("透明度 %1%").arg(qRound(windowOpacity() * 100)));
+        setPinOpacityPercent(qRound((windowOpacity() + steps * 0.05) * 100));
         return true;
     }
     if (thumbnailRestore_) return true;
@@ -634,13 +726,7 @@ void PinnedImageWindow::copy()
 void PinnedImageWindow::save()
 {
     if (document_.image().isNull() || (canvas_ && canvas_->dragging())) return;
-    auto* dialog = EditorImageFiles::imageSaveDialog(*this, QStringLiteral("保存图片"),
-        CapturePreferences::loadOutput(CaptureOutputKind::Screenshot));
-    connect(dialog, &QFileDialog::fileSelected, this, [this](const QString& path) {
-        const auto preferences = CapturePreferences::load();
-        const bool saved = ExportService::saveImage(path, renderedImage(), preferences,
-                                                    {.cornerRadius = preferences.screenshotCornerRadius});
+    EditorImageFiles::saveImage(*this, [this] { return renderedImage(); }, true, [this](bool saved) {
         if (!saved) picture_->setToolTip(QStringLiteral("无法保存图片"));
     });
-    dialog->open();
 }

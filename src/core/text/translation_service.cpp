@@ -183,41 +183,80 @@ public:
         : QObject(&parent), network_(network), source_(std::move(from)), target_(webLanguage(target)),
           progress_(std::move(progress)), completed_(std::move(completed))
     {
-        for (const auto& part : input) chunks_.append(splitForWeb(part));
-        deadline_.setRemainingTime(5000, Qt::PreciseTimer);
+        for (qsizetype partIndex = 0; partIndex < input.size(); ++partIndex) {
+            const auto split = splitForWeb(input.at(partIndex));
+            chunks_.append(split);
+            for (qsizetype chunkIndex = 0; chunkIndex < split.size(); ++chunkIndex) {
+                if (!QStringView(split.at(chunkIndex)).trimmed().isEmpty()) {
+                    tasks_.append({partIndex, chunkIndex});
+                }
+            }
+        }
+        translatedPieces_.resize(chunks_.size());
+        for (qsizetype partIndex = 0; partIndex < chunks_.size(); ++partIndex) {
+            translatedPieces_[partIndex].resize(chunks_.at(partIndex).size());
+        }
+        resetAttempt(false);
     }
 
     ~OnlineTranslation() override
     {
-        if (!reply_) return;
-        disconnect(reply_, nullptr, this, nullptr);
-        if (reply_->isRunning()) reply_->abort();
+        abortActive();
     }
 
-    void start() { next(); }
+    void start() { dispatch(); }
 
 private:
-    void next()
+    static constexpr int kMaxConcurrent = 3;
+    struct Task
     {
-        while (part_ < chunks_.size()) {
-            if (chunk_ == chunks_.at(part_).size()) {
-                output_.append(std::exchange(translated_, {}));
-                ++part_;
-                chunk_ = 0;
-                continue;
-            }
-            const auto& piece = chunks_.at(part_).at(chunk_);
-            const auto trimmed = QStringView(piece).trimmed();
-            if (trimmed.isEmpty()) {
-                translated_ += piece;
-                ++chunk_;
-                continue;
-            }
+        qsizetype part = 0;
+        qsizetype chunk = 0;
+    };
+
+    void abortActive()
+    {
+        ++attempt_;
+        for (const auto& reply : std::as_const(activeReplies_)) {
+            if (!reply) continue;
+            disconnect(reply, nullptr, this, nullptr);
+            if (reply->isRunning()) reply->abort();
+        }
+        activeReplies_.clear();
+    }
+
+    void resetAttempt(bool useMemory)
+    {
+        abortActive();
+        memory_ = useMemory;
+        nextTask_ = 0;
+        completedTasks_ = 0;
+        probed_ = useMemory;
+        for (auto& pieces : translatedPieces_) {
+            for (auto& piece : pieces) piece.clear();
+        }
+        const int extra = qMax(0, int(tasks_.size()) - 1);
+        const int totalTimeout = useMemory ? qMin(30000, 12000 + extra * 2000)
+                                           : qMin(20000, 5000 + extra * 1500);
+        deadline_.setRemainingTime(totalTimeout, Qt::PreciseTimer);
+    }
+
+    void dispatch()
+    {
+        if (completedTasks_ == tasks_.size()) {
+            finish(assembleOutput(), {});
+            return;
+        }
+        const int limit = probed_ ? kMaxConcurrent : 1;
+        while (activeReplies_.size() < limit && nextTask_ < tasks_.size()) {
             const auto remaining = deadline_.remainingTime();
             if (remaining <= 0) {
                 failed({{}, 0, false, true});
                 return;
             }
+            const qsizetype taskIndex = nextTask_++;
+            const auto task = tasks_.at(taskIndex);
+            const auto trimmed = QStringView(chunks_.at(task.part).at(task.chunk)).trimmed();
 
             QUrl url(memory_ ? QStringLiteral("https://api.mymemory.translated.net/get")
                              : QStringLiteral("https://translate.googleapis.com/translate_a/single"));
@@ -229,8 +268,15 @@ private:
                     + "&tl=" + QUrl::toPercentEncoding(target_) + "&dt=t";
             }
             url.setQuery(QString::fromLatin1(encoded), QUrl::StrictMode);
-            reply_ = send(network_, *this, QNetworkRequest(url), {}, int(remaining), [this](NetworkResult response) {
-                reply_.clear();
+            const int perRequestCap = memory_ ? 12000 : 5000;
+            const int timeout = qMin(perRequestCap, int(remaining));
+            const quint64 currentAttempt = attempt_;
+            const QPointer<OnlineTranslation> guard(this);
+            auto* reply = send(network_, *this, QNetworkRequest(url), {}, timeout, [this, task, currentAttempt](NetworkResult response) {
+                if (currentAttempt != attempt_) return;
+                activeReplies_.removeIf([](const QPointer<QNetworkReply>& candidate) {
+                    return !candidate || candidate->isFinished();
+                });
                 const auto object = response.json.toObject();
                 const auto text = memory_ ? object.value(QStringLiteral("responseData")).toObject()
                                                 .value(QStringLiteral("translatedText")).toString().trimmed()
@@ -242,23 +288,47 @@ private:
                     failed(response);
                     return;
                 }
-                const auto& original = chunks_.at(part_).at(chunk_++);
+                probed_ = true;
+                translatedPieces_[task.part][task.chunk] = text;
+                ++completedTasks_;
+                dispatch();
+            });
+            if (guard && reply && !reply->isFinished()) activeReplies_.append(reply);
+        }
+    }
+
+    QStringList assembleOutput() const
+    {
+        QStringList output;
+        output.reserve(chunks_.size());
+        for (qsizetype partIndex = 0; partIndex < chunks_.size(); ++partIndex) {
+            QString assembled;
+            const auto& originalChunks = chunks_.at(partIndex);
+            const auto& pieces = translatedPieces_.at(partIndex);
+            for (qsizetype chunkIndex = 0; chunkIndex < originalChunks.size(); ++chunkIndex) {
+                const auto& original = originalChunks.at(chunkIndex);
                 const auto core = QStringView(original).trimmed();
+                if (core.isEmpty()) {
+                    assembled += original;
+                    continue;
+                }
+                const auto& text = pieces.at(chunkIndex);
                 const auto leading = core.data() - original.constData();
                 if (target_ != QStringLiteral("zh-CN") && target_ != QStringLiteral("zh-TW") && target_ != QStringLiteral("ja")
-                    && leading == 0 && !translated_.isEmpty() && !translated_.back().isSpace() && text.front().isLetterOrNumber()) {
-                    translated_ += u' ';
+                    && leading == 0 && !assembled.isEmpty() && !assembled.back().isSpace()
+                    && !text.isEmpty() && text.front().isLetterOrNumber()) {
+                    assembled += u' ';
                 }
-                translated_ += original.left(leading) + text + original.mid(leading + core.size());
-                next();
-            });
-            return;
+                assembled += original.left(leading) + text + original.mid(leading + core.size());
+            }
+            output.append(std::move(assembled));
         }
-        finish(std::move(output_), {});
+        return output;
     }
 
     void failed(const NetworkResult& response)
     {
+        abortActive();
         if (!memory_) {
             if (source_ == QStringLiteral("auto")) {
                 QString all;
@@ -276,13 +346,9 @@ private:
                 finish(std::move(original), {});
                 return;
             }
-            memory_ = true;
-            part_ = chunk_ = 0;
-            output_.clear();
-            translated_.clear();
-            deadline_.setRemainingTime(12000, Qt::PreciseTimer);
+            resetAttempt(true);
             if (progress_) progress_(QStringLiteral("正在使用 MyMemory 翻译…"));
-            next();
+            dispatch();
             return;
         }
         const auto json = response.json.toObject();
@@ -296,6 +362,7 @@ private:
 
     void finish(QStringList parts, QString error, bool needsSource = false)
     {
+        abortActive();
         auto completed = std::move(completed_);
         deleteLater();
         completed(std::move(parts), std::move(error), needsSource);
@@ -307,13 +374,15 @@ private:
     Progress progress_;
     Done completed_;
     QList<QStringList> chunks_;
-    QStringList output_;
-    QString translated_;
-    qsizetype part_ = 0;
-    qsizetype chunk_ = 0;
+    QList<QStringList> translatedPieces_;
+    QList<Task> tasks_;
+    qsizetype nextTask_ = 0;
+    qsizetype completedTasks_ = 0;
     bool memory_ = false;
+    bool probed_ = false;
+    quint64 attempt_ = 0;
     QDeadlineTimer deadline_;
-    QPointer<QNetworkReply> reply_;
+    QList<QPointer<QNetworkReply>> activeReplies_;
 };
 
 QString languageName(const QString& code)

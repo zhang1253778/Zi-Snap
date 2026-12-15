@@ -6,14 +6,25 @@
 #include <QBuffer>
 #include <QDataStream>
 #include <QFile>
+#include <QFuture>
+#include <QMetaObject>
 #include <QPainter>
+#include <QPointer>
 #include <QSaveFile>
 #include <QTemporaryDir>
+#include <QtConcurrentRun>
 #include <QtEndian>
 
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
+#include <deque>
+#include <mutex>
+#include <thread>
+#include <vector>
 
 namespace {
 
@@ -85,46 +96,172 @@ QImage readMjpegAviThumbnail(const QString& path, QSize pixelLimit)
 
 namespace {
 
-class GifRecording final : public VideoRecording
+class FrameEncodeWorker
+{
+public:
+    using Processor = std::function<bool(const QImage&, qint64)>;
+
+    explicit FrameEncodeWorker(Processor processor, size_t maxQueue = 8)
+        : processor_(std::move(processor)), maxQueue_(maxQueue), thread_([this] { run(); })
+    {
+    }
+
+    ~FrameEncodeWorker() { stop(); }
+
+    enum class Enqueue { Queued, ReplacedOldest, Rejected };
+
+    Enqueue enqueue(QImage frame, qint64 timestampMs)
+    {
+        std::lock_guard lock(mutex_);
+        if (stopping_ || failed_) return Enqueue::Rejected;
+        const bool replaced = queue_.size() >= maxQueue_;
+        if (replaced) queue_.pop_front();
+        queue_.push_back({std::move(frame), timestampMs});
+        cv_.notify_one();
+        return replaced ? Enqueue::ReplacedOldest : Enqueue::Queued;
+    }
+
+    bool drain()
+    {
+        std::unique_lock lock(mutex_);
+        drainedCv_.wait(lock, [this] { return (queue_.empty() && !processing_) || stopping_; });
+        return !failed_;
+    }
+
+    void stop()
+    {
+        {
+            std::lock_guard lock(mutex_);
+            if (stopping_) return;
+            stopping_ = true;
+        }
+        cv_.notify_all();
+        drainedCv_.notify_all();
+        if (thread_.joinable()) thread_.join();
+    }
+
+    bool failed() const
+    {
+        std::lock_guard lock(mutex_);
+        return failed_;
+    }
+
+private:
+    struct Item
+    {
+        QImage frame;
+        qint64 timestampMs = 0;
+    };
+
+    void run()
+    {
+        for (;;) {
+            Item item;
+            {
+                std::unique_lock lock(mutex_);
+                cv_.wait(lock, [this] { return stopping_ || !queue_.empty(); });
+                if (stopping_) return;
+                item = std::move(queue_.front());
+                queue_.pop_front();
+                processing_ = true;
+            }
+            const bool ok = processor_(item.frame, item.timestampMs);
+            {
+                std::lock_guard lock(mutex_);
+                if (!ok) {
+                    failed_ = true;
+                    queue_.clear();
+                }
+                processing_ = false;
+                if (queue_.empty()) drainedCv_.notify_all();
+            }
+        }
+    }
+
+    Processor processor_;
+    const size_t maxQueue_;
+    mutable std::mutex mutex_;
+    std::condition_variable cv_;
+    std::condition_variable drainedCv_;
+    std::deque<Item> queue_;
+    bool processing_ = false;
+    bool stopping_ = false;
+    bool failed_ = false;
+    std::thread thread_;
+};
+
+class QueuedVideoRecording : public VideoRecording
+{
+public:
+    QueuedVideoRecording(QSize size, int fps) : size_(size), fps_(fps) {}
+    ~QueuedVideoRecording() override { stopAsync(); }
+
+    int frames() const override { return acceptedFrames_.load(std::memory_order_relaxed); }
+
+    void saveAsync(const QString& path, QObject& context, std::function<void(bool)> completed) override
+    {
+        if (saveFuture_.isRunning()) saveFuture_.waitForFinished();
+        const QPointer<QObject> recipient(&context);
+        saveFuture_ = QtConcurrent::run([this, path, recipient, completed = std::move(completed)]() mutable {
+            const bool ok = save(path);
+            if (!recipient) return;
+            QMetaObject::invokeMethod(recipient.data(), [recipient, ok, completed = std::move(completed)] {
+                if (recipient && completed) completed(ok);
+            }, Qt::QueuedConnection);
+        });
+    }
+
+protected:
+    void stopAsync()
+    {
+        if (saveFuture_.isRunning()) saveFuture_.waitForFinished();
+        worker_.reset();
+    }
+
+    QTemporaryDir staging_;
+    QSize size_;
+    int fps_;
+    std::atomic<int> acceptedFrames_{0};
+    std::optional<FrameEncodeWorker> worker_;
+    QFuture<void> saveFuture_;
+};
+
+class GifRecording final : public QueuedVideoRecording
 {
 public:
     GifRecording(QSize size, int fps);
     ~GifRecording() override;
     bool add(const QImage& frame, qint64 timestampMs) override;
     bool save(const QString& path) override;
-    int frames() const override { return frames_; }
     QString formatName() const override { return QStringLiteral("GIF"); }
     QString suffix() const override { return QStringLiteral("gif"); }
 
 private:
+    bool encodeFrame(const QImage& frame, qint64 timestampMs);
     bool appendFrame(const QImage& frame, int delayCentiseconds);
-    QTemporaryDir staging_;
     QFile stagingFile_;
-    QSize size_;
-    int fps_;
-    int frames_ = 0;
+    int encodedFrames_ = 0;
     qint64 pendingTimestampMs_ = -1;
     QImage pendingFrame_;
     st_cgif_rgb* writer_ = nullptr;
     std::optional<QByteArray> encodedTail_;
+    bool finalized_ = false;
 };
 
-class AviRecording final : public VideoRecording
+class AviRecording final : public QueuedVideoRecording
 {
 public:
     AviRecording(QSize size, int fps);
+    ~AviRecording() override;
     bool add(const QImage& frame, qint64 timestampMs) override;
     bool save(const QString& path) override;
-    int frames() const override { return int(index_.size()); }
     QString formatName() const override { return QStringLiteral("AVI"); }
     QString suffix() const override { return QStringLiteral("avi"); }
 
 private:
+    bool encodeFrame(const QImage& frame, qint64 timestampMs);
     bool appendFrames(const QImage& frame, int count);
-    QTemporaryDir staging_;
     QFile file_;
-    QSize size_;
-    int fps_;
     QList<QPair<quint32, quint32>> index_;
     quint32 movieBytes_ = 0;
     quint32 largest_ = 0;
@@ -133,80 +270,16 @@ private:
 constexpr quint32 aviHeaderBytes = 224;
 constexpr quint32 aviIndexEntryBytes = 16;
 
-struct FrameMatch
-{
-    int shift;
-    int footerRows = 0;
-};
-
-FrameMatch matchFrames(const QImage& previous, const QImage& next)
-{
-    const int height = next.height();
-    const int width = qMin(52, next.width());
-    const auto gray = [width, height](const QImage& image) {
-        return image.scaled(width, height, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
-            .convertToFormat(QImage::Format_Grayscale8);
-    };
-    const auto a = gray(previous);
-    const auto b = gray(next);
-
-    const auto stationary = [&](int y) {
-        const auto* first = a.constScanLine(y);
-        const auto* second = b.constScanLine(y);
-        int difference = 0;
-        for (int x = 0; x < width; ++x) difference += std::abs(int(first[x]) - int(second[x]));
-        return difference <= width;
-    };
-    int top = 0;
-    while (top < height && stationary(top)) ++top;
-    if (top == height) return {0};
-    int bottom = height;
-    while (bottom > top && stationary(bottom - 1)) --bottom;
-    // Thin coincidental matches at a viewport edge are unlikely to be fixed UI.
-    if (top < 6) top = 0;
-    if (height - bottom < 6) bottom = height;
-
-    const int body = bottom - top;
-    const int minOverlap = qMax(24, body / 4);
-    const int xStep = qMax(1, width / 24);
-    const auto score = [&](int shift, int maxRows) -> qreal {
-        const int overlap = body - shift;
-        const int rows = qMin(overlap, maxRows);
-        int difference = 0;
-        int sampled = 0;
-        int minValue = 255;
-        int maxValue = 0;
-        for (int row = 0; row < rows; ++row) {
-            const int y = top + ((2 * row + 1) * overlap) / (2 * rows);
-            const auto* first = a.constScanLine(y + shift);
-            const auto* second = b.constScanLine(y);
-            for (int x = 0; x < width; x += xStep) {
-                difference += std::abs(int(first[x]) - int(second[x]));
-                minValue = qMin(minValue, int(first[x]));
-                maxValue = qMax(maxValue, int(first[x]));
-                ++sampled;
-            }
-        }
-        return maxValue - minValue >= 12 ? qreal(difference) / sampled : 255.0;
-    };
-    int best = -1;
-    qreal lowest = 255;
-    qreal secondLowest = 255;
-    for (int shift = 1; shift <= body - minOverlap; ++shift) {
-        const auto error = score(shift, 48);
-        if (error < lowest) {
-            secondLowest = lowest;
-            lowest = error;
-            best = shift;
-        } else {
-            secondLowest = qMin(secondLowest, error);
-        }
-    }
-    if (lowest >= 10 || secondLowest - lowest < 0.75 || score(best, 192) >= 10) return {-1};
-    return {best, height - bottom};
-}
-
 } // namespace
+
+void VideoRecording::saveAsync(const QString& path, QObject& context, std::function<void(bool)> completed)
+{
+    const bool ok = save(path);
+    const QPointer<QObject> recipient(&context);
+    QMetaObject::invokeMethod(&context, [recipient, ok, completed = std::move(completed)] {
+        if (recipient && completed) completed(ok);
+    }, Qt::QueuedConnection);
+}
 
 bool VideoRecording::copyStagedFile(const QString& sourcePath, const QString& destinationPath, QByteArrayView tail)
 {
@@ -222,7 +295,7 @@ bool VideoRecording::copyStagedFile(const QString& sourcePath, const QString& de
 }
 
 GifRecording::GifRecording(QSize size, int fps)
-    : stagingFile_(staging_.filePath(QStringLiteral("recording.gif"))), size_(size), fps_(fps)
+    : QueuedVideoRecording(size, fps), stagingFile_(staging_.filePath(QStringLiteral("recording.gif")))
 {
     if (size_.isEmpty() || size_.width() > 65535 || size_.height() > 65535
         || qint64(size_.width()) * size_.height() > 70'000'000 || fps_ <= 0 || !staging_.isValid()
@@ -230,14 +303,23 @@ GifRecording::GifRecording(QSize size, int fps)
 
     CGIFrgb_Config config{};
     config.pWriteFn = [](void* context, const uint8_t* bytes, size_t size) {
+        constexpr qsizetype maxMemoryTail = 64 * 1024 * 1024;
         auto& recording = *static_cast<GifRecording*>(context);
         const auto data = reinterpret_cast<const char*>(bytes);
         const auto length = qsizetype(size);
-        if (recording.encodedTail_) {
-            recording.encodedTail_->append(data, length);
+        if (!recording.encodedTail_) {
+            const qint64 written = recording.stagingFile_.write(data, length);
+            if (written == length) return 0;
+            const qsizetype offset = qsizetype(qMax<qint64>(0, written));
+            const qsizetype remaining = length - offset;
+            if (remaining > maxMemoryTail) return -1;
+            recording.encodedTail_.emplace();
+            recording.encodedTail_->append(data + offset, remaining);
             return 0;
         }
-        return recording.stagingFile_.write(data, length) == length ? 0 : -1;
+        if (recording.encodedTail_->size() + length > maxMemoryTail) return -1;
+        recording.encodedTail_->append(data, length);
+        return 0;
     };
     config.pContext = this;
     config.width = quint16(size_.width());
@@ -246,10 +328,14 @@ GifRecording::GifRecording(QSize size, int fps)
     config.numLoops = CGIF_INFINITE_LOOP;
     config.genFlags = CGIF_FRAME_GEN_USE_DIFF_WINDOW | CGIF_FRAME_GEN_USE_TRANSPARENCY;
     writer_ = cgif_rgb_newgif(&config);
+    if (writer_) {
+        worker_.emplace([this](const QImage& frame, qint64 timestampMs) { return encodeFrame(frame, timestampMs); });
+    }
 }
 
 GifRecording::~GifRecording()
 {
+    stopAsync();
     if (writer_) cgif_rgb_close(writer_);
 }
 
@@ -267,25 +353,36 @@ bool GifRecording::appendFrame(const QImage& frame, int delayCentiseconds)
     return writer_ && cgif_rgb_addframe(writer_, &config) == CGIF_OK;
 }
 
-bool GifRecording::add(const QImage& frame, qint64 timestampMs)
+bool GifRecording::encodeFrame(const QImage& frame, qint64 timestampMs)
 {
-    if (!writer_ || frame.size() != size_) return false;
+    if (!writer_) return false;
     if (!pendingFrame_.isNull()) {
         const int delay = qRound((timestampMs - pendingTimestampMs_) / 10.0);
         if (!appendFrame(pendingFrame_, delay)) return false;
     }
     pendingFrame_ = frame;
     pendingTimestampMs_ = timestampMs;
-    ++frames_;
+    ++encodedFrames_;
+    return true;
+}
+
+bool GifRecording::add(const QImage& frame, qint64 timestampMs)
+{
+    if (!writer_ || !worker_ || frame.size() != size_) return false;
+    const auto status = worker_->enqueue(frame, timestampMs);
+    if (status == FrameEncodeWorker::Enqueue::Rejected) return false;
+    if (status == FrameEncodeWorker::Enqueue::Queued) acceptedFrames_.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
 
 bool GifRecording::save(const QString& path)
 {
-    if (!encodedTail_) {
-        if (!writer_ || !frames_) return false;
+    if (!finalized_) {
+        if (worker_ && !worker_->drain()) return false;
+        worker_.reset();
+        if (!writer_ || !encodedFrames_) return false;
         // Closing cgif consumes the encoder. Keep its final bytes available for every export attempt.
-        encodedTail_.emplace();
+        if (!encodedTail_) encodedTail_.emplace();
         const bool added = appendFrame(pendingFrame_, qRound(100.0 / fps_));
         const bool closed = cgif_rgb_close(writer_) == CGIF_OK;
         writer_ = nullptr;
@@ -294,86 +391,38 @@ bool GifRecording::save(const QString& path)
             encodedTail_.reset();
             return false;
         }
+        finalized_ = true;
     }
     return copyStagedFile(stagingFile_.fileName(), path, *encodedTail_);
 }
 
-LongImage::Append LongImage::append(const QImage& frame)
-{
-    if (frame.isNull() || (!previous_.isNull() && frame.size() != previous_.size())) return Append::NoOverlap;
-    const auto [shift, footerRows] = previous_.isNull() ? FrameMatch{frame.height()} : matchFrames(previous_, frame);
-    if (shift == 0) return Append::Unchanged;
-    if (shift < 0) return Append::NoOverlap;
-    if (qint64(height_ + shift) * frame.width() > 70'000'000 || height_ + shift > 30'000) return Append::Limit;
-    if (!previous_.isNull()) undo_ = Snapshot{strips_, previous_, height_};
-    // Replace the previous fixed footer with the new content and a single copy of the footer.
-    for (int remaining = footerRows; remaining > 0;) {
-        const int rows = strips_.last().height();
-        if (remaining < rows) {
-            strips_.last() = strips_.last().copy(0, 0, frame.width(), rows - remaining);
-            break;
-        }
-        remaining -= rows;
-        strips_.removeLast();
-    }
-    const int appendedRows = shift + footerRows;
-    strips_.append(shift == frame.height() ? frame
-                                         : frame.copy(0, frame.height() - appendedRows, frame.width(), appendedRows));
-    height_ += shift;
-    previous_ = frame;
-    return Append::Added;
-}
-
-void LongImage::undo()
-{
-    strips_ = std::move(undo_->strips);
-    previous_ = std::move(undo_->previous);
-    height_ = undo_->height;
-    undo_.reset();
-}
-
-QImage LongImage::image(QSize bounds) const
-{
-    if (strips_.isEmpty()) return {};
-    const QSize size(previous_.width(), height_);
-    QSize target = bounds.isEmpty() ? size : size.scaled(bounds, Qt::KeepAspectRatio).boundedTo(size);
-    target = target.expandedTo(QSize(1, 1));
-    QImage result(target, QImage::Format_RGB32);
-    if (result.isNull()) return {};
-    QPainter painter(&result);
-    painter.setRenderHint(QPainter::SmoothPixmapTransform);
-    painter.scale(qreal(target.width()) / size.width(), qreal(target.height()) / size.height());
-    int y = 0;
-    for (const auto& strip : strips_) {
-        painter.drawImage(QRect(0, y, strip.width(), strip.height()), strip, strip.rect());
-        y += strip.height();
-    }
-    painter.end();
-    if (bounds.isEmpty()) result.setDevicePixelRatio(strips_.first().devicePixelRatio());
-    return result;
-}
-
 AviRecording::AviRecording(QSize size, int fps)
-    : size_(size), fps_(fps)
+    : QueuedVideoRecording(size, fps)
 {
     if (size_.isEmpty() || qint64(size_.width()) * size_.height() > 70'000'000
         || size_.width() > 32767 || size_.height() > 32767 || fps_ <= 0 || !staging_.isValid()) return;
     file_.setFileName(staging_.filePath(QStringLiteral("frames")));
-    (void)file_.open(QIODevice::ReadWrite | QIODevice::Unbuffered);
+    if (file_.open(QIODevice::ReadWrite | QIODevice::Unbuffered)) {
+        worker_.emplace([this](const QImage& frame, qint64 timestampMs) { return encodeFrame(frame, timestampMs); });
+    }
+}
+
+AviRecording::~AviRecording()
+{
+    stopAsync();
 }
 
 bool AviRecording::appendFrames(const QImage& frame, int count)
 {
     if (!file_.isOpen() || frame.size() != size_ || count < 1 || !file_.seek(movieBytes_)) return false;
+    const QByteArray jpeg = ImageIO::encodeJpeg(frame, 80);
+    if (jpeg.isEmpty()) return false;
     QByteArray chunk("00dc\0\0\0\0", 8);
-    QBuffer buffer(&chunk);
-    buffer.open(QIODevice::WriteOnly);
-    buffer.seek(chunk.size());
-    if (!frame.save(&buffer, "JPEG", 80)) return false;
-    const auto jpegSize = quint32(chunk.size() - 8);
+    chunk.append(jpeg);
+    const auto jpegSize = quint32(jpeg.size());
     qToLittleEndian(jpegSize, chunk.data() + 4);
     if (jpegSize % 2) chunk.append('\0');
-    const auto indexBytes = (qint64(frames()) + count) * aviIndexEntryBytes;
+    const auto indexBytes = (qint64(index_.size()) + count) * aviIndexEntryBytes;
     if (aviHeaderBytes + movieBytes_ + qint64(count) * chunk.size() + 8 + indexBytes > 1'900'000'000)
         return false;
     for (int i = 0; i < count; ++i) {
@@ -385,15 +434,29 @@ bool AviRecording::appendFrames(const QImage& frame, int count)
     return true;
 }
 
+bool AviRecording::encodeFrame(const QImage& frame, qint64 timestampMs)
+{
+    const int count = int(timestampMs);
+    return count <= 0 || appendFrames(frame, count);
+}
+
 bool AviRecording::add(const QImage& frame, qint64 timestampMs)
 {
+    if (!file_.isOpen() || !worker_ || frame.size() != size_) return false;
+    const int current = acceptedFrames_.load(std::memory_order_relaxed);
     const int expected = int(timestampMs * fps_ / 1000) + 1;
-    const int count = qBound(0, expected - frames(), 5 * fps_);
-    return count == 0 || appendFrames(frame, count);
+    const int count = qBound(0, expected - current, 5 * fps_);
+    if (count == 0) return true;
+    const auto status = worker_->enqueue(frame, count);
+    if (status == FrameEncodeWorker::Enqueue::Rejected) return false;
+    if (status == FrameEncodeWorker::Enqueue::Queued) acceptedFrames_.fetch_add(count, std::memory_order_relaxed);
+    return true;
 }
 
 bool AviRecording::save(const QString& path)
 {
+    if (worker_ && !worker_->drain()) return false;
+    worker_.reset();
     if (index_.isEmpty() || !file_.seek(0)) return false;
     QSaveFile output(path);
     if (!output.open(QIODevice::WriteOnly)) return false;
@@ -406,7 +469,8 @@ bool AviRecording::save(const QString& path)
         stream << size;
         tag(type);
     };
-    const auto indexBytes = quint32(frames()) * aviIndexEntryBytes;
+    const auto totalFrames = int(index_.size());
+    const auto indexBytes = quint32(totalFrames) * aviIndexEntryBytes;
     const auto width = size_.width();
     const auto height = size_.height();
     tag("RIFF");
@@ -415,14 +479,14 @@ bool AviRecording::save(const QString& path)
     tag("AVI ");
     list("hdrl", 192);
     tag("avih");
-    stream << 56 << (1'000'000 / fps_) << 0 << 0 << 0x10 << frames() << 0 << 1 << largest_
+    stream << 56 << (1'000'000 / fps_) << 0 << 0 << 0x10 << totalFrames << 0 << 1 << largest_
            << width << height << 0 << 0 << 0 << 0;
     list("strl", 116);
     tag("strh");
     stream << 56;
     tag("vids");
     tag("MJPG");
-    stream << 0 << quint16(0) << quint16(0) << 0 << 1 << fps_ << 0 << frames() << largest_
+    stream << 0 << quint16(0) << quint16(0) << 0 << 1 << fps_ << 0 << totalFrames << largest_
            << quint32(0xffffffff) << 0 << quint16(0) << quint16(0) << quint16(width) << quint16(height);
     tag("strf");
     stream << 40 << 40 << width << height << quint16(1) << quint16(24);

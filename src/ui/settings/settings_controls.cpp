@@ -1,6 +1,7 @@
 #include "settings_controls.h"
 
 #include "common/popover_bubble.h"
+#include "common/ui_helpers.h"
 #include "theme/theme_manager.h"
 
 #include <QApplication>
@@ -116,19 +117,14 @@ private:
             label_->setFont(f);
             layout->addWidget(label_);
         }
-        const auto tokens = ThemeManager::active()
-            ? ThemeManager::active()->tokens()
-            : ThemeManager::tokensFor(Qt::ColorScheme::Light);
+        const auto tokens = ThemeManager::resolvedTokens(*target_);
         auto pal = label_->palette();
         pal.setColor(QPalette::WindowText, tokens.hoverTipFg);
         label_->setPalette(pal);
         label_->setText(text_);
         bubble_->adjustSize();
         const QRect anchor(target_->mapToGlobal(QPoint(0, 0)), target_->size());
-        const auto* screen = QApplication::screenAt(anchor.center());
-        if (!screen) screen = QApplication::primaryScreen();
-        const QRect work = screen ? screen->availableGeometry() : QRect(0, 0, 1920, 1080);
-        bubble_->placeForAnchor(anchor, work, false, 4);
+        bubble_->placeForAnchor(anchor, UiHelpers::screenWorkAreaFor(anchor.center()), false, 4);
         bubble_->show();
         bubble_->raise();
     }
@@ -185,7 +181,10 @@ bool showConfirmDialog(QWidget& owner, const QString& title, const QString& mess
     {
     public:
         explicit BackdropDialog(QWidget* parent, QPixmap bg)
-            : QDialog(parent, Qt::Dialog | Qt::FramelessWindowHint), backdrop_(std::move(bg))
+            : QDialog(parent, Qt::Dialog | Qt::FramelessWindowHint
+                                  | (parent && parent->windowFlags().testFlag(Qt::WindowStaysOnTopHint)
+                                         ? Qt::WindowStaysOnTopHint : Qt::WindowFlags{})),
+              backdrop_(std::move(bg))
         {
             setAttribute(Qt::WA_TranslucentBackground);
             setModal(true);
@@ -213,7 +212,7 @@ bool showConfirmDialog(QWidget& owner, const QString& title, const QString& mess
     outer->setAlignment(Qt::AlignCenter);
 
     auto* card = new QFrame(&dialog);
-    card->setObjectName(QStringLiteral("settingsOption"));
+    card->setObjectName(QStringLiteral("confirmDialogCard"));
     card->setFixedWidth(320);
     auto* layout = new QVBoxLayout(card);
     layout->setContentsMargins(20, 18, 20, 18);
@@ -227,7 +226,7 @@ bool showConfirmDialog(QWidget& owner, const QString& title, const QString& mess
 
     if (!message.isEmpty()) {
         auto* body = new QLabel(message, card);
-        body->setObjectName(QStringLiteral("secondary"));
+        body->setObjectName(QStringLiteral("confirmDialogBody"));
         body->setWordWrap(true);
         layout->addWidget(body);
     }
@@ -466,10 +465,7 @@ bool SegmentedTabBar::tabHasDropdown(int index) const
 
 void SegmentedTabBar::paintEvent(QPaintEvent*)
 {
-    const auto tokens = ThemeManager::active()
-        ? ThemeManager::active()->tokens()
-        : ThemeManager::tokensFor(palette().color(QPalette::Window).lightness() < 128
-                                      ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light);
+    const auto tokens = ThemeManager::resolvedTokens(*this);
 
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
@@ -588,77 +584,4 @@ void SegmentedTabBar::animateToCurrent(bool immediate)
     slide_->setStartValue(pillRect_);
     slide_->setEndValue(target);
     slide_->start();
-}
-
-QPushButton* historyTagButton(const QStringList& tags, int textWidth)
-{
-    auto* edit = new QPushButton;
-    edit->setObjectName(QStringLiteral("historyEditTags"));
-    edit->setFixedHeight(22);
-    const auto summary = tags.join(QStringLiteral(" · "));
-    auto caption = edit->fontMetrics().elidedText(summary, Qt::ElideRight, textWidth);
-    edit->setText(tags.isEmpty() ? QStringLiteral("＋ 标签") : caption.replace(u'&', QStringLiteral("&&")));
-    edit->setAccessibleName(QStringLiteral("编辑标签"));
-    edit->setAccessibleDescription(summary);
-    edit->setToolTip(QStringLiteral("添加或删除标签"));
-    return edit;
-}
-
-void editHistoryTags(QWidget& owner, const QStringList& initial, std::function<bool(const QStringList&)> persist)
-{
-    auto* dialog = new QDialog(&owner);
-    dialog->setObjectName(QStringLiteral("historyTagEditor"));
-    dialog->setWindowTitle(QStringLiteral("编辑剪贴板标签"));
-    dialog->setAttribute(Qt::WA_DeleteOnClose);
-    dialog->resize(360, 280);
-    auto* layout = new QVBoxLayout(dialog);
-    auto* field = new QHBoxLayout;
-    auto* input = new QLineEdit;
-    input->setObjectName(QStringLiteral("historyNewTag"));
-    input->setPlaceholderText(QStringLiteral("输入新标签"));
-    input->setAccessibleName(input->placeholderText());
-    field->addWidget(input, 1);
-    auto* add = new QPushButton(QStringLiteral("添加"));
-    field->addWidget(add);
-    layout->addLayout(field);
-
-    auto* tags = new QListWidget;
-    tags->setObjectName(QStringLiteral("historyDraftTags"));
-    tags->setAccessibleName(QStringLiteral("当前标签"));
-    tags->addItems(initial);
-    layout->addWidget(tags, 1);
-    auto* buttons = new QDialogButtonBox;
-    auto* remove = buttons->addButton(QStringLiteral("删除选中标签"), QDialogButtonBox::ActionRole);
-    remove->setObjectName(QStringLiteral("historyRemoveTag"));
-    auto* cancel = buttons->addButton(QStringLiteral("取消"), QDialogButtonBox::RejectRole);
-    auto* save = buttons->addButton(QStringLiteral("保存"), QDialogButtonBox::AcceptRole);
-    save->setObjectName(QStringLiteral("historySaveTags"));
-    for (auto* button : {add, remove, cancel, save}) button->setAutoDefault(false);
-    remove->setEnabled(false);
-    layout->addWidget(buttons);
-    auto* error = new QLabel(QStringLiteral("无法保存标签"));
-    error->hide();
-    layout->addWidget(error);
-
-    const auto addTag = [input, tags] {
-        const auto tag = input->text().trimmed();
-        if (!tag.isEmpty() && tags->findItems(tag, Qt::MatchFixedString).isEmpty()) tags->addItem(tag);
-        input->clear();
-        input->setFocus();
-    };
-    QObject::connect(add, &QPushButton::clicked, dialog, addTag);
-    QObject::connect(input, &QLineEdit::returnPressed, dialog, addTag);
-    QObject::connect(tags, &QListWidget::currentRowChanged, dialog, [remove](int row) { remove->setEnabled(row >= 0); });
-    QObject::connect(remove, &QPushButton::clicked, dialog, [tags] { delete tags->takeItem(tags->currentRow()); });
-    QObject::connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
-    QObject::connect(buttons, &QDialogButtonBox::accepted, dialog, [dialog, tags, addTag, error, persist = std::move(persist)] {
-        addTag();
-        QStringList draft;
-        for (int row = 0; row < tags->count(); ++row) draft.append(tags->item(row)->text());
-        if (persist(draft)) dialog->accept();
-        else error->show();
-    });
-    dialog->open();
-    add->setDefault(true);
-    input->setFocus();
 }

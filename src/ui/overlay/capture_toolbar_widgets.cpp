@@ -45,7 +45,9 @@ protected:
         offset_.reset();
         const auto position = event->globalPosition().toPoint();
         if (moveBar_) offset_ = position - parentWidget()->pos();
-        else if (!window()->windowHandle()->startSystemMove()) offset_ = position - window()->pos();
+        else if (!window()->windowHandle() || !window()->windowHandle()->startSystemMove()) {
+            offset_ = position - window()->pos();
+        }
         event->accept();
     }
 
@@ -195,9 +197,11 @@ void CaptureToolbarWidgets::fit(QHBoxLayout& layout, int width)
     QList<QToolButton*> buttons;
     for (int index = 0; index < layout.count(); ++index) {
         auto* widget = layout.itemAt(index)->widget();
+        if (!widget) continue;
         if (widget->property("toolbarItem").isValid()) buttons.append(static_cast<QToolButton*>(widget));
         else available -= widget->width();
     }
+    if (buttons.isEmpty()) return;
     const int count = int(buttons.size());
     const int buttonSize = buttons.front()->property("toolbarButtonSize").toInt();
     const int iconSize = buttons.front()->property("toolbarIconSize").toInt();

@@ -35,6 +35,11 @@ protected:
     void focusOutEvent(QFocusEvent* event) override;
 
 private:
+    void paintGrid(QPainter& painter, const QColor& lineColor) const;
+    void paintArtboard(QPainter& painter, const QTransform& transform, const QRectF& board,
+                       const QColor& boardHint, const QColor& boardEdge);
+    void paintSelectionAndGuides(QPainter& painter, const QTransform& transform, const QRectF& board,
+                                 const QColor& accent, const QColor& snapGuide) const;
     void positionPanels();
     QTransform mapping() const;
 

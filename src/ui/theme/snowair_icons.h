@@ -6,6 +6,7 @@
 #include <QIcon>
 #include <QPainter>
 #include <QPixmap>
+#include <QPixmapCache>
 
 #include <array>
 
@@ -159,8 +160,13 @@ inline qreal snowAirIconDpr()
 inline QIcon snowAirIcon(wchar_t glyph, int size, QColor color)
 {
     const qreal dpr = snowAirIconDpr();
+    const QString key = QStringLiteral("sa:%1:%2:%3:%4")
+        .arg(quint32(glyph)).arg(size).arg(color.rgba()).arg(qRound(dpr * 100));
+    QPixmap pixmap;
+    if (QPixmapCache::find(key, &pixmap)) return QIcon(pixmap);
+
     const int pixelSize = qRound(size * dpr);
-    QPixmap pixmap(pixelSize, pixelSize);
+    pixmap = QPixmap(pixelSize, pixelSize);
     pixmap.setDevicePixelRatio(dpr);
     pixmap.fill(Qt::transparent);
     QPainter painter(&pixmap);
@@ -169,14 +175,21 @@ inline QIcon snowAirIcon(wchar_t glyph, int size, QColor color)
     painter.setFont(snowAirIconFont(qMax(8, size - 1)));
     painter.drawText(QRect(0, 0, size, size), Qt::AlignCenter, QString(QChar(glyph)));
     painter.end();
+    QPixmapCache::insert(key, pixmap);
     return QIcon(pixmap);
 }
 
 inline QIcon snowAirCompositeIcon(wchar_t baseGlyph, wchar_t overlayGlyph, qreal overlayAlpha, int size, QColor color)
 {
     const qreal dpr = snowAirIconDpr();
+    const QString key = QStringLiteral("sac:%1:%2:%3:%4:%5:%6")
+        .arg(quint32(baseGlyph)).arg(quint32(overlayGlyph)).arg(qRound(overlayAlpha * 1000))
+        .arg(size).arg(color.rgba()).arg(qRound(dpr * 100));
+    QPixmap pixmap;
+    if (QPixmapCache::find(key, &pixmap)) return QIcon(pixmap);
+
     const int pixelSize = qRound(size * dpr);
-    QPixmap pixmap(pixelSize, pixelSize);
+    pixmap = QPixmap(pixelSize, pixelSize);
     pixmap.setDevicePixelRatio(dpr);
     pixmap.fill(Qt::transparent);
     QPainter painter(&pixmap);
@@ -189,5 +202,6 @@ inline QIcon snowAirCompositeIcon(wchar_t baseGlyph, wchar_t overlayGlyph, qreal
     painter.setPen(overlayColor);
     painter.drawText(QRect(0, 0, size, size), Qt::AlignCenter, QString(QChar(overlayGlyph)));
     painter.end();
+    QPixmapCache::insert(key, pixmap);
     return QIcon(pixmap);
 }

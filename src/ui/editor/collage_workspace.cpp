@@ -6,40 +6,28 @@
 #include "common/prop_slider.h"
 #include "common/reorderable_image_list.h"
 #include "settings/settings_controls.h"
-#include "theme/theme_manager.h"
 
-#include "imaging/coordinate_mapper.h"
 #include "imaging/image_io.h"
 
 #include <QButtonGroup>
-#include <QApplication>
 #include <QDropEvent>
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QFrame>
 #include <QGridLayout>
-#include <QKeyEvent>
 #include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
-#include <QMouseEvent>
-#include <QPainter>
 #include <QPushButton>
 #include <QScrollArea>
-#include <QResizeEvent>
 #include <QShortcut>
-#include <QSlider>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QToolButton>
 #include <QVBoxLayout>
-#include <QWheelEvent>
 #include <QtConcurrentRun>
 
-#include <algorithm>
-#include <cmath>
-#include <functional>
 #include <utility>
 
 namespace {
@@ -56,34 +44,31 @@ quint64 layerId(const QListWidgetItem& item)
     return item.data(Qt::UserRole).toULongLong();
 }
 
+QPushButton* makeCollageAction(QBoxLayout& bar, const char* name, const QString& label, wchar_t glyph, bool compact = true)
+{
+    auto* button = new QPushButton(compact ? QString{} : label);
+    button->setObjectName(QString::fromLatin1(name));
+    button->setAccessibleName(label);
+    button->setToolTip(label);
+    if (compact) button->setFixedSize(30, 30);
+    EditorChrome::icon(*button, glyph);
+    bar.addWidget(button);
+    return button;
+}
+
 } // namespace
 
-CollageWorkspace::CollageWorkspace(QWidget* parent) : QWidget(parent)
+QFrame* CollageWorkspace::buildTopToolbar(QPushButton*& toggleLayers)
 {
-    setObjectName(QStringLiteral("collageWorkspace"));
-    setAcceptDrops(true);
-    auto* columns = EditorChrome::columns(*this);
-    canvas_ = new Canvas(*this);
-    columns->addWidget(canvas_, 1);
-    const auto action = [this](QBoxLayout& bar, const char* name, const QString& label, wchar_t glyph, bool compact = true) {
-        auto* button = new QPushButton(compact ? QString{} : label);
-        button->setObjectName(QString::fromLatin1(name));
-        button->setAccessibleName(label);
-        button->setToolTip(label);
-        if (compact) button->setFixedSize(30, 30);
-        EditorChrome::icon(*button, glyph);
-        bar.addWidget(button);
-        return button;
-    };
     auto* floating = new QFrame(canvas_);
     auto* top = EditorChrome::toolbar(*floating);
-    auto* toggleLayers = action(*top, "collageToggleLayers", QStringLiteral("显示图层"), L'\ue697');
+    toggleLayers = makeCollageAction(*top, "collageToggleLayers", QStringLiteral("显示图层"), SnowAirIcon::Layer);
     toggleLayers->setCheckable(true);
-    add_ = action(*top, "collageAddImages", QStringLiteral("添加图片…"), L'\ue652');
-    auto* fit = action(*top, "collageFitView", QStringLiteral("适应画布"), L'\ue651');
+    add_ = makeCollageAction(*top, "collageAddImages", QStringLiteral("添加图片…"), SnowAirIcon::Add);
+    auto* fit = makeCollageAction(*top, "collageFitView", QStringLiteral("适应画布"), SnowAirIcon::Expand);
     connect(fit, &QPushButton::clicked, canvas_, &Canvas::fitToView);
     fit->setToolTip(QStringLiteral("适应画布 · 滚轮缩放，按住空格或中键拖动画布"));
-    lockLayout_ = action(*top, "collageLayoutLock", QStringLiteral("锁定布局"), L'\ue643');
+    lockLayout_ = makeCollageAction(*top, "collageLayoutLock", QStringLiteral("锁定布局"), SnowAirIcon::Unlock);
     lockLayout_->setCheckable(true);
     lockLayout_->setToolTip(QStringLiteral("锁定画板与格位布局（仍可缩放与标注）"));
     connect(lockLayout_, &QPushButton::toggled, this, [this](bool locked) {
@@ -93,7 +78,11 @@ CollageWorkspace::CollageWorkspace(QWidget* parent) : QWidget(parent)
         document_.setProperties(next);
         refreshControls();
     });
+    return floating;
+}
 
+QFrame* CollageWorkspace::buildLayersPanel()
+{
     auto* layersPanel = new QFrame(canvas_);
     layersPanel->setObjectName(QStringLiteral("collageLayersPanel"));
     auto* layerLayout = new QVBoxLayout(layersPanel);
@@ -118,13 +107,16 @@ CollageWorkspace::CollageWorkspace(QWidget* parent) : QWidget(parent)
     }
     auto* layerActions = new QHBoxLayout;
     layerActions->setSpacing(3);
-    raise_ = action(*layerActions, "collageRaiseLayer", QStringLiteral("上移图层"), L'\ue695');
-    lower_ = action(*layerActions, "collageLowerLayer", QStringLiteral("下移图层"), L'\ue650');
-    remove_ = action(*layerActions, "collageRemoveLayer", QStringLiteral("移除图层"), L'\ue624');
+    raise_ = makeCollageAction(*layerActions, "collageRaiseLayer", QStringLiteral("上移图层"), SnowAirIcon::Top);
+    lower_ = makeCollageAction(*layerActions, "collageLowerLayer", QStringLiteral("下移图层"), SnowAirIcon::Collapse);
+    remove_ = makeCollageAction(*layerActions, "collageRemoveLayer", QStringLiteral("移除图层"), SnowAirIcon::Cancel);
     layerLayout->addLayout(layerActions);
     layersPanel->hide();
-    connect(toggleLayers, &QPushButton::toggled, layersPanel, &QFrame::setVisible);
+    return layersPanel;
+}
 
+QFrame* CollageWorkspace::buildBottomToolbar()
+{
     auto* bottom = new QFrame(canvas_);
     auto* history = EditorChrome::toolbar(*bottom);
     annotationOptions_ = new QFrame(canvas_);
@@ -143,18 +135,20 @@ CollageWorkspace::CollageWorkspace(QWidget* parent) : QWidget(parent)
         canvas_->updatePanels();
     });
     connect(annotationCanvas_, &AnnotationCanvas::changed, this, [this] { refreshControls(); });
-    undo_ = action(*history, "collageUndo", QStringLiteral("撤销拼图"), L'\ue63f');
-    redo_ = action(*history, "collageRedo", QStringLiteral("重做拼图"), L'\ue60a');
+    undo_ = makeCollageAction(*history, "collageUndo", QStringLiteral("撤销拼图"), SnowAirIcon::Undo);
+    redo_ = makeCollageAction(*history, "collageRedo", QStringLiteral("重做拼图"), SnowAirIcon::Redo);
     undo_->setToolTip(QStringLiteral("撤销拼图 · %1").arg(QKeySequence(QKeySequence::Undo).toString(QKeySequence::NativeText)));
     redo_->setToolTip(QStringLiteral("重做拼图 · %1").arg(QKeySequence(QKeySequence::Redo).toString(QKeySequence::NativeText)));
     connect(undo_, &QPushButton::clicked, this, &CollageWorkspace::undo);
     connect(redo_, &QPushButton::clicked, this, &CollageWorkspace::redo);
-    split_ = action(*history, "collageSplit", QStringLiteral("格位分割"), L'\ue68b');
+    split_ = makeCollageAction(*history, "collageSplit", QStringLiteral("格位分割"), SnowAirIcon::Split);
     split_->setEnabled(false);
     connect(split_, &QPushButton::clicked, this, &CollageWorkspace::splitSelection);
-    canvas_->placePanels(*floating, *layersPanel, *bottom, *annotationOptions_);
+    return bottom;
+}
 
-    auto* panelLayout = EditorChrome::inspector(*columns);
+void CollageWorkspace::buildInspector(QVBoxLayout& panelLayout)
+{
     auto* scroll = new QScrollArea;
     scroll->setFrameShape(QFrame::NoFrame);
     scroll->setWidgetResizable(true);
@@ -177,7 +171,7 @@ CollageWorkspace::CollageWorkspace(QWidget* parent) : QWidget(parent)
     auto* size = new QHBoxLayout;
     size->setSpacing(4);
     size->addWidget(height_, 1);
-    auto* swap = action(*size, "collageSwapDimensions", QStringLiteral("互换画布宽高"), L'\ue664');
+    auto* swap = makeCollageAction(*size, "collageSwapDimensions", QStringLiteral("互换画布宽高"), SnowAirIcon::Swap);
     size->addWidget(width_, 1);
     properties->addLayout(size);
     connect(swap, &QPushButton::clicked, this, [this] {
@@ -226,8 +220,8 @@ CollageWorkspace::CollageWorkspace(QWidget* parent) : QWidget(parent)
     const std::array colors{QColor(Qt::transparent), QColor(Qt::white), QColor("#171717"), QColor("#34c759"), QColor("#4394ee"), QColor("#f9ca55")};
     const QStringList names{QStringLiteral("透明"), QStringLiteral("白色"), QStringLiteral("黑色"),
                             QStringLiteral("绿色"), QStringLiteral("蓝色"), QStringLiteral("黄色")};
-    auto* swatches = new QButtonGroup(this);
-    swatches->setExclusive(false);
+    swatches_ = new QButtonGroup(this);
+    swatches_->setExclusive(false);
     for (int index = 0; index < int(colors.size()); ++index) {
         auto* button = new QPushButton;
         button->setProperty("collageSwatch", true);
@@ -239,12 +233,11 @@ CollageWorkspace::CollageWorkspace(QWidget* parent) : QWidget(parent)
         button->setProperty("swatchColor", colors[index]);
         button->setIcon(colorSwatch(colors[index], QColor("#888888")));
         palette->addWidget(button);
-        swatches->addButton(button);
+        swatches_->addButton(button);
         connect(button, &QPushButton::clicked, this, [setBackground, color = colors[index]] { setBackground(color); });
     }
     palette->addStretch();
     properties->addLayout(palette);
-    swatches_ = swatches;
     background_ = new SettingsColorButton(QStringLiteral("自定义画布背景"), this, true);
     background_->setObjectName(QStringLiteral("collageBackground"));
     properties->addWidget(background_);
@@ -256,7 +249,7 @@ CollageWorkspace::CollageWorkspace(QWidget* parent) : QWidget(parent)
     auto* presets = new QGridLayout;
     presets->setSpacing(4);
     layouts_ = new QButtonGroup(this);
-    constexpr std::array glyphs{L'\ue68c', L'\ue689', L'\ue68d', L'\ue68e'};
+    constexpr std::array glyphs{SnowAirIcon::LayoutFree, SnowAirIcon::Layout, SnowAirIcon::LayoutLR, SnowAirIcon::LayoutTB};
     for (const auto& layout : CollageDocument::layouts()) {
         const int index = int(layout.id);
         auto* button = new QPushButton(layout.name);
@@ -283,6 +276,7 @@ CollageWorkspace::CollageWorkspace(QWidget* parent) : QWidget(parent)
     gridDims->addWidget(gridRows_, 1);
     gridDims->addWidget(gridCols_, 1);
     properties->addWidget(gridDimsWrap_);
+
     properties->addSpacing(5);
     properties->addWidget(heading(QStringLiteral("选中图层")));
     auto* geometry = new QFormLayout;
@@ -296,14 +290,15 @@ CollageWorkspace::CollageWorkspace(QWidget* parent) : QWidget(parent)
     properties->addLayout(geometry);
     properties->addStretch();
     scroll->setWidget(settings);
-    panelLayout->addWidget(scroll, 1);
+    panelLayout.addWidget(scroll, 1);
 
     status_ = new QLabel;
     status_->setObjectName(QStringLiteral("collageStatus"));
     status_->setWordWrap(true);
     status_->setTextFormat(Qt::PlainText);
     status_->hide();
-    panelLayout->addWidget(status_);
+    panelLayout.addWidget(status_);
+
     auto* exportActions = new QHBoxLayout;
     exportActions->setSpacing(5);
     auto* close = new QPushButton(QStringLiteral("关闭"));
@@ -317,8 +312,11 @@ CollageWorkspace::CollageWorkspace(QWidget* parent) : QWidget(parent)
         exportActions->addWidget(button);
     }
     connect(close, &QPushButton::clicked, this, &CollageWorkspace::closeRequested);
-    panelLayout->addLayout(exportActions);
+    panelLayout.addLayout(exportActions);
+}
 
+void CollageWorkspace::connectWorkspaceSignals()
+{
     connect(add_, &QPushButton::clicked, this, &CollageWorkspace::chooseFiles);
     connect(raise_, &QPushButton::clicked, this, [this] { moveSelection(-1); });
     connect(lower_, &QPushButton::clicked, this, [this] { moveSelection(1); });
@@ -341,6 +339,25 @@ CollageWorkspace::CollageWorkspace(QWidget* parent) : QWidget(parent)
     connect(copy_, &QPushButton::clicked, this, &CollageWorkspace::copyRequested);
     connect(save_, &QPushButton::clicked, this, &CollageWorkspace::saveRequested);
     connect(&importer_, &QFutureWatcher<QList<CollageDocument::Asset>>::finished, this, &CollageWorkspace::finishImport);
+}
+
+CollageWorkspace::CollageWorkspace(QWidget* parent) : QWidget(parent)
+{
+    setObjectName(QStringLiteral("collageWorkspace"));
+    setAcceptDrops(true);
+    auto* columns = EditorChrome::columns(*this);
+    canvas_ = new Canvas(*this);
+    columns->addWidget(canvas_, 1);
+
+    QPushButton* toggleLayers = nullptr;
+    auto* floating = buildTopToolbar(toggleLayers);
+    auto* layersPanel = buildLayersPanel();
+    connect(toggleLayers, &QPushButton::toggled, layersPanel, &QFrame::setVisible);
+    auto* bottom = buildBottomToolbar();
+    canvas_->placePanels(*floating, *layersPanel, *bottom, *annotationOptions_);
+
+    buildInspector(*EditorChrome::inspector(*columns));
+    connectWorkspaceSignals();
     refreshControls();
 }
 
@@ -566,7 +583,7 @@ void CollageWorkspace::refreshControls()
     if (lockLayout_) {
         const QSignalBlocker guard(lockLayout_);
         lockLayout_->setChecked(props.layoutLocked);
-        EditorChrome::icon(*lockLayout_, props.layoutLocked ? L'\ue641' : L'\ue643');
+        EditorChrome::icon(*lockLayout_, props.layoutLocked ? SnowAirIcon::Lock : SnowAirIcon::Unlock);
     }
     const bool arranged = document_.layout() != CollageDocument::Layout::Free;
     margin_->setEnabled(arranged || props.size.isEmpty());

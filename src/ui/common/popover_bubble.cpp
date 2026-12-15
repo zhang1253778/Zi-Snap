@@ -8,17 +8,6 @@
 
 #include <algorithm>
 
-namespace {
-
-ThemeManager::Tokens currentTokens(const QWidget& widget)
-{
-    if (const auto* manager = ThemeManager::active()) return manager->tokens();
-    const bool dark = widget.palette().color(QPalette::Window).lightness() < 128;
-    return ThemeManager::tokensFor(dark ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light);
-}
-
-} // namespace
-
 PopoverBubble::Placement PopoverBubble::computePlacement(const QRect& workArea, const QRect& anchor,
                                                          const QSize& bubbleSize, int gap,
                                                          bool preferBelow)
@@ -131,6 +120,15 @@ void PopoverBubble::placeForAnchor(const QRect& anchor, const QRect& workArea,
     move(refined.position);
 }
 
+void PopoverBubble::placeForWidget(QWidget* anchor, const QRect& workArea, bool preferBelow, int gap)
+{
+    if (!anchor) return;
+    const QRect anchorRect = parentWidget()
+        ? QRect(anchor->mapTo(parentWidget(), QPoint(0, 0)), anchor->size())
+        : QRect(anchor->mapToGlobal(QPoint(0, 0)), anchor->size());
+    placeForAnchor(anchorRect, workArea, preferBelow, gap);
+}
+
 QPainterPath PopoverBubble::bubblePath() const
 {
     const qreal left = kAaPad;
@@ -182,7 +180,7 @@ void PopoverBubble::paintEvent(QPaintEvent*)
     const auto path = bubblePath();
     if (path.isEmpty()) return;
 
-    const auto tokens = currentTokens(*this);
+    const auto tokens = ThemeManager::resolvedTokens(*this);
     QColor fill = tokens.card;
     QColor stroke = tokens.border;
     if (surface_ == Surface::Toolbar) {

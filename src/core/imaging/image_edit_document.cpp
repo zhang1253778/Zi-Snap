@@ -16,18 +16,34 @@ void ImageEditDocument::setBaseImage(QImage image)
     annotations_.setGeometry(bounds, bounds);
 }
 
+void ImageEditDocument::setHistoryMemoryBudget(qint64 bytes)
+{
+    historyBudgetBytes_ = qMax<qint64>(0, bytes);
+    trimHistory();
+}
+
 void ImageEditDocument::setImage(QImage image)
 {
     history_.clear();
+    historyBytes_ = 0;
     annotations_.clear();
     setBaseImage(std::move(image));
 }
 
 void ImageEditDocument::remember(const QImage& image)
 {
-    constexpr int historyLimit = 12;
-    if (history_.size() == historyLimit) history_.removeFirst();
     history_.append(image);
+    historyBytes_ += image.sizeInBytes();
+    trimHistory();
+}
+
+void ImageEditDocument::trimHistory()
+{
+    while (history_.size() > kDefaultHistoryLimit
+           || (history_.size() > 1 && historyBytes_ > historyBudgetBytes_)) {
+        historyBytes_ -= history_.first().sizeInBytes();
+        history_.removeFirst();
+    }
 }
 
 template <typename Operation>
@@ -76,6 +92,8 @@ bool ImageEditDocument::undo()
     if (annotations_.editingText() || annotations_.dragging()) return false;
     if (annotations_.undo()) return true;
     if (history_.isEmpty()) return false;
-    setBaseImage(history_.takeLast());
+    auto restored = history_.takeLast();
+    historyBytes_ -= restored.sizeInBytes();
+    setBaseImage(std::move(restored));
     return true;
 }

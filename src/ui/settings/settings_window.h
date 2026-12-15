@@ -74,6 +74,9 @@ private:
     void buildGlobalShortcuts();
     void buildSystemKeys();
     void buildAppearance(ThemeManager& themes);
+    QFrame* buildInitialToolPropsPanel();
+    void buildToolbarThemeSection(QVBoxLayout& toolbarPage);
+    void buildSoftwareAppearanceTab(QVBoxLayout& software, ThemeManager& themes);
     void buildFileOutput(QVBoxLayout& page, ThemeManager& themes);
     void buildHistory(ThemeManager& themes, ClipboardHistory& clipboardHistory);
     void refreshFileOutput();
@@ -119,6 +122,7 @@ private:
     QComboBox* theme_;
     QLabel* message_;
     int historyPage_ = 0;
+    int pluginsPage_ = 0;
     QTabBar* historyTabs_;
     QStackedWidget* historyPages_;
     int featuresPage_ = 0;

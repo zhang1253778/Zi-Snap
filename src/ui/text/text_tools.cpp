@@ -108,7 +108,7 @@ private:
         if (ocr_.isRunning()) return;
         retry_->setEnabled(false);
         status_->setText(QStringLiteral("正在识别文字…"));
-        ocr_.setFuture(QtConcurrent::run([image = image_, preference = CapturePreferences::load().ocrEngine] {
+        ocr_.setFuture(QtConcurrent::run([image = image_, preference = CapturePreferences::current().ocrEngine] {
             return OcrService(nativeOcrBackend()).recognize(image, preference);
         }));
     }

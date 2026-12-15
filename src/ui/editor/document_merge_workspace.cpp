@@ -44,7 +44,7 @@ DocumentMergeWorkspace::DocumentMergeWorkspace(QWidget* parent) : QWidget(parent
     auto* tools = EditorChrome::toolbar(*bar);
     add_ = new QPushButton(QStringLiteral("添加图片…"));
     add_->setObjectName(QStringLiteral("documentMergeAdd"));
-    EditorChrome::icon(*add_, L'\ue652', 18);
+    EditorChrome::icon(*add_, SnowAirIcon::Add, 18);
     tools->addWidget(add_);
     remove_ = new QPushButton(QStringLiteral("移除所选"));
     remove_->setObjectName(QStringLiteral("documentMergeRemove"));

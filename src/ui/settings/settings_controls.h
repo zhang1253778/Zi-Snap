@@ -37,9 +37,6 @@ private:
     QColor color_;
 };
 
-QPushButton* historyTagButton(const QStringList& tags, int textWidth = 132);
-void editHistoryTags(QWidget& owner, const QStringList& initial, std::function<bool(const QStringList&)> persist);
-
 class SettingsComboBox final : public QComboBox
 {
 public:

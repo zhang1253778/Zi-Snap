@@ -5,13 +5,14 @@
 #include "theme/theme_manager.h"
 #include "overlay/capture_toolbar_widgets.h"
 #include "common/floating_tip.h"
+#include "common/ui_helpers.h"
 
 #include <QApplication>
 #include <QCloseEvent>
 #include <QCursor>
 #include <QFrame>
 #include <QLabel>
-#include <QMouseEvent>
+#include <QMoveEvent>
 #include <QPainter>
 #include <QPointer>
 #include <QPixmap>
@@ -47,10 +48,7 @@ public:
         setObjectName(QStringLiteral("longCaptureControls"));
         setWindowTitle(QStringLiteral("Zi-Snap · 滚动长截图"));
         setAttribute(Qt::WA_DeleteOnClose);
-        setAttribute(Qt::WA_TranslucentBackground);
-#ifdef Q_OS_MACOS
-        setAttribute(Qt::WA_MacAlwaysShowToolWindow);
-#endif
+        UiHelpers::configureFloatingToolWindow(*this);
         auto* layout = new QVBoxLayout(this);
         layout->setContentsMargins(0, 0, 0, 0);
         layout->setSpacing(3);
@@ -74,13 +72,10 @@ public:
             row->addWidget(button);
             return button;
         };
-        grip_ = add("longCaptureGrip", QStringLiteral("拖动工具栏"), 22);
-        tip_->unbind(grip_);
-        grip_->setToolTip({});
-        themes.bindIcon(grip_, SnowAirIcon::DragHandle, 18, Role::Secondary);
-        grip_->setCursor(Qt::SizeAllCursor);
-        grip_->setFocusPolicy(Qt::NoFocus);
-        grip_->installEventFilter(this);
+        auto* grip = CaptureToolbarWidgets::dragHandle(themes, *bar);
+        grip->setObjectName(QStringLiteral("longCaptureGrip"));
+        grip->setToolTip({});
+        row->addWidget(grip);
 
         sampling_ = add("longCaptureSampling", QStringLiteral("开始滚动"));
         sampling_->setCheckable(true);
@@ -92,16 +87,7 @@ public:
         automatic_ = add("longCaptureAutomatic", QStringLiteral("自动滚动"));
         automatic_->setCheckable(true);
         automatic_->setIconSize(QSize(20, 20));
-        const auto bindToggleIcon = [&themes](QToolButton* btn, wchar_t glyph, int sz) {
-            const auto refresh = [&themes, btn, glyph, sz] {
-                const auto role = btn->isChecked() ? Role::Active : Role::Toolbar;
-                btn->setIcon(snowAirIcon(glyph, sz, themes.iconColor(role)));
-            };
-            connect(btn, &QToolButton::toggled, btn, [refresh](bool) { refresh(); });
-            connect(&themes, &ThemeManager::themeChanged, btn, refresh);
-            refresh();
-        };
-        bindToggleIcon(automatic_, SnowAirIcon::Refresh, 20);
+        themes.bindToggleIcon(automatic_, SnowAirIcon::Refresh, 20);
         connect(automatic_, &QToolButton::clicked, &controller_, &Controller::setAutoScroll);
 
         undo_ = add("longCaptureUndo", QStringLiteral("撤销上一段"));
@@ -110,7 +96,7 @@ public:
 
         previewToggle_ = add("longCaptureShowPreview", QStringLiteral("拼接预览"));
         previewToggle_->setCheckable(true);
-        bindToggleIcon(previewToggle_, CaptureToolbar::entry(Item::Long).glyph, 22);
+        themes.bindToggleIcon(previewToggle_, CaptureToolbar::entry(Item::Long).glyph, 22);
         row->addWidget(CaptureToolbarWidgets::divider(*bar), 0, Qt::AlignVCenter);
 
         status_ = new QLabel(bar);
@@ -176,21 +162,10 @@ public:
     }
 
 protected:
-    bool eventFilter(QObject* watched, QEvent* event) override
+    void moveEvent(QMoveEvent* event) override
     {
-        if (watched == grip_ && (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseMove)) {
-            const auto* mouse = static_cast<QMouseEvent*>(event);
-            if (mouse->buttons().testFlag(Qt::LeftButton)) {
-                const auto pointer = mouse->globalPosition().toPoint();
-                if (event->type() == QEvent::MouseButtonPress) dragOffset_ = pointer - pos();
-                else {
-                    move(pointer - dragOffset_);
-                    controlsMoved();
-                }
-                return true;
-            }
-        }
-        return QWidget::eventFilter(watched, event);
+        QWidget::moveEvent(event);
+        if (isVisible()) controlsMoved();
     }
 
     void closeEvent(QCloseEvent* event) override
@@ -207,27 +182,7 @@ private:
 
     void placeInitially(QRect work)
     {
-        const auto region = region_.toAlignedRect();
-        const int x = qBound(work.left(), region.right() + 1 - width(), qMax(work.left(), work.right() + 1 - width()));
-        const int y = qBound(work.top(), region.top(), qMax(work.top(), work.bottom() + 1 - height()));
-        for (const QPoint point : {QPoint(x, region.bottom() + gap + 1), QPoint(x, region.top() - gap - height()),
-                                  QPoint(region.right() + gap + 1, y), QPoint(region.left() - gap - width(), y)}) {
-            const QRect bounds(point, size());
-            if (work.contains(bounds) && !region.intersects(bounds)) {
-                move(point);
-                return;
-            }
-        }
-        if (!screenExcluded_) {
-            for (auto* display : QApplication::screens()) {
-                const auto area = display->availableGeometry();
-                if (display != screen_ && area.contains(QRect(area.topLeft(), size()))) {
-                    move(area.topLeft());
-                    return;
-                }
-            }
-        }
-        move(work.topLeft() + QPoint(gap, gap));
+        move(UiHelpers::placeFloatingBarOutside(region_.toAlignedRect(), work, size(), screen_, screenExcluded_, gap, true));
     }
 
     void controlsMoved()
@@ -288,7 +243,6 @@ private:
     QPointer<QScreen> screen_;
     const QRectF region_;
     Controller controller_;
-    QToolButton* grip_;
     QToolButton* sampling_;
     QToolButton* automatic_;
     QToolButton* undo_;
@@ -298,7 +252,6 @@ private:
     QLabel* status_;
     FloatingTip* tip_ = nullptr;
     QPointer<QWidget> borderOverlay_;
-    QPoint dragOffset_;
     bool screenExcluded_ = false;
 };
 

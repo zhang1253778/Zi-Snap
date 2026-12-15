@@ -32,6 +32,7 @@ QList<SavedCapture> otherCaptures();
 QStringList configuredCaptureDirectories();
 bool setCaptureHistoryTags(const QString& path, const QStringList& tags);
 bool trashCaptureHistoryFile(const QString& path);
+bool trashCaptureHistoryFiles(const QStringList& paths);
 void recordSavedCapture(const QString& path, QSize size, bool recordHistory, CaptureOutputKind kind = CaptureOutputKind::Screenshot);
 void pruneSavedCaptures(CaptureOutputKind kind, int retentionDays);
 QString captureDirectory(CaptureOutputKind kind, const CaptureOutputSettings& output);

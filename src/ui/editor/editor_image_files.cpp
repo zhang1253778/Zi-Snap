@@ -2,6 +2,7 @@
 
 #include "config/capture_history.h"
 #include "config/capture_preferences.h"
+#include "imaging/export_service.h"
 #include "imaging/image_io.h"
 
 #include <QFileDialog>
@@ -63,6 +64,16 @@ void EditorImageFiles::choose(QWidget& owner, std::function<void(const QStringLi
     dialog->open();
 }
 
+void EditorImageFiles::chooseSingle(QWidget& owner, const QString& title, std::function<void(const QString&)> selected)
+{
+    auto* dialog = new QFileDialog(&owner, title, screenshotDirectory());
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setFileMode(QFileDialog::ExistingFile);
+    dialog->setNameFilter(ImageIO::openFilter());
+    QObject::connect(dialog, &QFileDialog::fileSelected, &owner, std::move(selected));
+    dialog->open();
+}
+
 QFileDialog* EditorImageFiles::imageSaveDialog(QWidget& owner, const QString& title, const CaptureOutputSettings& output)
 {
     auto* dialog = new ImageSaveDialog(owner, title);
@@ -70,11 +81,26 @@ QFileDialog* EditorImageFiles::imageSaveDialog(QWidget& owner, const QString& ti
     return dialog;
 }
 
+void EditorImageFiles::saveImage(QWidget& owner, std::function<QImage()> render, bool applyScreenshotRadius,
+                                 std::function<void(bool)> completed)
+{
+    auto* dialog = imageSaveDialog(owner, QStringLiteral("保存图片"), CapturePreferences::currentOutput(outputKind));
+    QObject::connect(dialog, &QFileDialog::fileSelected, &owner,
+        [render = std::move(render), applyScreenshotRadius, completed = std::move(completed)](const QString& path) {
+            const auto preferences = CapturePreferences::current();
+            const bool saved = ExportService::saveImage(
+                path, render(), preferences,
+                {.cornerRadius = applyScreenshotRadius ? preferences.screenshotCornerRadius : 0});
+            if (completed) completed(saved);
+        });
+    dialog->open();
+}
+
 void EditorImageFiles::chooseDestination(QWidget& owner, const QString& title, const QString& filter, const QString& suffix,
                                         std::function<void(const QString&)> selected)
 {
     auto* dialog = new QFileDialog(&owner, title);
-    configureDestination(*dialog, filter, suffix, CapturePreferences::loadOutput(outputKind));
+    configureDestination(*dialog, filter, suffix, CapturePreferences::currentOutput(outputKind));
     dialog->setDefaultSuffix(suffix);
     QObject::connect(dialog, &QFileDialog::fileSelected, &owner, std::move(selected));
     dialog->open();

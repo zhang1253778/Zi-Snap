@@ -109,23 +109,30 @@ QRectF elementBounds(pid_t owner, QPointF globalPosition)
     }
 }
 
-} // namespace
-
-CaptureTarget focusedCaptureTarget()
+QList<QRectF> frontmostAppWindows()
 {
     const pid_t active = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
     if (active <= 0 || active == getpid()) return {};
     const auto options = kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements;
     NSArray<NSDictionary*>* entries = CFBridgingRelease(CGWindowListCopyWindowInfo(options, kCGNullWindowID));
+    QList<QRectF> result;
     for (NSDictionary* entry in entries) {
         NSNumber* owner = entry[(__bridge NSString*)kCGWindowOwnerPID];
         NSNumber* layer = entry[(__bridge NSString*)kCGWindowLayer];
         CFDictionaryRef value = (__bridge CFDictionaryRef)entry[(__bridge NSString*)kCGWindowBounds];
         CGRect bounds;
-        if (owner.intValue != active || !layer || layer.intValue != 0 || !value
+        if (!owner || owner.intValue != active || !layer || layer.intValue != 0 || !value
             || !CGRectMakeWithDictionaryRepresentation(value, &bounds) || CGRectIsEmpty(bounds)) continue;
+        result.append(QRectF(bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height));
+    }
+    return result;
+}
 
-        const QRectF window(bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height);
+} // namespace
+
+CaptureTarget focusedCaptureTarget()
+{
+    for (const QRectF& window : frontmostAppWindows()) {
         CaptureTarget target;
         for (auto* screen : QGuiApplication::screens()) {
             const QRectF visible = window.intersected(QRectF(screen->geometry()));
@@ -166,26 +173,14 @@ void setWindowShadowEnabled(QWidget& window, bool enabled)
 
 bool isForegroundAppFullscreen()
 {
-    const pid_t active = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
-    if (active <= 0 || active == getpid()) return false;
-    const auto options = kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements;
-    NSArray<NSDictionary*>* entries = CFBridgingRelease(CGWindowListCopyWindowInfo(options, kCGNullWindowID));
-    for (NSDictionary* entry in entries) {
-        NSNumber* owner = entry[(__bridge NSString*)kCGWindowOwnerPID];
-        NSNumber* layer = entry[(__bridge NSString*)kCGWindowLayer];
-        CFDictionaryRef value = (__bridge CFDictionaryRef)entry[(__bridge NSString*)kCGWindowBounds];
-        CGRect bounds;
-        if (!owner || owner.intValue != active || !layer || layer.intValue != 0 || !value
-            || !CGRectMakeWithDictionaryRepresentation(value, &bounds) || CGRectIsEmpty(bounds)) continue;
-        const QRectF window(bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height);
-        for (auto* screen : QGuiApplication::screens()) {
-            const QRectF scr = screen->geometry();
-            if (window.width() >= scr.width() - 2 && window.height() >= scr.height() - 2
-                && window.intersects(scr)) {
-                return true;
-            }
+    const auto windows = frontmostAppWindows();
+    if (windows.isEmpty()) return false;
+    const QRectF window = windows.first();
+    for (auto* screen : QGuiApplication::screens()) {
+        const QRectF scr = screen->geometry();
+        if (window.width() >= scr.width() - 2 && window.height() >= scr.height() - 2 && window.intersects(scr)) {
+            return true;
         }
-        return false;
     }
     return false;
 }

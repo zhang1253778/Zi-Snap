@@ -17,7 +17,7 @@ class CaptureSessionController final : public QObject
 
 public:
     enum class Mode { Recording, LongCapture };
-    enum class State { Idle, Authorizing, StartingAudio, Capturing, Paused, Blocked, ReadyToExport, ExportFailed, Finished };
+    enum class State { Idle, Authorizing, StartingAudio, Capturing, Paused, Blocked, ReadyToExport, Exporting, ExportFailed, Finished };
     enum class ScrollResult { Scrolled, PointerOutsideTarget, Unavailable };
 
     struct RecordingOptions
@@ -64,6 +64,7 @@ public:
     QImage finishLongCapture();
     void prepareRecordingExport();
     bool saveRecording(const QString& path);
+    void saveRecordingAsync(const QString& path, std::function<void(bool)> completed);
     void discard();
 
 signals:
@@ -80,6 +81,7 @@ private:
     void sample();
     void recordFrame(QImage frame);
     void startRecordingAudio();
+    void startNativeRecording();
     void audioStartFailed(const QString& message);
     void stitchFrame(const QImage& frame);
     void scrollNext();
@@ -103,4 +105,6 @@ private:
     int scrollWait_ = 0;
     bool autoScroll_ = false;
     bool displayAvailable_ = true;
+    bool nativeStreamActive_ = false;
+    bool nativeStreamDisabled_ = false;
 };

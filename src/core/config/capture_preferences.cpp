@@ -3,10 +3,13 @@
 #include "annotation/annotation_document.h"
 #include "capture_history.h"
 
+#include <QMutex>
+#include <QMutexLocker>
 #include <QScreen>
 #include <QSettings>
 
 #include <algorithm>
+#include <optional>
 
 namespace {
 
@@ -31,6 +34,131 @@ CaptureOutputSettings readOutput(const QSettings& settings, CaptureOutputKind ki
     };
 }
 
+struct PreferencesCache
+{
+    QMutex mutex;
+    std::optional<CapturePreferences> preferences;
+    std::optional<CapturePreferences::ScreenshotShadow> shadow;
+};
+
+PreferencesCache& preferencesCache()
+{
+    static PreferencesCache cache;
+    return cache;
+}
+
+template <typename Prefs, typename Defaults, typename Visitor>
+void visitScalarPreferences(Prefs& state, Defaults& defaults, Visitor&& visit)
+{
+    using Section = CapturePreferences::Section;
+#ifdef Q_OS_MACOS
+    constexpr int maxRecordFps = 60;
+#else
+    constexpr int maxRecordFps = 30;
+#endif
+    // Basic
+    visit(Section::Basic, QLatin1StringView("capture/snapToWindows"), state.snapToWindows, defaults.snapToWindows);
+    visit(Section::Basic, QLatin1StringView("capture/snapToElements"), state.snapToElements, defaults.snapToElements);
+    visit(Section::Basic, QLatin1StringView("capture/finishAction"), state.finishAction, defaults.finishAction);
+    visit(Section::Basic, QLatin1StringView("capture/cancelConfirmDialog"), state.cancelConfirmDialog, defaults.cancelConfirmDialog);
+    visit(Section::Basic, QLatin1StringView("pin/autoOcr"), state.pinAutoOcr, defaults.pinAutoOcr);
+    visit(Section::Basic, QLatin1StringView("pin/wheel"), state.pinWheel, defaults.pinWheel);
+    visit(Section::Basic, QLatin1StringView("pin/doubleClickClose"), state.pinCloseOnDoubleClick, defaults.pinCloseOnDoubleClick);
+    visit(Section::Basic, QLatin1StringView("pin/autoFit"), state.pinAutoFit, defaults.pinAutoFit);
+    visit(Section::Basic, QLatin1StringView("demo/whiteboard"), state.whiteboard, defaults.whiteboard);
+    visit(Section::Basic, QLatin1StringView("demo/defaultTool"), state.demoDefaultTool, defaults.demoDefaultTool, 0, 2);
+    visit(Section::Basic, QLatin1StringView("demo/edgeBehavior"), state.demoEdgeBehavior, defaults.demoEdgeBehavior, 0, 2);
+    // Recording
+    visit(Section::Recording, QLatin1StringView("record/fps"), state.recordFramesPerSecond, defaults.recordFramesPerSecond, 2, maxRecordFps);
+    visit(Section::Recording, QLatin1StringView("record/format"), state.recordingFormat, defaults.recordingFormat);
+    visit(Section::Recording, QLatin1StringView("record/systemAudio"), state.recordSystemAudio, defaults.recordSystemAudio);
+    visit(Section::Recording, QLatin1StringView("record/microphone"), state.recordMicrophone, defaults.recordMicrophone);
+    visit(Section::Recording, QLatin1StringView("record/defaultPierce"), state.recordDefaultPierce, defaults.recordDefaultPierce);
+    visit(Section::Recording, QLatin1StringView("record/hideToolbar"), state.hideToolbarInRecord, defaults.hideToolbarInRecord);
+    // Output
+    visit(Section::Output, QLatin1StringView("capture/copyAutomatically"), state.copyAutomatically, defaults.copyAutomatically);
+    visit(Section::Output, QLatin1StringView("capture/recordHistory"), state.recordHistory, defaults.recordHistory);
+    visit(Section::Output, QLatin1StringView("capture/cornerRadius"), state.screenshotCornerRadius, defaults.screenshotCornerRadius, 0, 32);
+    // Recognition
+    visit(Section::Recognition, QLatin1StringView("ocr/reflow"), state.ocrReflow, defaults.ocrReflow);
+    visit(Section::Recognition, QLatin1StringView("translation/dictionaryMode"), state.dictionaryMode, defaults.dictionaryMode);
+    visit(Section::Recognition, QLatin1StringView("translation/newSession"), state.quickTranslateNewSession, defaults.quickTranslateNewSession);
+    // Other
+    visit(Section::Other, QLatin1StringView("history/hoverPreview"), state.historyHoverPreview, defaults.historyHoverPreview);
+    visit(Section::Other, QLatin1StringView("appearance/featureTips"), state.featureTips, defaults.featureTips);
+    visit(Section::Other, QLatin1StringView("appearance/shortcutTips"), state.shortcutTips, defaults.shortcutTips);
+    visit(Section::Other, QLatin1StringView("capture/pauseHotkeyInFullscreen"), state.pauseHotkeyInFullscreen, defaults.pauseHotkeyInFullscreen);
+    visit(Section::Other, QLatin1StringView("capture/silentCapture"), state.silentCapture, defaults.silentCapture);
+    // History toggle (not part of resettable sections)
+    visit(std::optional<Section>{}, QLatin1StringView("history/clipboardEnabled"), state.clipboardHistoryEnabled, defaults.clipboardHistoryEnabled);
+    // Toolbar & initial tools
+    visit(Section::Toolbar, QLatin1StringView("initialTools/rectShape"), state.initialTools.rectShape, defaults.initialTools.rectShape, 0, 3);
+    visit(Section::Toolbar, QLatin1StringView("initialTools/arrowForm"), state.initialTools.arrowForm, defaults.initialTools.arrowForm, 0, 4);
+    visit(Section::Toolbar, QLatin1StringView("initialTools/lineForm"), state.initialTools.lineForm, defaults.initialTools.lineForm, 0, 5);
+    visit(Section::Toolbar, QLatin1StringView("initialTools/penForm"), state.initialTools.penForm, defaults.initialTools.penForm, 0, 2);
+    visit(Section::Toolbar, QLatin1StringView("initialTools/numberForm"), state.initialTools.numberForm, defaults.initialTools.numberForm, 0, 2);
+    visit(Section::Toolbar, QLatin1StringView("initialTools/lineWidth"), state.initialTools.lineWidth, defaults.initialTools.lineWidth, 1, 32);
+    visit(Section::Toolbar, QLatin1StringView("initialTools/textSize"), state.initialTools.textSize, defaults.initialTools.textSize, 10, 96);
+    visit(Section::Toolbar, QLatin1StringView("initialTools/numberSize"), state.initialTools.numberSize, defaults.initialTools.numberSize, 14, 96);
+    visit(Section::Toolbar, QLatin1StringView("initialTools/mosaicSize"), state.initialTools.mosaicSize, defaults.initialTools.mosaicSize, 4, 48);
+    visit(Section::Toolbar, QLatin1StringView("appearance/toolbarSize"), state.toolbarAppearance.size, defaults.toolbarAppearance.size);
+    visit(Section::Toolbar, QLatin1StringView("appearance/toolbarTheme"), state.toolbarAppearance.theme, defaults.toolbarAppearance.theme);
+    visit(Section::Toolbar, QLatin1StringView("appearance/toolbarBackground"), state.toolbarAppearance.background, defaults.toolbarAppearance.background);
+    visit(Section::Toolbar, QLatin1StringView("appearance/toolbarForeground"), state.toolbarAppearance.foreground, defaults.toolbarAppearance.foreground);
+    visit(Section::Toolbar, QLatin1StringView("appearance/toolbarAccent"), state.toolbarAppearance.accent, defaults.toolbarAppearance.accent);
+    // Appearance
+    visit(Section::Appearance, QLatin1StringView("pin/showBorder"), state.pinBorder, defaults.pinBorder);
+    visit(Section::Appearance, QLatin1StringView("pin/borderColor"), state.pinBorderColor, defaults.pinBorderColor);
+    visit(Section::Appearance, QLatin1StringView("pin/borderWidth"), state.pinBorderWidth, defaults.pinBorderWidth);
+    visit(Section::Appearance, QLatin1StringView("pin/borderRadius"), state.pinBorderRadius, defaults.pinBorderRadius);
+}
+
+struct ScalarPreferenceLoader {
+    const QSettings& settings;
+    using Section = CapturePreferences::Section;
+
+    void operator()(std::optional<Section>, QLatin1StringView key, bool& field, const bool& def) const
+    {
+        field = settings.value(key, def).toBool();
+    }
+    void operator()(std::optional<Section>, QLatin1StringView key, int& field, const int& def) const
+    {
+        field = settings.value(key, def).toInt();
+    }
+    void operator()(std::optional<Section>, QLatin1StringView key, int& field, const int& def, int minVal, int maxVal) const
+    {
+        field = qBound(minVal, settings.value(key, def).toInt(), maxVal);
+    }
+    void operator()(std::optional<Section>, QLatin1StringView key, QColor& field, const QColor& def) const
+    {
+        field = settings.value(key, def).value<QColor>();
+    }
+    template <typename Enum>
+    void operator()(std::optional<Section>, QLatin1StringView key, Enum& field, const Enum& def) const
+    {
+        field = Enum(settings.value(key, int(def)).toInt());
+    }
+    template <typename Enum>
+    void operator()(std::optional<Section>, QLatin1StringView key, Enum& field, const Enum& def, int minVal, int maxVal) const
+    {
+        field = Enum(qBound(minVal, settings.value(key, int(def)).toInt(), maxVal));
+    }
+};
+
+struct ScalarPreferenceSaver {
+    QSettings& settings;
+    using Section = CapturePreferences::Section;
+
+    void operator()(std::optional<Section>, QLatin1StringView key, const bool& field, const bool&) const { settings.setValue(key, field); }
+    void operator()(std::optional<Section>, QLatin1StringView key, const int& field, const int&, int = 0, int = 0) const { settings.setValue(key, field); }
+    void operator()(std::optional<Section>, QLatin1StringView key, const QColor& field, const QColor&) const { settings.setValue(key, field); }
+    template <typename Enum>
+    void operator()(std::optional<Section>, QLatin1StringView key, const Enum& field, const Enum&, int = 0, int = 0) const
+    {
+        settings.setValue(key, int(field));
+    }
+};
+
 } // namespace
 
 QVariantMap CapturePreferences::lastSelection()
@@ -52,20 +180,50 @@ CapturePreferences::ScreenshotShadow CapturePreferences::loadScreenshotShadow()
 {
     const auto stored = QSettings().value(screenshotShadowKey).toMap();
     const ScreenshotShadow defaults;
-    return {
-        stored.value(QStringLiteral("enabled"), defaults.enabled).toBool(),
-        stored.value(QStringLiteral("color"), defaults.color).value<QColor>(),
-    };
+    constexpr int shadowSchemaVersion = 2;
+    const bool migrated = stored.value(QStringLiteral("version")).toInt() >= shadowSchemaVersion;
+    const ScreenshotShadow shadow = migrated
+        ? ScreenshotShadow{
+              stored.value(QStringLiteral("enabled"), defaults.enabled).toBool(),
+              stored.value(QStringLiteral("color"), defaults.color).value<QColor>(),
+          }
+        : defaults;
+    auto& cache = preferencesCache();
+    const QMutexLocker lock(&cache.mutex);
+    cache.shadow = shadow;
+    return shadow;
+}
+
+CapturePreferences::ScreenshotShadow CapturePreferences::currentScreenshotShadow()
+{
+    {
+        auto& cache = preferencesCache();
+        const QMutexLocker lock(&cache.mutex);
+        if (cache.shadow) return *cache.shadow;
+    }
+    return loadScreenshotShadow();
 }
 
 void CapturePreferences::saveScreenshotShadow(const ScreenshotShadow& shadow)
 {
     QSettings settings;
     settings.setValue(screenshotShadowKey, QVariantMap{
+        {QStringLiteral("version"), 2},
         {QStringLiteral("enabled"), shadow.enabled},
         {QStringLiteral("color"), shadow.color},
     });
     settings.sync();
+    auto& cache = preferencesCache();
+    const QMutexLocker lock(&cache.mutex);
+    cache.shadow = shadow;
+}
+
+void CapturePreferences::invalidateCache()
+{
+    auto& cache = preferencesCache();
+    const QMutexLocker lock(&cache.mutex);
+    cache.preferences.reset();
+    cache.shadow.reset();
 }
 
 void CapturePreferences::InitialToolDefaults::applyTo(AnnotationDocument& document) const
@@ -92,53 +250,8 @@ CapturePreferences CapturePreferences::load()
 {
     QSettings settings;
     CapturePreferences state;
-    state.snapToWindows = settings.value(QStringLiteral("capture/snapToWindows"), state.snapToWindows).toBool();
-    state.snapToElements = settings.value(QStringLiteral("capture/snapToElements"), state.snapToElements).toBool();
-    state.copyAutomatically = settings.value(QStringLiteral("capture/copyAutomatically"), state.copyAutomatically).toBool();
-    state.recordHistory = settings.value(QStringLiteral("capture/recordHistory"), state.recordHistory).toBool();
-    state.recordFramesPerSecond = qBound(2, settings.value(QStringLiteral("record/fps"), state.recordFramesPerSecond).toInt(), 12);
-    state.screenshotCornerRadius = qBound(0, settings.value(QStringLiteral("capture/cornerRadius"), state.screenshotCornerRadius).toInt(), 32);
-    state.whiteboard = settings.value(QStringLiteral("demo/whiteboard"), state.whiteboard).toBool();
-    state.cancelConfirmDialog = settings.value(QStringLiteral("capture/cancelConfirmDialog"), state.cancelConfirmDialog).toBool();
-    state.pinAutoOcr = settings.value(QStringLiteral("pin/autoOcr"), state.pinAutoOcr).toBool();
-    state.demoDefaultTool = qBound(0, settings.value(QStringLiteral("demo/defaultTool"), state.demoDefaultTool).toInt(), 2);
-    state.demoEdgeBehavior = qBound(0, settings.value(QStringLiteral("demo/edgeBehavior"), state.demoEdgeBehavior).toInt(), 2);
-    state.finishAction = FinishAction(settings.value(QStringLiteral("capture/finishAction"), int(state.finishAction)).toInt());
-    state.pinWheel = PinWheel(settings.value(QStringLiteral("pin/wheel"), int(state.pinWheel)).toInt());
-    state.pinCloseOnDoubleClick = settings.value(QStringLiteral("pin/doubleClickClose"), state.pinCloseOnDoubleClick).toBool();
-    state.pinAutoFit = settings.value(QStringLiteral("pin/autoFit"), state.pinAutoFit).toBool();
-    state.pinBorder = settings.value(QStringLiteral("pin/showBorder"), state.pinBorder).toBool();
-    state.pinBorderColor = settings.value(QStringLiteral("pin/borderColor"), state.pinBorderColor).value<QColor>();
-    state.pinBorderWidth = settings.value(QStringLiteral("pin/borderWidth"), state.pinBorderWidth).toInt();
-    state.pinBorderRadius = settings.value(QStringLiteral("pin/borderRadius"), state.pinBorderRadius).toInt();
-    state.recordingFormat = RecordingFormat(settings.value(QStringLiteral("record/format"), int(state.recordingFormat)).toInt());
-    state.recordSystemAudio = settings.value(QStringLiteral("record/systemAudio"), state.recordSystemAudio).toBool();
-    state.recordMicrophone = settings.value(QStringLiteral("record/microphone"), state.recordMicrophone).toBool();
-    state.recordDefaultPierce = settings.value(QStringLiteral("record/defaultPierce"), state.recordDefaultPierce).toBool();
-    state.hideToolbarInRecord = settings.value(QStringLiteral("record/hideToolbar"), state.hideToolbarInRecord).toBool();
-    state.ocrReflow = settings.value(QStringLiteral("ocr/reflow"), state.ocrReflow).toBool();
-    state.dictionaryMode = settings.value(QStringLiteral("translation/dictionaryMode"), state.dictionaryMode).toBool();
-    state.quickTranslateNewSession = settings.value(QStringLiteral("translation/newSession"), state.quickTranslateNewSession).toBool();
-    state.clipboardHistoryEnabled = settings.value(QStringLiteral("history/clipboardEnabled"), state.clipboardHistoryEnabled).toBool();
-    state.historyHoverPreview = settings.value(QStringLiteral("history/hoverPreview"), state.historyHoverPreview).toBool();
-    state.featureTips = settings.value(QStringLiteral("appearance/featureTips"), state.featureTips).toBool();
-    state.shortcutTips = settings.value(QStringLiteral("appearance/shortcutTips"), state.shortcutTips).toBool();
-    state.pauseHotkeyInFullscreen = settings.value(QStringLiteral("capture/pauseHotkeyInFullscreen"), state.pauseHotkeyInFullscreen).toBool();
-    state.silentCapture = settings.value(QStringLiteral("capture/silentCapture"), state.silentCapture).toBool();
-    state.initialTools.rectShape = AnnotationShape(qBound(0, settings.value(QStringLiteral("initialTools/rectShape"), int(state.initialTools.rectShape)).toInt(), 3));
-    state.initialTools.arrowForm = ArrowForm(qBound(0, settings.value(QStringLiteral("initialTools/arrowForm"), int(state.initialTools.arrowForm)).toInt(), 4));
-    state.initialTools.lineForm = LineForm(qBound(0, settings.value(QStringLiteral("initialTools/lineForm"), int(state.initialTools.lineForm)).toInt(), 5));
-    state.initialTools.penForm = PenForm(qBound(0, settings.value(QStringLiteral("initialTools/penForm"), int(state.initialTools.penForm)).toInt(), 2));
-    state.initialTools.numberForm = NumberForm(qBound(0, settings.value(QStringLiteral("initialTools/numberForm"), int(state.initialTools.numberForm)).toInt(), 2));
-    state.initialTools.lineWidth = qBound(1, settings.value(QStringLiteral("initialTools/lineWidth"), state.initialTools.lineWidth).toInt(), 32);
-    state.initialTools.textSize = qBound(10, settings.value(QStringLiteral("initialTools/textSize"), state.initialTools.textSize).toInt(), 96);
-    state.initialTools.numberSize = qBound(14, settings.value(QStringLiteral("initialTools/numberSize"), state.initialTools.numberSize).toInt(), 96);
-    state.initialTools.mosaicSize = qBound(4, settings.value(QStringLiteral("initialTools/mosaicSize"), state.initialTools.mosaicSize).toInt(), 48);
-    state.toolbarAppearance.size = settings.value(QStringLiteral("appearance/toolbarSize"), state.toolbarAppearance.size).toInt();
-    state.toolbarAppearance.theme = CaptureToolbar::Theme(settings.value(QStringLiteral("appearance/toolbarTheme"), int(state.toolbarAppearance.theme)).toInt());
-    state.toolbarAppearance.background = settings.value(QStringLiteral("appearance/toolbarBackground"), state.toolbarAppearance.background).value<QColor>();
-    state.toolbarAppearance.foreground = settings.value(QStringLiteral("appearance/toolbarForeground"), state.toolbarAppearance.foreground).value<QColor>();
-    state.toolbarAppearance.accent = settings.value(QStringLiteral("appearance/toolbarAccent"), state.toolbarAppearance.accent).value<QColor>();
+    const CapturePreferences defaults;
+    visitScalarPreferences(state, defaults, ScalarPreferenceLoader{settings});
     const int engine = settings.value(ocrEngineKey, int(state.ocrEngine)).toInt();
     if (engine >= int(OcrEngine::Automatic) && engine <= int(OcrEngine::Tesseract)) {
         state.ocrEngine = OcrEngine(engine);
@@ -176,74 +289,58 @@ CapturePreferences CapturePreferences::load()
         state.theme = static_cast<Qt::ColorScheme>(theme);
     }
     for (const auto kind : CaptureOutput::kinds) state.output(kind) = readOutput(settings, kind);
+    {
+        auto& cache = preferencesCache();
+        const QMutexLocker lock(&cache.mutex);
+        cache.preferences = state;
+    }
     return state;
 }
 
-CaptureOutputSettings CapturePreferences::loadOutput(CaptureOutputKind kind)
+CapturePreferences CapturePreferences::current()
 {
-    return readOutput(QSettings(), kind);
+    {
+        auto& cache = preferencesCache();
+        const QMutexLocker lock(&cache.mutex);
+        if (cache.preferences) return *cache.preferences;
+    }
+    return load();
+}
+
+CaptureOutputSettings CapturePreferences::currentOutput(CaptureOutputKind kind)
+{
+    return current().output(kind);
 }
 
 void CapturePreferences::reset(Section section)
 {
     const CapturePreferences defaults;
+    visitScalarPreferences(*this, defaults, [section](std::optional<Section> fieldSection, QLatin1StringView,
+                                                      auto& field, const auto& def, auto...) {
+        if (fieldSection == section) field = def;
+    });
     switch (section) {
-    case Section::Basic:
-        snapToWindows = defaults.snapToWindows;
-        snapToElements = defaults.snapToElements;
-        finishAction = defaults.finishAction;
-        cancelConfirmDialog = defaults.cancelConfirmDialog;
-        pinAutoOcr = defaults.pinAutoOcr;
-        pinWheel = defaults.pinWheel;
-        pinCloseOnDoubleClick = defaults.pinCloseOnDoubleClick;
-        pinAutoFit = defaults.pinAutoFit;
-        whiteboard = defaults.whiteboard;
-        demoDefaultTool = defaults.demoDefaultTool;
-        demoEdgeBehavior = defaults.demoEdgeBehavior;
-        break;
-    case Section::Recording:
-        recordFramesPerSecond = defaults.recordFramesPerSecond;
-        recordingFormat = defaults.recordingFormat;
-        recordSystemAudio = defaults.recordSystemAudio;
-        recordMicrophone = defaults.recordMicrophone;
-        recordDefaultPierce = defaults.recordDefaultPierce;
-        hideToolbarInRecord = defaults.hideToolbarInRecord;
-        break;
     case Section::Output:
-        copyAutomatically = defaults.copyAutomatically;
-        recordHistory = defaults.recordHistory;
-        screenshotCornerRadius = defaults.screenshotCornerRadius;
         fileOutput = defaults.fileOutput;
         break;
     case Section::Recognition:
         ocrEngine = defaults.ocrEngine;
-        ocrReflow = defaults.ocrReflow;
-        dictionaryMode = defaults.dictionaryMode;
-        quickTranslateNewSession = defaults.quickTranslateNewSession;
         break;
     case Section::Other:
         toolbarAlignment = defaults.toolbarAlignment;
-        historyHoverPreview = defaults.historyHoverPreview;
-        featureTips = defaults.featureTips;
-        shortcutTips = defaults.shortcutTips;
-        pauseHotkeyInFullscreen = defaults.pauseHotkeyInFullscreen;
-        silentCapture = defaults.silentCapture;
         break;
     case Section::Toolbar:
         captureToolbar = defaults.captureToolbar;
         toolbarLayouts = defaults.toolbarLayouts;
-        initialTools = defaults.initialTools;
-        toolbarAppearance = defaults.toolbarAppearance;
         break;
     case Section::Appearance:
         theme = defaults.theme;
-        pinBorder = defaults.pinBorder;
-        pinBorderColor = defaults.pinBorderColor;
-        pinBorderWidth = defaults.pinBorderWidth;
-        pinBorderRadius = defaults.pinBorderRadius;
         break;
     case Section::SystemKeys:
         overlayShortcuts = defaults.overlayShortcuts;
+        break;
+    case Section::Basic:
+    case Section::Recording:
         break;
     }
 }
@@ -258,53 +355,7 @@ bool CapturePreferences::atDefaults(Section section) const
 bool CapturePreferences::save() const
 {
     QSettings settings;
-    settings.setValue(QStringLiteral("capture/snapToWindows"), snapToWindows);
-    settings.setValue(QStringLiteral("capture/snapToElements"), snapToElements);
-    settings.setValue(QStringLiteral("capture/copyAutomatically"), copyAutomatically);
-    settings.setValue(QStringLiteral("capture/recordHistory"), recordHistory);
-    settings.setValue(QStringLiteral("record/fps"), recordFramesPerSecond);
-    settings.setValue(QStringLiteral("capture/cornerRadius"), screenshotCornerRadius);
-    settings.setValue(QStringLiteral("demo/whiteboard"), whiteboard);
-    settings.setValue(QStringLiteral("capture/cancelConfirmDialog"), cancelConfirmDialog);
-    settings.setValue(QStringLiteral("pin/autoOcr"), pinAutoOcr);
-    settings.setValue(QStringLiteral("demo/defaultTool"), demoDefaultTool);
-    settings.setValue(QStringLiteral("demo/edgeBehavior"), demoEdgeBehavior);
-    settings.setValue(QStringLiteral("capture/finishAction"), int(finishAction));
-    settings.setValue(QStringLiteral("pin/wheel"), int(pinWheel));
-    settings.setValue(QStringLiteral("pin/doubleClickClose"), pinCloseOnDoubleClick);
-    settings.setValue(QStringLiteral("pin/autoFit"), pinAutoFit);
-    settings.setValue(QStringLiteral("pin/showBorder"), pinBorder);
-    settings.setValue(QStringLiteral("pin/borderColor"), pinBorderColor);
-    settings.setValue(QStringLiteral("pin/borderWidth"), pinBorderWidth);
-    settings.setValue(QStringLiteral("pin/borderRadius"), pinBorderRadius);
-    settings.setValue(QStringLiteral("record/format"), int(recordingFormat));
-    settings.setValue(QStringLiteral("record/systemAudio"), recordSystemAudio);
-    settings.setValue(QStringLiteral("record/microphone"), recordMicrophone);
-    settings.setValue(QStringLiteral("record/defaultPierce"), recordDefaultPierce);
-    settings.setValue(QStringLiteral("record/hideToolbar"), hideToolbarInRecord);
-    settings.setValue(QStringLiteral("ocr/reflow"), ocrReflow);
-    settings.setValue(QStringLiteral("translation/dictionaryMode"), dictionaryMode);
-    settings.setValue(QStringLiteral("translation/newSession"), quickTranslateNewSession);
-    settings.setValue(QStringLiteral("history/clipboardEnabled"), clipboardHistoryEnabled);
-    settings.setValue(QStringLiteral("history/hoverPreview"), historyHoverPreview);
-    settings.setValue(QStringLiteral("appearance/featureTips"), featureTips);
-    settings.setValue(QStringLiteral("appearance/shortcutTips"), shortcutTips);
-    settings.setValue(QStringLiteral("capture/pauseHotkeyInFullscreen"), pauseHotkeyInFullscreen);
-    settings.setValue(QStringLiteral("capture/silentCapture"), silentCapture);
-    settings.setValue(QStringLiteral("initialTools/rectShape"), int(initialTools.rectShape));
-    settings.setValue(QStringLiteral("initialTools/arrowForm"), int(initialTools.arrowForm));
-    settings.setValue(QStringLiteral("initialTools/lineForm"), int(initialTools.lineForm));
-    settings.setValue(QStringLiteral("initialTools/penForm"), int(initialTools.penForm));
-    settings.setValue(QStringLiteral("initialTools/numberForm"), int(initialTools.numberForm));
-    settings.setValue(QStringLiteral("initialTools/lineWidth"), initialTools.lineWidth);
-    settings.setValue(QStringLiteral("initialTools/textSize"), initialTools.textSize);
-    settings.setValue(QStringLiteral("initialTools/numberSize"), initialTools.numberSize);
-    settings.setValue(QStringLiteral("initialTools/mosaicSize"), initialTools.mosaicSize);
-    settings.setValue(QStringLiteral("appearance/toolbarSize"), toolbarAppearance.size);
-    settings.setValue(QStringLiteral("appearance/toolbarTheme"), int(toolbarAppearance.theme));
-    settings.setValue(QStringLiteral("appearance/toolbarBackground"), toolbarAppearance.background);
-    settings.setValue(QStringLiteral("appearance/toolbarForeground"), toolbarAppearance.foreground);
-    settings.setValue(QStringLiteral("appearance/toolbarAccent"), toolbarAppearance.accent);
+    visitScalarPreferences(*this, *this, ScalarPreferenceSaver{settings});
     settings.setValue(ocrEngineKey, int(ocrEngine));
     settings.setValue(QStringLiteral("capture/toolbarAlignment"), int(toolbarAlignment));
     if (captureToolbar == CaptureToolbar::defaults()) {
@@ -342,6 +393,11 @@ bool CapturePreferences::save() const
     }
     settings.sync();
     if (settings.status() != QSettings::NoError) return false;
+    {
+        auto& cache = preferencesCache();
+        const QMutexLocker lock(&cache.mutex);
+        cache.preferences = *this;
+    }
     for (const auto kind : updatedRetention) pruneSavedCaptures(kind, output(kind).retentionDays);
     return true;
 }

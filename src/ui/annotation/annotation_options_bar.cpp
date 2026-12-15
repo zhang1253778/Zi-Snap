@@ -2,10 +2,9 @@
 
 #include "actions/capture_toolbar.h"
 #include "annotation/annotation_popovers.h"
-#include "common/floating_tip.h"
 #include "common/popover_bubble.h"
 #include "common/prop_slider.h"
-#include "editor/editor_chrome.h"
+#include "common/ui_helpers.h"
 #include "theme/snowair_icons.h"
 #include "theme/theme_manager.h"
 
@@ -25,32 +24,6 @@
 
 namespace {
 
-ThemeManager::Tokens activeTokens(const QWidget& widget)
-{
-    if (const auto* manager = ThemeManager::active()) return manager->tokens();
-    const bool dark = widget.palette().color(QPalette::Window).lightness() < 128;
-    return ThemeManager::tokensFor(dark ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light);
-}
-
-QIcon rainbowSwatchIcon()
-{
-    QPixmap pm(20, 20);
-    pm.fill(Qt::transparent);
-    QPainter painter(&pm);
-    painter.setRenderHint(QPainter::Antialiasing);
-    QConicalGradient gradient(QPointF(10, 10), 0);
-    gradient.setColorAt(0.0, QColor("#ff3d41"));
-    gradient.setColorAt(0.2, QColor("#ff9500"));
-    gradient.setColorAt(0.4, QColor("#ffd60a"));
-    gradient.setColorAt(0.6, QColor("#34c759"));
-    gradient.setColorAt(0.8, QColor("#1684fc"));
-    gradient.setColorAt(1.0, QColor("#ff3d41"));
-    painter.setPen(QPen(QColor(0, 0, 0, 45), 1.0));
-    painter.setBrush(gradient);
-    painter.drawEllipse(QRectF(2.5, 2.5, 15.0, 15.0));
-    return QIcon(pm);
-}
-
 QIcon brushWidthIcon(qreal radius, const QColor& color)
 {
     constexpr int iconSize = 18;
@@ -67,24 +40,9 @@ QIcon brushWidthIcon(qreal radius, const QColor& color)
     return QIcon(pixmap);
 }
 
-void clearContainer(QWidget* container)
-{
-    if (!container) return;
-    if (auto* existing = container->layout()) {
-        while (auto* item = existing->takeAt(0)) {
-            if (auto* w = item->widget()) {
-                w->hide();
-                w->deleteLater();
-            }
-            delete item;
-        }
-        delete existing;
-    }
-}
-
 } // namespace
 
-void AnnotationCanvas::buildControls()
+void AnnotationCanvas::buildToolActions()
 {
     drawingTools_ = new QActionGroup(this);
     drawingTools_->setExclusionPolicy(QActionGroup::ExclusionPolicy::ExclusiveOptional);
@@ -99,44 +57,13 @@ void AnnotationCanvas::buildControls()
     undoAction_ = new QAction(CaptureToolbar::entry(CaptureToolbar::Item::Undo).name, this);
     undoAction_->setEnabled(false);
     connect(undoAction_, &QAction::triggered, this, [this] { undo(); });
-
-    annotationOptions_->setObjectName(QStringLiteral("annotationOptions"));
-    annotationOptions_->setAccessibleName(QStringLiteral("标注属性"));
-    annotationOptions_->setCursor(Qt::ArrowCursor);
-    QWidget* optionsHost = annotationOptions_;
-    if (auto* bubble = qobject_cast<PopoverBubble*>(annotationOptions_)) {
-        optionsHost = bubble->contentWidget();
-    }
-    annotationOptionsLayout_ = new QBoxLayout(QBoxLayout::LeftToRight, optionsHost);
-    annotationOptionsLayout_->setContentsMargins(10, 5, 10, 5);
-    annotationOptionsLayout_->setSpacing(6);
-
-    formControls_ = new QWidget(optionsHost);
-    formControls_->setObjectName(QStringLiteral("annotationFormControls"));
-    annotationOptionsLayout_->addWidget(formControls_);
-
-    textStrokeButton_ = new QToolButton(optionsHost);
-    textStrokeButton_->setObjectName(QStringLiteral("textStroke"));
-    textStrokeButton_->setAccessibleName(QStringLiteral("文字描边"));
-    textStrokeButton_->setToolTip(textStrokeButton_->accessibleName());
-    textStrokeButton_->setCursor(Qt::PointingHandCursor);
-    textStrokeButton_->setFocusPolicy(Qt::NoFocus);
-    textStrokeButton_->setCheckable(true);
-    textStrokeButton_->setFixedSize(28, 28);
-    textStrokeButton_->setIconSize(QSize(18, 18));
-    annotationOptionsLayout_->addWidget(textStrokeButton_);
-    connect(textStrokeButton_, &QToolButton::clicked, this, [this] {
-        ensureNestedPopover()->openTextStroke(textStrokeButton_, popoverWorkArea(), document_.textStroke(textStrokeTarget()),
-            [this](const TextStrokeStyle& stroke) {
-                const auto target = textStrokeTarget();
-                const bool syncDefaults = target && editingFreshMark();
-                if (document_.setTextStroke(target, stroke)) refresh();
-                if (syncDefaults) document_.setTextStroke(std::nullopt, stroke);
-                updateTextStrokeButton();
-            });
-        updateTextStrokeButton();
+    connect(drawingTools_, &QActionGroup::triggered, this, [this](QAction* action) {
+        setTool(action->isChecked() ? std::optional(static_cast<AnnotationTool>(action->data().toInt())) : std::nullopt);
     });
+}
 
+void AnnotationCanvas::buildColorControls(QWidget* optionsHost)
+{
     laserColors_ = new QWidget(optionsHost);
     auto* palette = new QHBoxLayout(laserColors_);
     palette->setContentsMargins(0, 0, 4, 0);
@@ -184,7 +111,7 @@ void AnnotationCanvas::buildControls()
     customColorButton->setToolTip(QStringLiteral("更多颜色"));
     customColorButton->setFixedSize(22, 22);
     customColorButton->setIconSize(QSize(18, 18));
-    customColorButton->setIcon(rainbowSwatchIcon());
+    customColorButton->setIcon(ColorPopover::rainbowIcon(20, true));
     customColorButton->setCursor(Qt::PointingHandCursor);
     customColorButton->setFocusPolicy(Qt::NoFocus);
     connect(customColorButton, &QToolButton::clicked, this, [toggleColors, customColorButton] { toggleColors(customColorButton); });
@@ -192,6 +119,7 @@ void AnnotationCanvas::buildControls()
     connect(laserColorButtons_, &QButtonGroup::buttonClicked, this, [this](QAbstractButton* button) {
         applyColor(button->property("annotationColor").value<QColor>());
     });
+
     colorButton_ = new QToolButton(optionsHost);
     colorButton_->setObjectName(QStringLiteral("annotationColorPicker"));
     colorButton_->setCursor(Qt::PointingHandCursor);
@@ -200,13 +128,14 @@ void AnnotationCanvas::buildControls()
     colorButton_->setIconSize(QSize(24, 24));
     annotationOptionsLayout_->addWidget(colorButton_);
     connect(colorButton_, &QToolButton::clicked, this, [this, toggleColors] { toggleColors(colorButton_); });
+}
 
+void AnnotationCanvas::buildSizeControls(QWidget* optionsHost)
+{
     annotationSizeControls_ = new QWidget(optionsHost);
     auto* sizeControls = new QHBoxLayout(annotationSizeControls_);
     sizeControls->setContentsMargins(0, 0, 0, 0);
     sizeControls->setSpacing(6);
-    sizeLabel_ = new QLabel(QStringLiteral("线宽"), annotationSizeControls_);
-    sizeLabel_->hide();
     annotationSize_ = new QSpinBox(annotationSizeControls_);
     annotationSize_->setObjectName(QStringLiteral("annotationSize"));
     annotationSize_->setFixedWidth(58);
@@ -217,8 +146,13 @@ void AnnotationCanvas::buildControls()
     connect(sizeSlider_, &PropSlider::valueChanged, this, [this](int value) {
         if (annotationSize_->value() != value) annotationSize_->setValue(value);
     });
+    connect(annotationSize_, &QSpinBox::valueChanged, this, &AnnotationCanvas::handleSizeChanged);
     sizeControls->addWidget(sizeSlider_);
     annotationOptionsLayout_->addWidget(annotationSizeControls_);
+}
+
+void AnnotationCanvas::buildWatermarkControls(QWidget* optionsHost)
+{
     watermarkOptions_ = new QWidget(optionsHost);
     auto* watermarkOptions = new QHBoxLayout(watermarkOptions_);
     watermarkOptions->setContentsMargins(0, 0, 0, 0);
@@ -231,6 +165,7 @@ void AnnotationCanvas::buildControls()
     watermarkOpacity_->setSliderWidth(64);
     watermarkOptions->addWidget(watermarkOpacity_);
     connect(watermarkOpacity_, &PropSlider::valueChanged, this, &AnnotationCanvas::applyWatermark);
+
     watermarkText_ = new QLineEdit(QStringLiteral("Zi-Snap"), watermarkOptions_);
     watermarkText_->setObjectName(QStringLiteral("annotationWatermarkText"));
     watermarkText_->setAccessibleName(QStringLiteral("水印文字"));
@@ -239,6 +174,7 @@ void AnnotationCanvas::buildControls()
     watermarkText_->setMaxLength(20);
     watermarkText_->installEventFilter(this);
     watermarkOptions->addWidget(watermarkText_);
+
     watermarkAngle_ = new QSpinBox(watermarkOptions_);
     watermarkAngle_->setObjectName(QStringLiteral("annotationWatermarkAngle"));
     watermarkAngle_->setAccessibleName(QStringLiteral("水印角度"));
@@ -251,12 +187,92 @@ void AnnotationCanvas::buildControls()
     watermarkAngle_->hide();
     annotationOptionsLayout_->addWidget(watermarkOptions_);
     watermarkOptions_->hide();
+
     connect(watermarkText_, &QLineEdit::editingFinished, this, &AnnotationCanvas::applyWatermark);
     connect(watermarkText_, &QLineEdit::returnPressed, this, [this] {
         applyWatermark();
         surface_.setFocus(Qt::OtherFocusReason);
     });
     connect(watermarkAngle_, &QSpinBox::valueChanged, this, [this] { applyWatermark(); });
+}
+
+void AnnotationCanvas::handleSizeChanged(int value)
+{
+    if (sizeSlider_ && sizeSlider_->value() != value) {
+        const QSignalBlocker block(sizeSlider_);
+        sizeSlider_->setValue(value);
+    }
+    if (editingIndex_) {
+        if (document_.setAnnotationSize(*editingIndex_, value)) refresh();
+        if (editingFreshMark()) document_.size(AnnotationTool::Text) = value;
+        syncTextEditorAppearance();
+        return;
+    }
+    if (document_.editingText()) {
+        document_.setTextDraftSize(value);
+        document_.size(AnnotationTool::Text) = value;
+        syncTextEditorAppearance();
+        return;
+    }
+    if (const auto target = styleTarget()) {
+        const bool syncDefaults = editingFreshMark();
+        const auto markTool = document_.annotations().at(*target).tool;
+        if (document_.setAnnotationSize(*target, value)) refresh();
+        if (syncDefaults) {
+            document_.size(markTool) = value;
+            if (tool_) surface_.setCursor(cursor());
+        }
+        return;
+    }
+    document_.size(tool_.value_or(AnnotationTool::Rectangle)) = value;
+    if (tool_ == AnnotationTool::Watermark) applyWatermark();
+    if (tool_) surface_.setCursor(cursor());
+}
+
+void AnnotationCanvas::buildControls()
+{
+    buildToolActions();
+    annotationOptions_->setObjectName(QStringLiteral("annotationOptions"));
+    annotationOptions_->setAccessibleName(QStringLiteral("标注属性"));
+    annotationOptions_->setCursor(Qt::ArrowCursor);
+    QWidget* optionsHost = annotationOptions_;
+    if (auto* bubble = qobject_cast<PopoverBubble*>(annotationOptions_)) {
+        optionsHost = bubble->contentWidget();
+    }
+    annotationOptionsLayout_ = new QBoxLayout(QBoxLayout::LeftToRight, optionsHost);
+    annotationOptionsLayout_->setContentsMargins(10, 5, 10, 5);
+    annotationOptionsLayout_->setSpacing(6);
+
+    formControls_ = new QWidget(optionsHost);
+    formControls_->setObjectName(QStringLiteral("annotationFormControls"));
+    annotationOptionsLayout_->addWidget(formControls_);
+
+    textStrokeButton_ = new QToolButton(optionsHost);
+    textStrokeButton_->setObjectName(QStringLiteral("textStroke"));
+    textStrokeButton_->setAccessibleName(QStringLiteral("文字描边"));
+    textStrokeButton_->setToolTip(textStrokeButton_->accessibleName());
+    textStrokeButton_->setCursor(Qt::PointingHandCursor);
+    textStrokeButton_->setFocusPolicy(Qt::NoFocus);
+    textStrokeButton_->setCheckable(true);
+    textStrokeButton_->setFixedSize(28, 28);
+    textStrokeButton_->setIconSize(QSize(18, 18));
+    annotationOptionsLayout_->addWidget(textStrokeButton_);
+    connect(textStrokeButton_, &QToolButton::clicked, this, [this] {
+        ensureNestedPopover()->openTextStroke(textStrokeButton_, popoverWorkArea(), document_.textStroke(textStrokeTarget()),
+            [this](const TextStrokeStyle& stroke) {
+                const auto target = textStrokeTarget();
+                const bool syncDefaults = target && editingFreshMark();
+                if (document_.setTextStroke(target, stroke)) refresh();
+                if (syncDefaults) document_.setTextStroke(std::nullopt, stroke);
+                updateTextStrokeButton();
+            });
+        updateTextStrokeButton();
+    });
+
+    buildColorControls(optionsHost);
+    buildSizeControls(optionsHost);
+    buildWatermarkControls(optionsHost);
+
     groupButton_ = new QToolButton(optionsHost);
     groupButton_->setObjectName(QStringLiteral("annotationGroup"));
     groupButton_->setCursor(Qt::PointingHandCursor);
@@ -264,42 +280,7 @@ void AnnotationCanvas::buildControls()
     groupButton_->hide();
     annotationOptionsLayout_->addWidget(groupButton_);
     connect(groupButton_, &QToolButton::clicked, this, [this] { changeGroup(!document_.isGroup(selected_)); });
-    connect(annotationSize_, &QSpinBox::valueChanged, this, [this](int value) {
-        if (sizeSlider_ && sizeSlider_->value() != value) {
-            const QSignalBlocker block(sizeSlider_);
-            sizeSlider_->setValue(value);
-        }
-        if (editingIndex_) {
-            if (document_.setAnnotationSize(*editingIndex_, value)) refresh();
-            if (editingFreshMark()) document_.size(AnnotationTool::Text) = value;
-            syncTextEditorAppearance();
-            return;
-        }
-        if (document_.editingText()) {
-            document_.setTextDraftSize(value);
-            document_.size(AnnotationTool::Text) = value;
-            syncTextEditorAppearance();
-            return;
-        }
-        if (const auto target = styleTarget()) {
-            const bool syncDefaults = editingFreshMark();
-            const auto markTool = document_.annotations().at(*target).tool;
-            if (document_.setAnnotationSize(*target, value)) refresh();
-            if (syncDefaults) {
-                document_.size(markTool) = value;
-                if (tool_) surface_.setCursor(cursor());
-            }
-            return;
-        }
-        document_.size(tool_.value_or(AnnotationTool::Rectangle)) = value;
-        if (tool_ == AnnotationTool::Watermark) applyWatermark();
-        if (tool_) surface_.setCursor(cursor());
-    });
     annotationOptions_->hide();
-
-    connect(drawingTools_, &QActionGroup::triggered, this, [this](QAction* action) {
-        setTool(action->isChecked() ? std::optional(static_cast<AnnotationTool>(action->data().toInt())) : std::nullopt);
-    });
 }
 
 QRect AnnotationCanvas::popoverWorkArea() const
@@ -367,7 +348,6 @@ void AnnotationCanvas::syncSizeControls(AnnotationTool tool, int size)
     default:
         break;
     }
-    sizeLabel_->setText(label);
     annotationSize_->setAccessibleName(label);
     annotationSize_->setRange(minSize, maxSize);
     annotationSize_->setKeyboardTracking(tool != AnnotationTool::Watermark);
@@ -392,9 +372,261 @@ NestedPropPopover* AnnotationCanvas::ensureNestedPopover()
     return nestedPopover_;
 }
 
+QToolButton* AnnotationCanvas::addFormButton(QHBoxLayout& row, const char* objectName, wchar_t glyph,
+                                             const QString& tip, bool active, std::function<void(QToolButton*)> onClick)
+{
+    const auto tokens = ThemeManager::resolvedTokens(*annotationOptions_);
+    auto* btn = new QToolButton(formControls_);
+    btn->setObjectName(QString::fromLatin1(objectName));
+    btn->setCheckable(true);
+    btn->setChecked(active);
+    btn->setFixedSize(28, 28);
+    btn->setIconSize(QSize(18, 18));
+    if (glyph) btn->setIcon(snowAirIcon(glyph, 18, active ? tokens.toolbarAccent : tokens.toolbarForeground));
+    btn->setToolTip(tip);
+    btn->setAccessibleName(tip);
+    btn->setCursor(Qt::PointingHandCursor);
+    btn->setFocusPolicy(Qt::NoFocus);
+    connect(btn, &QToolButton::clicked, this, [btn, onClick = std::move(onClick)] {
+        if (onClick) onClick(btn);
+    });
+    row.addWidget(btn);
+    btn->show();
+    return btn;
+}
+
+void AnnotationCanvas::buildShapeForms(QHBoxLayout& row)
+{
+    const auto cur = document_.style().shape;
+    addFormButton(row, "formRect", SnowAirIcon::Rect, QStringLiteral("矩形"), cur == AnnotationShape::Rectangle, [this](QToolButton*) {
+        document_.style().shape = AnnotationShape::Rectangle;
+        dismissPopovers();
+        rebuildToolForms();
+    });
+    addFormButton(row, "formEllipse", SnowAirIcon::Ellipse, QStringLiteral("椭圆"), cur == AnnotationShape::Ellipse, [this](QToolButton*) {
+        document_.style().shape = AnnotationShape::Ellipse;
+        dismissPopovers();
+        rebuildToolForms();
+    });
+    addFormButton(row, "formPolygon", SnowAirIcon::Polygon, QStringLiteral("多边形"), cur == AnnotationShape::Polygon, [this](QToolButton* btn) {
+        const bool already = document_.style().shape == AnnotationShape::Polygon;
+        document_.style().shape = AnnotationShape::Polygon;
+        if (!already) rebuildToolForms();
+        ensureNestedPopover()->openSlider(NestedPropPopover::Kind::ShapeSides, btn, popoverWorkArea(),
+                                   3, 20, document_.style().sides, QStringLiteral("边"),
+                                   [this](int v) { document_.style().sides = v; });
+    });
+    addFormButton(row, "formStar", SnowAirIcon::Star, QStringLiteral("星形"), cur == AnnotationShape::Star, [this](QToolButton* btn) {
+        const bool already = document_.style().shape == AnnotationShape::Star;
+        document_.style().shape = AnnotationShape::Star;
+        if (!already) rebuildToolForms();
+        ensureNestedPopover()->openSlider(NestedPropPopover::Kind::ShapeSides, btn, popoverWorkArea(),
+                                   3, 20, document_.style().sides, QStringLiteral("角"),
+                                   [this](int v) { document_.style().sides = v; });
+    });
+    addFormButton(row, "formCorner", SnowAirIcon::RoundCorner, QStringLiteral("圆角"), document_.style().radius > 0, [this](QToolButton* btn) {
+        ensureNestedPopover()->openSlider(NestedPropPopover::Kind::Corner, btn, popoverWorkArea(),
+                                   0, 48, document_.style().radius, QStringLiteral("px"),
+                                   [this](int v) {
+            document_.style().radius = v;
+            rebuildToolForms();
+        });
+    });
+    addFormButton(row, "formFill", SnowAirIcon::Fill, QStringLiteral("填充"), document_.style().filled, [this](QToolButton*) {
+        document_.style().filled = !document_.style().filled;
+        rebuildToolForms();
+    });
+    addFormButton(row, "formDash", SnowAirIcon::Dash, QStringLiteral("虚线"), document_.style().dashed, [this](QToolButton*) {
+        document_.style().dashed = !document_.style().dashed;
+        rebuildToolForms();
+    });
+}
+
+void AnnotationCanvas::buildArrowForms(QHBoxLayout& row)
+{
+    const auto cur = document_.style().effectiveArrowForm();
+    const std::array<std::tuple<const char*, wchar_t, const char*, ArrowForm>, 5> forms{{
+        {"arrowDefault", SnowAirIcon::Arrow,     "常规箭头", ArrowForm::Default},
+        {"arrowBig",     SnowAirIcon::ArrowBig,  "大箭头",   ArrowForm::Big},
+        {"arrowFun",     SnowAirIcon::FunArrow,  "趣味箭头", ArrowForm::Fun},
+        {"arrowDouble",  SnowAirIcon::ArrowBoth, "双向箭头", ArrowForm::Double},
+        {"arrowAnnot",   SnowAirIcon::AnnotBoth, "标注箭头", ArrowForm::Annot},
+    }};
+    for (const auto& [name, glyph, tip, form] : forms) {
+        addFormButton(row, name, glyph, QString::fromUtf8(tip), cur == form, [this, form](QToolButton*) {
+            document_.style().arrowForm = form;
+            document_.style().doubleArrow = (form == ArrowForm::Double);
+            rebuildToolForms();
+        });
+    }
+}
+
+void AnnotationCanvas::buildLineForms(QHBoxLayout& row)
+{
+    const auto cur = document_.style().lineForm;
+    const std::array<std::tuple<const char*, wchar_t, const char*, LineForm>, 6> forms{{
+        {"linePlain",     SnowAirIcon::Line,           "线段",     LineForm::Plain},
+        {"lineDimension", SnowAirIcon::Dimension,      "尺寸标注", LineForm::Dimension},
+        {"lineBubble",    SnowAirIcon::Bubble,         "气泡",     LineForm::Bubble},
+        {"lineBurst",     SnowAirIcon::ExplosionCloud, "爆裂",     LineForm::Burst},
+        {"lineAngle",     SnowAirIcon::Angle,          "角度标注", LineForm::Angle},
+        {"lineWave",      SnowAirIcon::WaveLine,       "波浪线",   LineForm::Wave},
+    }};
+    for (const auto& [name, glyph, tip, form] : forms) {
+        addFormButton(row, name, glyph, QString::fromUtf8(tip), cur == form, [this, form](QToolButton*) {
+            document_.style().lineForm = form;
+            rebuildToolForms();
+        });
+    }
+    addFormButton(row, "lineDash", SnowAirIcon::Dash, QStringLiteral("虚线"), document_.style().lineDashed, [this](QToolButton*) {
+        document_.style().lineDashed = !document_.style().lineDashed;
+        rebuildToolForms();
+    });
+}
+
+void AnnotationCanvas::buildPenForms(QHBoxLayout& row)
+{
+    const auto cur = document_.style().penForm;
+    addFormButton(row, "penRegular", SnowAirIcon::Pen, QStringLiteral("常规画笔"), cur == PenForm::Regular, [this](QToolButton*) {
+        document_.style().penForm = PenForm::Regular;
+        dismissPopovers();
+        rebuildToolForms();
+    });
+    addFormButton(row, "penMarker", SnowAirIcon::Marker, QStringLiteral("荧光笔"), cur == PenForm::Marker, [this](QToolButton* btn) {
+        const bool already = document_.style().penForm == PenForm::Marker;
+        document_.style().penForm = PenForm::Marker;
+        if (!already) rebuildToolForms();
+        ensureNestedPopover()->openSlider(NestedPropPopover::Kind::PenOpacity, btn, popoverWorkArea(),
+                                   10, 100, document_.style().penOpacity, QStringLiteral("%"),
+                                   [this](int v) { document_.style().penOpacity = v; });
+    });
+    addFormButton(row, "penSoft", SnowAirIcon::SoftPen, QStringLiteral("软笔"), cur == PenForm::Soft, [this](QToolButton*) {
+        document_.style().penForm = PenForm::Soft;
+        dismissPopovers();
+        rebuildToolForms();
+    });
+    addFormButton(row, "penDash", SnowAirIcon::Dash, QStringLiteral("虚线"), document_.style().penDashed, [this](QToolButton*) {
+        document_.style().penDashed = !document_.style().penDashed;
+        rebuildToolForms();
+    });
+}
+
+void AnnotationCanvas::buildTextForms(QHBoxLayout& row)
+{
+    const auto activeTextTarget = [this]() -> std::optional<qsizetype> {
+        if (editingIndex_) return editingIndex_;
+        if (const auto target = styleTarget();
+            target && document_.annotations().at(*target).tool == AnnotationTool::Text) {
+            return target;
+        }
+        return {};
+    };
+    const auto addToggle = [&](const char* name, wchar_t glyph, const QString& tip, bool CaptureAnnotation::* member,
+                               bool (AnnotationDocument::*setOnMark)(qsizetype, bool),
+                               void (AnnotationDocument::*setOnDraft)(bool)) {
+        const auto initial = activeTextTarget();
+        const bool active = initial ? (document_.annotations().at(*initial).*member) : (document_.style().*member);
+        addFormButton(row, name, glyph, tip, active, [this, activeTextTarget, member, setOnMark, setOnDraft](QToolButton*) {
+            const auto target = activeTextTarget();
+            const bool next = !(target ? (document_.annotations().at(*target).*member) : (document_.style().*member));
+            if (target) {
+                const bool syncDefaults = editingFreshMark();
+                if ((document_.*setOnMark)(*target, next)) refresh();
+                if (syncDefaults) document_.style().*member = next;
+            } else if (document_.editingText()) {
+                (document_.*setOnDraft)(next);
+                document_.style().*member = next;
+            } else {
+                document_.style().*member = next;
+            }
+            syncTextEditorAppearance();
+            rebuildToolForms();
+        });
+    };
+    addToggle("textBold", SnowAirIcon::Bold, QStringLiteral("粗体"), &CaptureAnnotation::bold,
+              &AnnotationDocument::setAnnotationBold, &AnnotationDocument::setTextDraftBold);
+    addToggle("textItalic", SnowAirIcon::Italic, QStringLiteral("斜体"), &CaptureAnnotation::italic,
+              &AnnotationDocument::setAnnotationItalic, &AnnotationDocument::setTextDraftItalic);
+}
+
+void AnnotationCanvas::buildNumberForms(QHBoxLayout& row)
+{
+    const auto cur = document_.style().effectiveNumberForm();
+    addFormButton(row, "numDigits", SnowAirIcon::Number, QStringLiteral("数字序号"), cur == NumberForm::Digits, [this](QToolButton*) {
+        document_.style().numberForm = NumberForm::Digits;
+        document_.style().letters = false;
+        dismissPopovers();
+        rebuildToolForms();
+    });
+    addFormButton(row, "numLetters", SnowAirIcon::NumberLetter, QStringLiteral("字母序号"), cur == NumberForm::Letters, [this](QToolButton*) {
+        document_.style().numberForm = NumberForm::Letters;
+        document_.style().letters = true;
+        dismissPopovers();
+        rebuildToolForms();
+    });
+    addFormButton(row, "numEmoji", SnowAirIcon::NumberEmoji, QStringLiteral("表情序号"), cur == NumberForm::Emoji, [this](QToolButton* btn) {
+        const bool already = document_.style().effectiveNumberForm() == NumberForm::Emoji;
+        document_.style().numberForm = NumberForm::Emoji;
+        document_.style().letters = false;
+        if (!already) rebuildToolForms();
+        ensureNestedPopover()->openEmoji(btn, popoverWorkArea(), document_.style().numberEmoji,
+                                  [this](const QString& emoji) {
+            document_.style().numberEmoji = emoji;
+            document_.style().numberForm = NumberForm::Emoji;
+            document_.style().letters = false;
+        });
+    });
+}
+
+void AnnotationCanvas::buildMosaicForms(QHBoxLayout& row)
+{
+    const auto tokens = ThemeManager::resolvedTokens(*annotationOptions_);
+    const auto activeMosaicTarget = [this]() -> std::optional<qsizetype> {
+        if (const auto target = styleTarget();
+            target && document_.annotations().at(*target).tool == AnnotationTool::Mosaic) {
+            return target;
+        }
+        return {};
+    };
+    const auto initialTarget = activeMosaicTarget();
+    const bool curBlurred = initialTarget ? document_.annotations().at(*initialTarget).blurred : document_.style().blurred;
+    constexpr std::array names{"mosaicBrushThin", "mosaicBrushMedium", "mosaicBrushThick"};
+    const std::array labels{QStringLiteral("细"), QStringLiteral("中"), QStringLiteral("粗")};
+    const QString brushKind = curBlurred ? QStringLiteral("高斯模糊画笔") : QStringLiteral("马赛克画笔");
+    for (size_t i = 0; i < mosaicBrushWidths.size(); ++i) {
+        const int width = mosaicBrushWidths[i];
+        const bool active = document_.size(AnnotationTool::Mosaic) == width;
+        auto* preset = addFormButton(row, names[i], 0, QStringLiteral("%1 · %2（%3 px）").arg(brushKind, labels[i]).arg(width),
+                                     active, [this, width](QToolButton*) {
+            annotationSize_->setValue(width);
+            rebuildToolForms();
+        });
+        preset->setIcon(brushWidthIcon(2.5 + 1.5 * i, active ? tokens.toolbarAccent : tokens.toolbarForeground));
+    }
+    row.addSpacing(4);
+    const auto applyBlurMode = [this, activeMosaicTarget](bool blurred) {
+        if (const auto target = activeMosaicTarget()) {
+            const bool syncDefaults = editingFreshMark();
+            if (document_.setAnnotationBlurred(*target, blurred, baseImage_)) refresh();
+            if (syncDefaults) document_.style().blurred = blurred;
+        } else {
+            document_.style().blurred = blurred;
+        }
+        rebuildToolForms();
+    };
+    addFormButton(row, "mosaicBlocks", SnowAirIcon::Mosaic, QStringLiteral("马赛克"), !curBlurred, [applyBlurMode](QToolButton*) {
+        applyBlurMode(false);
+    });
+    auto* blurBtn = addFormButton(row, "mosaicBlur", SnowAirIcon::Blur2, QStringLiteral("高斯模糊"), curBlurred, [applyBlurMode](QToolButton*) {
+        applyBlurMode(true);
+    });
+    blurBtn->setIcon(snowAirCompositeIcon(SnowAirIcon::Blur2, SnowAirIcon::Blur, 0.25, 18,
+                                          curBlurred ? tokens.toolbarAccent : tokens.toolbarForeground));
+}
+
 void AnnotationCanvas::rebuildToolForms()
 {
-    clearContainer(formControls_);
+    UiHelpers::clearLayout(formControls_, true, true);
     if (!tool_ || *tool_ == AnnotationTool::Eraser || *tool_ == AnnotationTool::Laser) {
         formControls_->hide();
         return;
@@ -403,251 +635,22 @@ void AnnotationCanvas::rebuildToolForms()
     auto* row = new QHBoxLayout(formControls_);
     row->setContentsMargins(0, 0, 2, 0);
     row->setSpacing(4);
-    const auto tokens = activeTokens(*annotationOptions_);
-
-    auto addIcon = [&](const char* objectName, wchar_t glyph, const QString& tip, bool active,
-                       std::function<void(QToolButton*)> onClick) {
-        auto* btn = new QToolButton(formControls_);
-        btn->setObjectName(QString::fromLatin1(objectName));
-        btn->setCheckable(true);
-        btn->setChecked(active);
-        btn->setFixedSize(28, 28);
-        btn->setIconSize(QSize(18, 18));
-        if (glyph) btn->setIcon(snowAirIcon(glyph, 18, active ? tokens.toolbarAccent : tokens.toolbarForeground));
-        btn->setToolTip(tip);
-        btn->setAccessibleName(tip);
-        btn->setCursor(Qt::PointingHandCursor);
-        btn->setFocusPolicy(Qt::NoFocus);
-        connect(btn, &QToolButton::clicked, this, [btn, onClick = std::move(onClick)] {
-            if (onClick) onClick(btn);
-        });
-        row->addWidget(btn);
-        btn->show();
-        return btn;
-    };
 
     switch (*tool_) {
-    case AnnotationTool::Rectangle: {
-        const auto cur = document_.style().shape;
-        addIcon("formRect", L'\ue632', QStringLiteral("矩形"), cur == AnnotationShape::Rectangle, [this](QToolButton*) {
-            document_.style().shape = AnnotationShape::Rectangle;
-            dismissPopovers();
-            rebuildToolForms();
-        });
-        addIcon("formEllipse", L'\ue605', QStringLiteral("椭圆"), cur == AnnotationShape::Ellipse, [this](QToolButton*) {
-            document_.style().shape = AnnotationShape::Ellipse;
-            dismissPopovers();
-            rebuildToolForms();
-        });
-        addIcon("formPolygon", L'\ue680', QStringLiteral("多边形"), cur == AnnotationShape::Polygon, [this](QToolButton* btn) {
-            const bool already = document_.style().shape == AnnotationShape::Polygon;
-            document_.style().shape = AnnotationShape::Polygon;
-            if (!already) rebuildToolForms();
-            ensureNestedPopover()->openSlider(NestedPropPopover::Kind::ShapeSides, btn, popoverWorkArea(),
-                                       3, 20, document_.style().sides, QStringLiteral("边"),
-                                       [this](int v) { document_.style().sides = v; });
-        });
-        addIcon("formStar", L'\ue681', QStringLiteral("星形"), cur == AnnotationShape::Star, [this](QToolButton* btn) {
-            const bool already = document_.style().shape == AnnotationShape::Star;
-            document_.style().shape = AnnotationShape::Star;
-            if (!already) rebuildToolForms();
-            ensureNestedPopover()->openSlider(NestedPropPopover::Kind::ShapeSides, btn, popoverWorkArea(),
-                                       3, 20, document_.style().sides, QStringLiteral("角"),
-                                       [this](int v) { document_.style().sides = v; });
-        });
-        addIcon("formCorner", L'\ue61e', QStringLiteral("圆角"), document_.style().radius > 0, [this](QToolButton* btn) {
-            ensureNestedPopover()->openSlider(NestedPropPopover::Kind::Corner, btn, popoverWorkArea(),
-                                       0, 48, document_.style().radius, QStringLiteral("px"),
-                                       [this](int v) {
-                document_.style().radius = v;
-                rebuildToolForms();
-            });
-        });
-        addIcon("formFill", L'\ue629', QStringLiteral("填充"), document_.style().filled, [this](QToolButton*) {
-            document_.style().filled = !document_.style().filled;
-            rebuildToolForms();
-        });
-        addIcon("formDash", L'\ue60c', QStringLiteral("虚线"), document_.style().dashed, [this](QToolButton*) {
-            document_.style().dashed = !document_.style().dashed;
-            rebuildToolForms();
-        });
-        break;
-    }
-    case AnnotationTool::Arrow: {
-        const auto cur = document_.style().effectiveArrowForm();
-        const std::array<std::tuple<const char*, wchar_t, const char*, ArrowForm>, 5> forms{{
-            {"arrowDefault", L'\ue637', "常规箭头", ArrowForm::Default},
-            {"arrowBig",     L'\ue63d', "大箭头",   ArrowForm::Big},
-            {"arrowFun",     L'\ue619', "趣味箭头", ArrowForm::Fun},
-            {"arrowDouble",  L'\ue61f', "双向箭头", ArrowForm::Double},
-            {"arrowAnnot",   L'\ue621', "标注箭头", ArrowForm::Annot},
-        }};
-        for (const auto& [name, glyph, tip, form] : forms) {
-            addIcon(name, glyph, QString::fromUtf8(tip), cur == form, [this, form](QToolButton*) {
-                document_.style().arrowForm = form;
-                document_.style().doubleArrow = (form == ArrowForm::Double);
-                rebuildToolForms();
-            });
-        }
-        break;
-    }
-    case AnnotationTool::Line: {
-        const auto cur = document_.style().lineForm;
-        const std::array<std::tuple<const char*, wchar_t, const char*, LineForm>, 6> forms{{
-            {"linePlain",     L'\ue60d', "线段",     LineForm::Plain},
-            {"lineDimension", L'\ue67c', "尺寸标注", LineForm::Dimension},
-            {"lineBubble",    L'\ue682', "气泡",     LineForm::Bubble},
-            {"lineBurst",     L'\ue67d', "爆裂",     LineForm::Burst},
-            {"lineAngle",     L'\ue683', "角度标注", LineForm::Angle},
-            {"lineWave",      L'\ue684', "波浪线",   LineForm::Wave},
-        }};
-        for (const auto& [name, glyph, tip, form] : forms) {
-            addIcon(name, glyph, QString::fromUtf8(tip), cur == form, [this, form](QToolButton*) {
-                document_.style().lineForm = form;
-                rebuildToolForms();
-            });
-        }
-        addIcon("lineDash", L'\ue60c', QStringLiteral("虚线"), document_.style().lineDashed, [this](QToolButton*) {
-            document_.style().lineDashed = !document_.style().lineDashed;
-            rebuildToolForms();
-        });
-        break;
-    }
-    case AnnotationTool::Pen: {
-        const auto cur = document_.style().penForm;
-        addIcon("penRegular", L'\ue61a', QStringLiteral("常规画笔"), cur == PenForm::Regular, [this](QToolButton*) {
-            document_.style().penForm = PenForm::Regular;
-            dismissPopovers();
-            rebuildToolForms();
-        });
-        addIcon("penMarker", L'\ue685', QStringLiteral("荧光笔"), cur == PenForm::Marker, [this](QToolButton* btn) {
-            const bool already = document_.style().penForm == PenForm::Marker;
-            document_.style().penForm = PenForm::Marker;
-            if (!already) rebuildToolForms();
-            ensureNestedPopover()->openSlider(NestedPropPopover::Kind::PenOpacity, btn, popoverWorkArea(),
-                                       10, 100, document_.style().penOpacity, QStringLiteral("%"),
-                                       [this](int v) { document_.style().penOpacity = v; });
-        });
-        addIcon("penSoft", L'\ue64f', QStringLiteral("软笔"), cur == PenForm::Soft, [this](QToolButton*) {
-            document_.style().penForm = PenForm::Soft;
-            dismissPopovers();
-            rebuildToolForms();
-        });
-        addIcon("penDash", L'\ue60c', QStringLiteral("虚线"), document_.style().penDashed, [this](QToolButton*) {
-            document_.style().penDashed = !document_.style().penDashed;
-            rebuildToolForms();
-        });
-        break;
-    }
-    case AnnotationTool::Text: {
-        const auto activeTextTarget = [this]() -> std::optional<qsizetype> {
-            if (editingIndex_) return editingIndex_;
-            if (const auto target = styleTarget();
-                target && document_.annotations().at(*target).tool == AnnotationTool::Text) {
-                return target;
-            }
-            return {};
-        };
-        const auto initialTarget = activeTextTarget();
-        const bool curBold = initialTarget ? document_.annotations().at(*initialTarget).bold : document_.style().bold;
-        const bool curItalic = initialTarget ? document_.annotations().at(*initialTarget).italic : document_.style().italic;
-        addIcon("textBold", L'\ue62e', QStringLiteral("粗体"), curBold, [this, activeTextTarget](QToolButton*) {
-            const auto target = activeTextTarget();
-            const bool next = !(target ? document_.annotations().at(*target).bold : document_.style().bold);
-            if (target) {
-                const bool syncDefaults = editingFreshMark();
-                if (document_.setAnnotationBold(*target, next)) refresh();
-                if (syncDefaults) document_.style().bold = next;
-            } else if (document_.editingText()) {
-                document_.setTextDraftBold(next);
-                document_.style().bold = next;
-            } else {
-                document_.style().bold = next;
-            }
-            syncTextEditorAppearance();
-            rebuildToolForms();
-        });
-        addIcon("textItalic", L'\ue625', QStringLiteral("斜体"), curItalic, [this, activeTextTarget](QToolButton*) {
-            const auto target = activeTextTarget();
-            const bool next = !(target ? document_.annotations().at(*target).italic : document_.style().italic);
-            if (target) {
-                const bool syncDefaults = editingFreshMark();
-                if (document_.setAnnotationItalic(*target, next)) refresh();
-                if (syncDefaults) document_.style().italic = next;
-            } else if (document_.editingText()) {
-                document_.setTextDraftItalic(next);
-                document_.style().italic = next;
-            } else {
-                document_.style().italic = next;
-            }
-            syncTextEditorAppearance();
-            rebuildToolForms();
-        });
-        break;
-    }
-    case AnnotationTool::Number: {
-        const auto cur = document_.style().effectiveNumberForm();
-        addIcon("numDigits", L'\ue618', QStringLiteral("数字序号"), cur == NumberForm::Digits, [this](QToolButton*) {
-            document_.style().numberForm = NumberForm::Digits;
-            document_.style().letters = false;
-            dismissPopovers();
-            rebuildToolForms();
-        });
-        addIcon("numLetters", L'\ue607', QStringLiteral("字母序号"), cur == NumberForm::Letters, [this](QToolButton*) {
-            document_.style().numberForm = NumberForm::Letters;
-            document_.style().letters = true;
-            dismissPopovers();
-            rebuildToolForms();
-        });
-        addIcon("numEmoji", L'\ue638', QStringLiteral("表情序号"), cur == NumberForm::Emoji, [this](QToolButton* btn) {
-            const bool already = document_.style().effectiveNumberForm() == NumberForm::Emoji;
-            document_.style().numberForm = NumberForm::Emoji;
-            document_.style().letters = false;
-            if (!already) rebuildToolForms();
-            ensureNestedPopover()->openEmoji(btn, popoverWorkArea(), document_.style().numberEmoji,
-                                      [this](const QString& emoji) {
-                document_.style().numberEmoji = emoji;
-                document_.style().numberForm = NumberForm::Emoji;
-                document_.style().letters = false;
-            });
-        });
-        break;
-    }
-    case AnnotationTool::Mosaic: {
-        constexpr std::array names{"mosaicBrushThin", "mosaicBrushMedium", "mosaicBrushThick"};
-        const std::array labels{QStringLiteral("细"), QStringLiteral("中"), QStringLiteral("粗")};
-        for (size_t i = 0; i < mosaicBrushWidths.size(); ++i) {
-            const int width = mosaicBrushWidths[i];
-            const bool active = document_.size(AnnotationTool::Mosaic) == width;
-            auto* preset = addIcon(names[i], 0, QStringLiteral("马赛克画笔 · %1（%2 px）").arg(labels[i]).arg(width),
-                                   active, [this, width](QToolButton*) {
-                annotationSize_->setValue(width);
-                rebuildToolForms();
-            });
-            preset->setIcon(brushWidthIcon(2.5 + 1.5 * i, active ? tokens.toolbarAccent : tokens.toolbarForeground));
-        }
-        row->addSpacing(4);
-        addIcon("mosaicBlocks", SnowAirIcon::Mosaic, QStringLiteral("马赛克"), !document_.style().blurred, [this](QToolButton*) {
-            document_.style().blurred = false;
-            rebuildToolForms();
-        });
-        auto* blurBtn = addIcon("mosaicBlur", SnowAirIcon::Blur2, QStringLiteral("平滑模糊"), document_.style().blurred, [this](QToolButton*) {
-            document_.style().blurred = true;
-            rebuildToolForms();
-        });
-        const QColor blurCol = document_.style().blurred ? QColor("#34c759")
-            : (ThemeManager::active() ? ThemeManager::active()->tokens().toolbarForeground : QColor("#515151"));
-        blurBtn->setIcon(snowAirCompositeIcon(SnowAirIcon::Blur2, SnowAirIcon::Blur, 0.25, 18, blurCol));
-        break;
-    }
-    case AnnotationTool::Watermark: {
-        addIcon("wmAnglePopover", L'\ue61e', QStringLiteral("水印角度滑条"), true, [this](QToolButton* btn) {
+    case AnnotationTool::Rectangle: buildShapeForms(*row); break;
+    case AnnotationTool::Arrow:     buildArrowForms(*row); break;
+    case AnnotationTool::Line:      buildLineForms(*row); break;
+    case AnnotationTool::Pen:       buildPenForms(*row); break;
+    case AnnotationTool::Text:      buildTextForms(*row); break;
+    case AnnotationTool::Number:    buildNumberForms(*row); break;
+    case AnnotationTool::Mosaic:    buildMosaicForms(*row); break;
+    case AnnotationTool::Watermark:
+        addFormButton(*row, "wmAnglePopover", SnowAirIcon::RoundCorner, QStringLiteral("水印角度滑条"), true, [this](QToolButton* btn) {
             ensureNestedPopover()->openSlider(NestedPropPopover::Kind::WmAngle, btn, popoverWorkArea(),
                                        -180, 180, watermarkAngle_->value(), QStringLiteral("°"),
                                        [this](int v) { watermarkAngle_->setValue(v); });
         });
         break;
-    }
     case AnnotationTool::Eraser:
     case AnnotationTool::Laser:
         break;
@@ -682,7 +685,7 @@ void AnnotationCanvas::syncOptions()
     const bool laser = showToolStyle && tool_ == AnnotationTool::Laser;
     const bool showColors = mark || (showToolStyle && tool_ != AnnotationTool::Eraser && tool_ != AnnotationTool::Mosaic);
     const bool showForms = showToolStyle && tool_ != AnnotationTool::Eraser && tool_ != AnnotationTool::Laser;
-    if (showForms && tool_ == AnnotationTool::Text) rebuildToolForms();
+    if (showForms && (tool_ == AnnotationTool::Text || (tool_ == AnnotationTool::Mosaic && mark))) rebuildToolForms();
     formControls_->setVisible(showForms);
     textStrokeButton_->setVisible((mark && mark->tool == AnnotationTool::Text) || (showToolStyle && tool_ == AnnotationTool::Text));
     updateTextStrokeButton();
@@ -709,7 +712,7 @@ void AnnotationCanvas::updateTextStrokeButton()
 {
     if (textStrokeButton_->isHidden()) return;
     const bool enabled = document_.textStroke(textStrokeTarget()).enabled;
-    const auto tokens = activeTokens(*annotationOptions_);
+    const auto tokens = ThemeManager::resolvedTokens(*annotationOptions_);
     textStrokeButton_->setChecked(enabled);
     textStrokeButton_->setIcon(snowAirIcon(SnowAirIcon::Stroke, 18, enabled ? tokens.toolbarAccent : tokens.toolbarForeground));
 }

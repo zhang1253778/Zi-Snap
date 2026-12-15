@@ -46,6 +46,8 @@ public:
 
     void placeForAnchor(const QRect& anchor, const QRect& workArea,
                         bool preferBelow = true, int gap = kDefaultGap);
+    void placeForWidget(QWidget* anchor, const QRect& workArea,
+                        bool preferBelow = true, int gap = kDefaultGap);
     QPainterPath bubblePath() const;
 
 protected:

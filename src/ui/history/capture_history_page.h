@@ -4,10 +4,14 @@
 #include "config/clipboard_history.h"
 
 #include <QFutureWatcher>
+#include <QHash>
+#include <QImage>
 #include <QPointer>
+#include <QSet>
 #include <QTimer>
 #include <QWidget>
 
+#include <array>
 #include <functional>
 #include <optional>
 
@@ -45,10 +49,21 @@ private:
     };
     enum class Action { Copy, Pin, Open, Folder, Remove, Preview };
 
+    static constexpr int kMaxThumbnailWorkers = 4;
+    static constexpr int kMaxThumbnailCache = 160;
+    struct ThumbnailWorker
+    {
+        QFutureWatcher<QImage>* watcher = nullptr;
+        QPointer<Card> target;
+        QString cacheKey;
+        bool busy = false;
+    };
+
     void refresh();
     void refreshTags();
     void arrangeCards();
     void loadThumbnail();
+    void cacheThumbnail(const QString& key, const QImage& image);
     void startPreview(Card& card);
     void leavePreview(const Card& card);
     void clearPreview();
@@ -79,9 +94,12 @@ private:
     QList<Card*> cards_;
     int columns_ = 0;
     QTimer layoutTimer_;
-    QFutureWatcher<QImage> thumbnail_;
+    QTimer searchTimer_;
+    bool debounceSearch_ = false;
+    std::array<ThumbnailWorker, kMaxThumbnailWorkers> thumbnailWorkers_{};
+    QSet<const Card*> inFlightThumbnails_;
+    QHash<QString, QImage> thumbnailCache_;
+    QList<QString> thumbnailCacheOrder_;
     QFutureWatcher<QList<SavedCapture>> directoryScan_;
-    QPointer<Card> thumbnailTarget_;
-    bool loadingThumbnail_ = false;
     bool rescanPending_ = false;
 };

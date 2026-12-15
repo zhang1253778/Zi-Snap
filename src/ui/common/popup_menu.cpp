@@ -1,34 +1,15 @@
 #include "popup_menu.h"
 
 #include "prop_slider.h"
+#include "ui_helpers.h"
 #include "theme/theme_manager.h"
 
-#include <QApplication>
 #include <QFontMetrics>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
-#include <QScreen>
 
 #include <algorithm>
-
-namespace {
-
-ThemeManager::Tokens currentTokens(const QWidget& widget)
-{
-    if (const auto* manager = ThemeManager::active()) return manager->tokens();
-    const bool dark = widget.palette().color(QPalette::Window).lightness() < 128;
-    return ThemeManager::tokensFor(dark ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light);
-}
-
-QRect workAreaFor(QPoint point)
-{
-    const auto* screen = QApplication::screenAt(point);
-    if (!screen) screen = QApplication::primaryScreen();
-    return screen ? screen->availableGeometry() : QRect(0, 0, 1920, 1080);
-}
-
-} // namespace
 
 QPoint PopupMenu::computePosition(const QRect& workArea, QPoint anchor, QSize menuSize)
 {
@@ -58,7 +39,7 @@ PopupMenu* PopupMenu::popup(QList<Item> items, QPoint globalPos, QWidget* parent
 {
     auto* menu = new PopupMenu(std::move(items), parent, nullptr);
     menu->setAttribute(Qt::WA_DeleteOnClose);
-    menu->move(computePosition(workAreaFor(globalPos), globalPos, menu->size()));
+    menu->move(computePosition(UiHelpers::screenWorkAreaFor(globalPos), globalPos, menu->size()));
     menu->show();
     menu->raise();
     return menu;
@@ -220,7 +201,7 @@ void PopupMenu::openSubmenu(int row)
     submenu_->setAttribute(Qt::WA_DeleteOnClose);
     const QRect parentGlobal(mapToGlobal(QPoint(0, 0)), size());
     const QRect rowGlobal(mapToGlobal(rowRects_[row].topLeft()), rowRects_[row].size());
-    submenu_->move(computeSubmenuPosition(workAreaFor(parentGlobal.center()),
+    submenu_->move(computeSubmenuPosition(UiHelpers::screenWorkAreaFor(parentGlobal.center()),
                                           parentGlobal, rowGlobal, submenu_->size()));
     submenu_->show();
     submenu_->raise();
@@ -244,7 +225,7 @@ PopupMenu* PopupMenu::rootMenu()
 
 void PopupMenu::paintEvent(QPaintEvent*)
 {
-    const auto tokens = currentTokens(*this);
+    const auto tokens = ThemeManager::resolvedTokens(*this);
 
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);

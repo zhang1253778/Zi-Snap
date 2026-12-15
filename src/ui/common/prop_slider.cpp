@@ -14,13 +14,6 @@
 
 namespace {
 
-ThemeManager::Tokens currentTokens(const QWidget& widget)
-{
-    if (const auto* manager = ThemeManager::active()) return manager->tokens();
-    const bool dark = widget.palette().color(QPalette::Window).lightness() < 128;
-    return ThemeManager::tokensFor(dark ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light);
-}
-
 constexpr qreal kTrackHeight = 4.0;
 constexpr qreal kThumbRadius = 7.0;
 
@@ -40,10 +33,8 @@ public:
 protected:
     void paintEvent(QPaintEvent*) override
     {
-        const auto tokens = currentTokens(*this);
-        const QColor trackColor = owner_.useToolbarTheme_
-            ? tokens.sliderTrack
-            : (owner_.showFill_ ? tokens.editorCardLine : tokens.editorCardLine);
+        const auto tokens = ThemeManager::resolvedTokens(*this);
+        const QColor trackColor = owner_.useToolbarTheme_ ? tokens.sliderTrack : tokens.editorCardLine;
         const QColor fillColor = owner_.useToolbarTheme_ ? tokens.sliderFill : tokens.accent;
         const QColor thumbColor = owner_.useToolbarTheme_
             ? tokens.sliderThumb
@@ -255,7 +246,7 @@ void PropSlider::syncValueLabel()
     if (!valueLabel_) return;
     valueLabel_->setText(QString::number(value_) + suffix_);
     auto pal = valueLabel_->palette();
-    const auto tokens = currentTokens(*this);
+    const auto tokens = ThemeManager::resolvedTokens(*this);
     pal.setColor(QPalette::WindowText, useToolbarTheme_ ? tokens.toolbarForeground : tokens.foreground);
     valueLabel_->setPalette(pal);
 }

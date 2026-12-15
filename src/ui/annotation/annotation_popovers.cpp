@@ -1,6 +1,7 @@
 #include "annotation_popovers.h"
 
 #include "common/prop_slider.h"
+#include "common/ui_helpers.h"
 #include "theme/snowair_icons.h"
 #include "theme/theme_manager.h"
 
@@ -15,53 +16,10 @@
 
 namespace {
 
-ThemeManager::Tokens activeTokens(const QWidget& widget)
-{
-    if (const auto* manager = ThemeManager::active()) return manager->tokens();
-    const bool dark = widget.palette().color(QPalette::Window).lightness() < 128;
-    return ThemeManager::tokensFor(dark ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light);
-}
-
-QIcon rainbowIcon()
-{
-    const qreal dpr = snowAirIconDpr();
-    QPixmap pm(qRound(24 * dpr), qRound(24 * dpr));
-    pm.setDevicePixelRatio(dpr);
-    pm.fill(Qt::transparent);
-    QPainter painter(&pm);
-    painter.setRenderHint(QPainter::Antialiasing);
-    QConicalGradient gradient(QPointF(12, 12), 0);
-    gradient.setColorAt(0.0, QColor("#ff272c"));
-    gradient.setColorAt(0.2, QColor("#ff9500"));
-    gradient.setColorAt(0.4, QColor("#ffcc00"));
-    gradient.setColorAt(0.6, QColor("#00ff40"));
-    gradient.setColorAt(0.8, QColor("#1677ff"));
-    gradient.setColorAt(1.0, QColor("#ff272c"));
-    painter.setPen(QPen(QColor(0, 0, 0, 45), 1.0));
-    painter.setBrush(gradient);
-    painter.drawRoundedRect(QRectF(3.0, 3.0, 18.0, 18.0), 2.5, 2.5);
-    return QIcon(pm);
-}
-
-void clearLayout(QWidget* container)
-{
-    if (!container) return;
-    if (auto* existing = container->layout()) {
-        while (auto* item = existing->takeAt(0)) {
-            if (auto* widget = item->widget()) {
-                widget->hide();
-                widget->deleteLater();
-            }
-            delete item;
-        }
-        delete existing;
-    }
-}
-
 QToolButton* makeIconButton(QWidget* parent, wchar_t glyph, const QString& tip, bool active,
                             std::function<void()> onClick)
 {
-    const auto tokens = activeTokens(*parent);
+    const auto tokens = ThemeManager::resolvedTokens(*parent);
     auto* button = new QToolButton(parent);
     button->setAutoRaise(true);
     button->setCheckable(true);
@@ -119,7 +77,7 @@ void ToolPickerPopover::openFor(QWidget* anchor, const QList<Entry>& entries, co
     }
     hideTimer_.stop();
     anchor_ = anchor;
-    clearLayout(contentWidget());
+    UiHelpers::clearLayout(contentWidget(), false, true);
 
     auto* row = new QHBoxLayout(contentWidget());
     row->setContentsMargins(8, 4, 8, 4);
@@ -135,10 +93,7 @@ void ToolPickerPopover::openFor(QWidget* anchor, const QList<Entry>& entries, co
         btn->show();
     }
 
-    const QRect anchorRect = parentWidget()
-        ? QRect(anchor->mapTo(parentWidget(), QPoint(0, 0)), anchor->size())
-        : QRect(anchor->mapToGlobal(QPoint(0, 0)), anchor->size());
-    placeForAnchor(anchorRect, workArea, false, kDefaultGap);
+    placeForWidget(anchor, workArea, false, kDefaultGap);
     show();
     raise();
 }
@@ -146,11 +101,6 @@ void ToolPickerPopover::openFor(QWidget* anchor, const QList<Entry>& entries, co
 void ToolPickerPopover::scheduleHide()
 {
     if (isVisible()) hideTimer_.start();
-}
-
-void ToolPickerPopover::cancelHide()
-{
-    hideTimer_.stop();
 }
 
 void ToolPickerPopover::enterEvent(QEnterEvent* event)
@@ -183,6 +133,31 @@ QIcon ColorPopover::swatchIcon(const QColor& color, const QColor& ringColor)
     painter.setPen(QPen(QColor(0, 0, 0, 55), 1.0));
     painter.setBrush(color);
     painter.drawRoundedRect(QRectF(3.0, 3.0, 18.0, 18.0), 2.5, 2.5);
+    return QIcon(pm);
+}
+
+QIcon ColorPopover::rainbowIcon(int size, bool circular)
+{
+    const qreal dpr = snowAirIconDpr();
+    QPixmap pm(qRound(size * dpr), qRound(size * dpr));
+    pm.setDevicePixelRatio(dpr);
+    pm.fill(Qt::transparent);
+    QPainter painter(&pm);
+    painter.setRenderHint(QPainter::Antialiasing);
+    const qreal half = size * 0.5;
+    QConicalGradient gradient(QPointF(half, half), 0);
+    gradient.setColorAt(0.0, QColor("#ff272c"));
+    gradient.setColorAt(0.2, QColor("#ff9500"));
+    gradient.setColorAt(0.4, QColor("#ffcc00"));
+    gradient.setColorAt(0.6, QColor("#00ff40"));
+    gradient.setColorAt(0.8, QColor("#1677ff"));
+    gradient.setColorAt(1.0, QColor("#ff272c"));
+    painter.setPen(QPen(QColor(0, 0, 0, 45), 1.0));
+    painter.setBrush(gradient);
+    const qreal pad = size * 0.125;
+    const QRectF rect(pad, pad, size - 2.0 * pad, size - 2.0 * pad);
+    if (circular) painter.drawEllipse(rect);
+    else painter.drawRoundedRect(rect, 2.5, 2.5);
     return QIcon(pm);
 }
 
@@ -222,18 +197,15 @@ void ColorPopover::openFor(QWidget* anchor, const QColor& current, const QRect& 
     if (!anchor) return;
     current_ = current;
     rebuild(palette);
-    const QRect anchorRect = parentWidget()
-        ? QRect(anchor->mapTo(parentWidget(), QPoint(0, 0)), anchor->size())
-        : QRect(anchor->mapToGlobal(QPoint(0, 0)), anchor->size());
-    placeForAnchor(anchorRect, workArea, true, kDefaultGap);
+    placeForWidget(anchor, workArea, true, kDefaultGap);
     show();
     raise();
 }
 
 void ColorPopover::rebuild(Palette palette)
 {
-    clearLayout(contentWidget());
-    const auto tokens = activeTokens(*this);
+    UiHelpers::clearLayout(contentWidget(), false, true);
+    const auto tokens = ThemeManager::resolvedTokens(*this);
     auto* row = new QHBoxLayout(contentWidget());
     row->setContentsMargins(10, 6, 10, 6);
     row->setSpacing(4);
@@ -262,7 +234,7 @@ void ColorPopover::rebuild(Palette palette)
     custom->setAutoRaise(true);
     custom->setFixedSize(28, 28);
     custom->setIconSize(QSize(22, 22));
-    custom->setIcon(rainbowIcon());
+    custom->setIcon(ColorPopover::rainbowIcon());
     custom->setToolTip(QStringLiteral("自定义颜色"));
     custom->setAccessibleName(QStringLiteral("自定义颜色"));
     custom->setCursor(Qt::PointingHandCursor);
@@ -284,7 +256,7 @@ void ColorPopover::rebuild(Palette palette)
 // ─── NestedPropPopover ────────────────────────────────────────────────────────
 
 NestedPropPopover::NestedPropPopover(QWidget* parent)
-    : PopoverBubble(parent, false, Surface::Toolbar)
+    : PopoverBubble(parent, parent == nullptr, Surface::Toolbar)
 {
     setObjectName(QStringLiteral("nestedPropPopover"));
     hide();
@@ -296,18 +268,17 @@ void NestedPropPopover::clearContent()
         strokeColorPopover_->disconnect(this);
         strokeColorPopover_->hide();
     }
-    clearLayout(contentWidget());
+    UiHelpers::clearLayout(contentWidget(), false, true);
 }
 
 void NestedPropPopover::finishOpen(QWidget* anchor, const QRect& workArea)
 {
     anchor_ = anchor;
     auto* layout = contentWidget()->layout();
-    for (int i = 0; i < layout->count(); ++i) layout->itemAt(i)->widget()->show();
-    const QRect anchorRect = parentWidget()
-        ? QRect(anchor->mapTo(parentWidget(), QPoint(0, 0)), anchor->size())
-        : QRect(anchor->mapToGlobal(QPoint(0, 0)), anchor->size());
-    placeForAnchor(anchorRect, workArea, true, kDefaultGap);
+    for (int i = 0; i < layout->count(); ++i) {
+        if (auto* w = layout->itemAt(i)->widget()) w->show();
+    }
+    placeForWidget(anchor, workArea, true, kDefaultGap);
     show();
     raise();
 }
@@ -368,7 +339,7 @@ void NestedPropPopover::openTextStroke(QWidget* anchor, const QRect& workArea,
     const auto apply = [this, toggle, state, onChange = std::move(onChange)] {
         const QSignalBlocker block(toggle);
         toggle->setChecked(state->enabled);
-        const auto tokens = activeTokens(*this);
+        const auto tokens = ThemeManager::resolvedTokens(*this);
         toggle->setIcon(snowAirIcon(SnowAirIcon::Stroke, 20, state->enabled ? tokens.toolbarAccent : tokens.toolbarForeground));
         onChange(*state);
     };
@@ -383,7 +354,7 @@ void NestedPropPopover::openTextStroke(QWidget* anchor, const QRect& workArea,
     swatch->setAutoRaise(true);
     swatch->setFixedSize(28, 28);
     swatch->setIconSize(QSize(22, 22));
-    swatch->setIcon(ColorPopover::swatchIcon(stroke.color, activeTokens(*this).toolbarAccent));
+    swatch->setIcon(ColorPopover::swatchIcon(stroke.color, ThemeManager::resolvedTokens(*this).toolbarAccent));
     swatch->setToolTip(QStringLiteral("描边颜色"));
     swatch->setAccessibleName(QStringLiteral("描边颜色"));
     swatch->setCursor(Qt::PointingHandCursor);
@@ -398,7 +369,7 @@ void NestedPropPopover::openTextStroke(QWidget* anchor, const QRect& workArea,
         connect(strokeColorPopover_, &ColorPopover::colorPicked, this, [this, swatch, state, apply](const QColor& c) {
             state->color = c;
             state->enabled = true;
-            swatch->setIcon(ColorPopover::swatchIcon(c, activeTokens(*this).toolbarAccent));
+            swatch->setIcon(ColorPopover::swatchIcon(c, ThemeManager::resolvedTokens(*this).toolbarAccent));
             apply();
         });
         strokeColorPopover_->openFor(swatch, state->color, workArea);

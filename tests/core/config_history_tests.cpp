@@ -69,7 +69,17 @@ private slots:
     void remembersScreenshotShadowSeparatelyFromOtherCaptureSettings()
     {
         using Shadow = CapturePreferences::ScreenshotShadow;
-        QCOMPARE(CapturePreferences::loadScreenshotShadow(), (Shadow{false, QColor(0, 0, 0, 64)}));
+        const Shadow defaults{false, QColor(22, 119, 255, 64)};
+        QCOMPARE(CapturePreferences::loadScreenshotShadow(), defaults);
+
+        // Legacy unversioned entries reset once to the clean default (off + soft blue).
+        QSettings().setValue(QStringLiteral("capture/screenshotShadow"), QVariantMap{
+            {QStringLiteral("enabled"), true},
+            {QStringLiteral("color"), QColor(255, 0, 0, 128)},
+        });
+        CapturePreferences::invalidateCache();
+        QCOMPARE(CapturePreferences::loadScreenshotShadow(), defaults);
+
         const Shadow enabled{true, QColor(22, 119, 255, 43)};
         CapturePreferences::saveScreenshotShadow(enabled);
         QCOMPARE(CapturePreferences::loadScreenshotShadow(), enabled);
@@ -507,6 +517,75 @@ private slots:
         QVERIFY(!filter.matches(*video));
         QVERIFY(!trashCaptureHistoryFile(nested));
         QVERIFY(QFileInfo::exists(indexed));
+    }
+    void cachesPreferencesInMemoryAndRefreshesOnSaveOrInvalidate()
+    {
+        CapturePreferences prefs;
+        prefs.pinBorder = true;
+        prefs.pinBorderRadius = 15;
+        prefs.shortcutTips = false;
+        prefs.output(CaptureOutputKind::Screenshot).nameTemplate = QStringLiteral("shot_{{YYYYMMDD}}");
+        QVERIFY(prefs.save());
+        QCOMPARE(CapturePreferences::current(), prefs);
+        QCOMPARE(CapturePreferences::currentOutput(CaptureOutputKind::Screenshot).nameTemplate,
+                 QStringLiteral("shot_{{YYYYMMDD}}"));
+
+        // Direct external QSettings edits are not seen by cached current() until invalidateCache() or load().
+        QSettings().setValue(QStringLiteral("pin/borderRadius"), 22);
+        QCOMPARE(CapturePreferences::current().pinBorderRadius, 15);
+        CapturePreferences::invalidateCache();
+        QCOMPARE(CapturePreferences::current().pinBorderRadius, 22);
+
+        const CapturePreferences::ScreenshotShadow shadow{true, QColor(10, 20, 30, 80)};
+        CapturePreferences::saveScreenshotShadow(shadow);
+        QCOMPARE(CapturePreferences::currentScreenshotShadow(), shadow);
+        QSettings().setValue(QStringLiteral("capture/screenshotShadow"), QVariantMap{
+            {QStringLiteral("version"), 2},
+            {QStringLiteral("enabled"), false},
+        });
+        QCOMPARE(CapturePreferences::currentScreenshotShadow(), shadow);
+        CapturePreferences::invalidateCache();
+        QVERIFY(!CapturePreferences::currentScreenshotShadow().enabled);
+    }
+    void trashesMultipleHistoryFilesInOneBatch()
+    {
+        const auto first = temp_.filePath(QStringLiteral("batch-1.png"));
+        const auto second = temp_.filePath(QStringLiteral("batch-2.png"));
+        const auto keep = temp_.filePath(QStringLiteral("batch-keep.png"));
+        const auto blockerDir = temp_.filePath(QStringLiteral("batch-dir"));
+        QVERIFY(QDir().mkpath(blockerDir));
+        recordSavedCapture(first, QSize(10, 10), true);
+        recordSavedCapture(second, QSize(10, 10), true);
+        recordSavedCapture(keep, QSize(10, 10), true);
+        QVERIFY(setCaptureHistoryTags(first, {QStringLiteral("alpha")}));
+        QVERIFY(setCaptureHistoryTags(keep, {QStringLiteral("beta")}));
+
+        QVERIFY(trashCaptureHistoryFiles({first, second}));
+        const auto remaining = savedCaptures();
+        QCOMPARE(remaining.size(), 1);
+        QCOMPARE(remaining.first().path, keep);
+        QCOMPARE(remaining.first().tags, QStringList{QStringLiteral("beta")});
+        // A directory in the batch fails cleanly without discarding unrelated entries.
+        QVERIFY(!trashCaptureHistoryFiles({blockerDir}));
+        QCOMPARE(savedCaptures().size(), 1);
+    }
+    void recordsClipboardImagesAsynchronouslyAndRestoresPixels()
+    {
+        const auto directory = temp_.filePath(QStringLiteral("async-clipboard"));
+        ClipboardHistory history(directory);
+        QImage image(64, 48, QImage::Format_ARGB32);
+        image.fill(QColor(30, 140, 210, 255));
+        QSignalSpy spy(&history, &ClipboardHistory::changed);
+
+        history.recordImageAsync(image);
+        QTRY_COMPARE(spy.count(), 1);
+        QCOMPARE(history.entries().size(), 1);
+        const auto saved = history.entries().first();
+        QVERIFY(saved.isImage());
+        QVERIFY(QFileInfo::exists(saved.path));
+        QVERIFY(QFileInfo::exists(saved.path + QStringLiteral(".thumb")));
+        QVERIFY(history.restore(saved));
+        QCOMPARE(QGuiApplication::clipboard()->image().convertToFormat(image.format()), image);
     }
 };
 

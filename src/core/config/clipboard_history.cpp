@@ -11,10 +11,13 @@
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QMetaObject>
 #include <QMimeData>
+#include <QPointer>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QUrl>
+#include <QtConcurrentRun>
 
 #include <algorithm>
 #include <array>
@@ -50,6 +53,21 @@ QString contentName(QByteArrayView data, const QString& suffix)
     return QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex()) + suffix;
 }
 
+QString imageContentName(const QImage& image)
+{
+    const auto pixels = image.convertToFormat(QImage::Format_RGBA8888);
+    const QByteArrayView bytes(reinterpret_cast<const char*>(pixels.constBits()), pixels.sizeInBytes());
+    const auto suffix = QStringLiteral("-%1x%2.png").arg(pixels.width()).arg(pixels.height());
+    return contentName(bytes, suffix);
+}
+
+bool touchFile(const QString& path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadWrite)
+        && file.setFileTime(QDateTime::currentDateTime(), QFileDevice::FileModificationTime);
+}
+
 bool writeMetadata(const QString& path, const QByteArray& bytes)
 {
     QSaveFile file(path);
@@ -69,6 +87,22 @@ QStringList readTags(const QString& path)
     QStringList tags;
     for (const auto& value : array) tags.append(value.toString());
     return normalizedHistoryTags(tags);
+}
+
+bool writeClipboardImageFiles(const QString& path, const QImage& image)
+{
+    if (!ImageIO::writePng(path, image)) return false;
+    const auto size = image.size().scaled(thumbnailSize, Qt::KeepAspectRatio).boundedTo(image.size()).expandedTo(QSize(1, 1));
+    ImageIO::writePng(path + thumbnailSuffix, image.scaled(size, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    return true;
+}
+
+bool ensureHistoryDirectory(const QString& directory)
+{
+    if (QFileInfo::exists(directory)) return true;
+    if (!QDir().mkpath(directory)) return false;
+    QFile::setPermissions(directory, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+    return true;
 }
 
 }
@@ -164,18 +198,20 @@ ClipboardHistory::ClipboardHistory(QString directory) : directory_(std::move(dir
     }
 }
 
+ClipboardHistory::~ClipboardHistory()
+{
+    for (auto& future : pendingImageWrites_) {
+        if (future.isRunning()) future.waitForFinished();
+    }
+}
+
 QList<ClipboardHistoryEntry> ClipboardHistory::entries(const ClipboardHistoryFilter& filter) const
 {
     auto results = entries_;
     const auto keyword = filter.keyword.trimmed();
     const auto tag = filter.tag.trimmed();
     results.removeIf([&](const auto& entry) {
-        if (!tag.isEmpty() && !entry.tags.contains(tag, Qt::CaseInsensitive)) return true;
-        if (filter.from.isValid() || filter.through.isValid()) {
-            const auto date = entry.copiedAt.toLocalTime().date();
-            if (!date.isValid() || (filter.from.isValid() && date < filter.from)
-                || (filter.through.isValid() && date > filter.through)) return true;
-        }
+        if (!matchesHistoryDateAndTag(entry.copiedAt, entry.tags, filter.from, filter.through, tag)) return true;
         if (keyword.isEmpty()) return false;
         const auto matches = [&](const QString& text) { return text.contains(keyword, Qt::CaseInsensitive); };
         if (matches(entry.typeLabel()) || matches(entry.text)
@@ -228,7 +264,7 @@ void ClipboardHistory::captureClipboard()
             return;
         }
     }
-    if (data->hasImage()) recordImage(clipboard->image());
+    if (data->hasImage()) recordImageAsync(clipboard->image());
     else if (data->hasText()) recordText(data->text());
 }
 
@@ -246,12 +282,7 @@ void ClipboardHistory::recordFiles(const QStringList& files)
     const auto bytes = encodeList(files);
     if (bytes.size() > metadataLimit) return;
     auto keys = files;
-    for (auto& key : keys) {
-        key = QDir::cleanPath(key);
-#ifdef Q_OS_WIN
-        key = key.toCaseFolded();
-#endif
-    }
+    for (auto& key : keys) key = normalizedPathIdentity(key);
     keys.sort();
     remember({.path = contentName(encodeList(keys), QStringLiteral(".files")), .files = files},
              [&](const QString& path) { return writeMetadata(path, bytes); });
@@ -260,15 +291,57 @@ void ClipboardHistory::recordFiles(const QStringList& files)
 void ClipboardHistory::recordImage(const QImage& image)
 {
     if (image.isNull() || qint64(image.width()) * image.height() > 40'000'000) return;
-    const auto pixels = image.convertToFormat(QImage::Format_RGBA8888);
-    const QByteArrayView bytes(reinterpret_cast<const char*>(pixels.constBits()), pixels.sizeInBytes());
-    const auto suffix = QStringLiteral("-%1x%2.png").arg(pixels.width()).arg(pixels.height());
-    remember({.path = contentName(bytes, suffix)}, [&](const QString& path) {
-        if (!ImageIO::writePng(path, image)) return false;
-        const auto size = image.size().scaled(thumbnailSize, Qt::KeepAspectRatio).boundedTo(image.size()).expandedTo(QSize(1, 1));
-        ImageIO::writePng(path + thumbnailSuffix, image.scaled(size, Qt::KeepAspectRatio, Qt::SmoothTransformation));
-        return true;
+    remember({.path = imageContentName(image)}, [&](const QString& path) {
+        return writeClipboardImageFiles(path, image);
     });
+}
+
+void ClipboardHistory::recordImageAsync(const QImage& image)
+{
+    if (image.isNull() || qint64(image.width()) * image.height() > 40'000'000) return;
+    pendingImageWrites_.removeIf([](const QFuture<void>& future) { return future.isFinished(); });
+    const QPointer<ClipboardHistory> self(this);
+    const QString dir = directory_;
+    const quint64 generation = clearGeneration_;
+    pendingImageWrites_.append(QtConcurrent::run([self, dir, generation, image] {
+        const auto path = QDir(dir).absoluteFilePath(imageContentName(image));
+        bool newlyWritten = false;
+        if (QFileInfo::exists(path)) {
+            if (!touchFile(path)) return;
+        } else {
+            if (!ensureHistoryDirectory(dir) || !writeClipboardImageFiles(path, image)) return;
+            newlyWritten = true;
+        }
+        const auto modified = QFileInfo(path).lastModified();
+        if (!self) return;
+        QMetaObject::invokeMethod(self.data(), [self, generation, path, modified, newlyWritten] {
+            if (!self) return;
+            if (generation != self->clearGeneration_) {
+                if (newlyWritten) {
+                    removeCachedFile(path + thumbnailSuffix);
+                    removeCachedFile(path);
+                }
+                return;
+            }
+            self->commitStoredEntry({.path = path, .copiedAt = modified});
+        }, Qt::QueuedConnection);
+    }));
+}
+
+void ClipboardHistory::commitStoredEntry(ClipboardHistoryEntry entry)
+{
+    const auto existing = std::find_if(entries_.begin(), entries_.end(), [&](const auto& saved) { return saved.path == entry.path; });
+    if (existing != entries_.end()) {
+        if (existing == entries_.begin()) {
+            existing->copiedAt = entry.copiedAt;
+            return;
+        }
+        entry.tags = existing->tags;
+        entries_.erase(existing);
+    }
+    entries_.prepend(std::move(entry));
+    if (entries_.size() > historyLimit) removeStoredEntry(entries_.takeLast());
+    emit changed();
 }
 
 void ClipboardHistory::remember(ClipboardHistoryEntry entry, const std::function<bool(const QString&)>& write)
@@ -277,22 +350,14 @@ void ClipboardHistory::remember(ClipboardHistoryEntry entry, const std::function
     const auto existing = std::find_if(entries_.begin(), entries_.end(), [&](const auto& saved) { return saved.path == path; });
     if (existing != entries_.end()) {
         if (existing == entries_.begin()) return;
-        QFile file(path);
-        if (!file.open(QIODevice::ReadWrite) || !file.setFileTime(QDateTime::currentDateTime(), QFileDevice::FileModificationTime)) return;
+        if (!touchFile(path)) return;
         entry = *existing;
-        entries_.erase(existing);
     } else {
-        if (!QFileInfo::exists(directory_)) {
-            if (!QDir().mkpath(directory_)) return;
-            QFile::setPermissions(directory_, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
-        }
-        if (!write(path)) return;
+        if (!ensureHistoryDirectory(directory_) || !write(path)) return;
     }
     entry.path = path;
     entry.copiedAt = QFileInfo(path).lastModified();
-    entries_.prepend(std::move(entry));
-    if (entries_.size() > historyLimit) removeStoredEntry(entries_.takeLast());
-    emit changed();
+    commitStoredEntry(std::move(entry));
 }
 
 bool ClipboardHistory::removeEntry(const QString& path)
@@ -307,6 +372,7 @@ bool ClipboardHistory::removeEntry(const QString& path)
 
 bool ClipboardHistory::clearHistory()
 {
+    ++clearGeneration_;
     bool cleared = true;
     for (const auto& file : QDir(directory_).entryInfoList(QDir::Files)) {
         auto name = file.fileName();

@@ -1,6 +1,8 @@
 #include "platform/ocr_backend.h"
+#include "model_manager.h"
 
 #include <QBuffer>
+#include <QDir>
 #include <QProcess>
 #include <QStandardPaths>
 #include <QStringList>
@@ -11,8 +13,19 @@ struct TesseractProbe
 {
     QString program;
     QString language;
+    QString tessdataDir;
     QString error;
 };
+
+QString customTessdataDir()
+{
+    const QString dir = ModelManager::directory();
+    if (dir.isEmpty()) return {};
+    const QDir custom(dir);
+    if (!custom.exists()) return {};
+    if (custom.entryList({QStringLiteral("*.traineddata")}, QDir::Files).isEmpty()) return {};
+    return custom.absolutePath();
+}
 
 QString waitForProbe(QProcess& process, const QString& operation, int timeoutMs)
 {
@@ -37,8 +50,12 @@ TesseractProbe probeTesseract()
     if (program.isEmpty()) {
         return {.error = QStringLiteral("未找到 Tesseract OCR。请将 tesseract 加入 PATH 后重启 Zi-Snap。")};
     }
+    const QString tessdataDir = customTessdataDir();
+    QStringList probeArgs;
+    if (!tessdataDir.isEmpty()) probeArgs << QStringLiteral("--tessdata-dir") << tessdataDir;
+    probeArgs << QStringLiteral("--list-langs");
     QProcess process;
-    process.start(program, {QStringLiteral("--list-langs")});
+    process.start(program, probeArgs);
     const auto error = waitForProbe(process, QStringLiteral("读取 Tesseract 语言包列表（tessdata）"), 1500);
     if (!error.isEmpty()) return {.error = error};
     const auto output = QString::fromUtf8(process.readAllStandardOutput());
@@ -57,7 +74,7 @@ TesseractProbe probeTesseract()
     for (const auto& language : {QStringLiteral("chi_sim"), QStringLiteral("eng"), QStringLiteral("jpn")}) {
         if (languages.contains(language)) selected.append(language);
     }
-    return {program, selected.isEmpty() ? languages.first() : selected.join(u'+'), {}};
+    return {program, selected.isEmpty() ? languages.first() : selected.join(u'+'), tessdataDir, {}};
 }
 
 class TesseractBackend final : public OcrBackend
@@ -70,26 +87,32 @@ public:
 
 QString TesseractBackend::unavailableReason() const
 {
-    const auto [program, language, error] = probeTesseract();
+    const auto [program, language, tessdataDir, error] = probeTesseract();
     if (!error.isEmpty()) return error;
 
     // The CLI initializes the requested models before printing its parameters.
+    QStringList args;
+    if (!tessdataDir.isEmpty()) args << QStringLiteral("--tessdata-dir") << tessdataDir;
+    args << QStringLiteral("--print-parameters") << QStringLiteral("-l") << language;
     QProcess process;
     process.setStandardOutputFile(QProcess::nullDevice());
-    process.start(program, {QStringLiteral("--print-parameters"), QStringLiteral("-l"), language});
+    process.start(program, args);
     return waitForProbe(process, QStringLiteral("加载 Tesseract 语言模型（tessdata）"), 5000);
 }
 
 TextRecognition TesseractBackend::recognize(const QImage& image) const
 {
-    const auto [program, language, error] = probeTesseract();
+    const auto [program, language, tessdataDir, error] = probeTesseract();
     if (!error.isEmpty()) return {.error = error};
     QByteArray png;
     QBuffer buffer(&png);
     buffer.open(QIODevice::WriteOnly);
     if (!image.save(&buffer, "PNG")) return {.error = QStringLiteral("无法转换 OCR 图片。")};
+    QStringList args;
+    if (!tessdataDir.isEmpty()) args << QStringLiteral("--tessdata-dir") << tessdataDir;
+    args << QStringLiteral("stdin") << QStringLiteral("stdout") << QStringLiteral("-l") << language;
     QProcess worker;
-    worker.start(program, {QStringLiteral("stdin"), QStringLiteral("stdout"), QStringLiteral("-l"), language});
+    worker.start(program, args);
     if (!worker.waitForStarted(5000)) return {.error = QStringLiteral("无法启动 Tesseract OCR。")};
     worker.write(png);
     worker.closeWriteChannel();

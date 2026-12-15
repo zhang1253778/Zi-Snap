@@ -86,10 +86,19 @@ void SettingsWindow::buildRecording(QVBoxLayout& page, ThemeManager& themes)
     });
     recordFps_ = new QSpinBox;
     recordFps_->setObjectName(QStringLiteral("recordingFrameRate"));
-    recordFps_->setRange(2, 12);
+#ifdef Q_OS_MACOS
+    recordFps_->setRange(2, 60);
     recordFps_->setSuffix(QStringLiteral(" 帧/秒"));
     recordFps_->setKeyboardTracking(false);
-    option(*video, QStringLiteral("录制帧率"), recordFps_, QStringLiteral("当前采集器支持 2–12 帧/秒；此设置应用于视频和 GIF。"));
+    option(*video, QStringLiteral("录制帧率"), recordFps_,
+           QStringLiteral("MP4 原生流支持 2–60 帧/秒；GIF 自动上限为 15 帧/秒。"));
+#else
+    recordFps_->setRange(2, 30);
+    recordFps_->setSuffix(QStringLiteral(" 帧/秒"));
+    recordFps_->setKeyboardTracking(false);
+    option(*video, QStringLiteral("录制帧率"), recordFps_,
+           QStringLiteral("支持 2–30 帧/秒；定时采集自动上限为 15 帧/秒。"));
+#endif
     auto* audio = optionGrid(page, QStringLiteral("音频"));
 #ifdef Q_OS_MACOS
     auto* system = preferenceToggle(themes, "defaultSystemAudio", &CapturePreferences::recordSystemAudio);

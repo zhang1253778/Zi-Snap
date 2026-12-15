@@ -36,7 +36,7 @@ struct CapturePreferences
     struct ScreenshotShadow
     {
         bool enabled = false;
-        QColor color{0, 0, 0, 64};
+        QColor color{22, 119, 255, 64};
         bool operator==(const ScreenshotShadow&) const = default;
     };
 
@@ -101,11 +101,14 @@ struct CapturePreferences
     }
 
     static CapturePreferences load();
-    static CaptureOutputSettings loadOutput(CaptureOutputKind kind);
+    static CapturePreferences current();
+    static CaptureOutputSettings currentOutput(CaptureOutputKind kind);
     static QVariantMap lastSelection();
     static void setLastSelection(const QScreen& screen, const QRectF& region);
     static ScreenshotShadow loadScreenshotShadow();
+    static ScreenshotShadow currentScreenshotShadow();
     static void saveScreenshotShadow(const ScreenshotShadow& shadow);
+    static void invalidateCache();
     bool save() const;
     void reset(Section section);
     bool atDefaults(Section section) const;

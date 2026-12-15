@@ -1,8 +1,8 @@
 #include "capture_translation_view.h"
+#include "capture_text_helpers.h"
 
 #include "config/capture_preferences.h"
 #include "dict_popover.h"
-#include "common/floating_tip.h"
 #include "imaging/export_service.h"
 #include "settings/settings_controls.h"
 #include "theme/theme_manager.h"
@@ -17,36 +17,10 @@
 #include <QSignalBlocker>
 #include <QStyle>
 #include <QTextDocument>
-#include <QTimer>
 #include <QtMath>
 
 #include <algorithm>
-#include <array>
 #include <utility>
-
-namespace {
-
-QPalette sampledParagraphPalette(QPalette palette, const QImage& image, QRectF bounds)
-{
-    const auto area = bounds.toAlignedRect().intersected(image.rect());
-    if (area.isEmpty()) return palette;
-    const auto center = area.center();
-    std::array points{area.topLeft(), area.topRight(), area.bottomLeft(), area.bottomRight(),
-        QPoint(center.x(), area.top()), QPoint(center.x(), area.bottom()),
-        QPoint(area.left(), center.y()), QPoint(area.right(), center.y())};
-    const auto sample = [&](QPoint point) { return qGray(image.pixel(point)); };
-    auto middle = points.begin() + points.size() / 2;
-    std::ranges::nth_element(points, middle, {}, sample);
-    const auto color = image.pixelColor(*middle);
-    palette.setColor(QPalette::Window, color);
-    palette.setColor(QPalette::Base, color);
-    const QColor fg = qGray(color.rgb()) >= 145 ? Qt::black : Qt::white;
-    palette.setColor(QPalette::WindowText, fg);
-    palette.setColor(QPalette::Text, fg);
-    return palette;
-}
-
-} // namespace
 
 CaptureTranslationView::CaptureTranslationView(QWidget& overlay, ThemeManager& themes, QRect selection, QImage image,
                                                QRect region, QTransform imageToView, OcrEngine engine,
@@ -87,16 +61,7 @@ CaptureTranslationView::CaptureTranslationView(QWidget& overlay, ThemeManager& t
         button->setCursor(Qt::PointingHandCursor);
     }
     themes.bindIcon(compare_, SnowAirIcon::Compare, 16);
-    copyResetTimer_ = new QTimer(this);
-    copyResetTimer_->setSingleShot(true);
-    copyResetTimer_->setInterval(1200);
-    connect(copyResetTimer_, &QTimer::timeout, this, [this] {
-        copyConfirmed_ = false;
-        refreshCopyIcon();
-        if (copyTip_) copyTip_->hideFor(copy_);
-    });
-    connect(&themes_, &ThemeManager::themeChanged, this, &CaptureTranslationView::refreshCopyIcon);
-    refreshCopyIcon();
+    copyFeedback_ = new CaptureTextHelpers::CopyFeedback(*this, themes_, *copy_);
     auto* row = new QHBoxLayout(controls_);
     row->setContentsMargins(10, 5, 6, 5);
     row->setSpacing(5);
@@ -118,28 +83,13 @@ CaptureTranslationView::CaptureTranslationView(QWidget& overlay, ThemeManager& t
     connect(copy_, &QPushButton::clicked, this, [this] {
         if (text_.isEmpty()) return;
         ExportService::copyText(text_);
-        copyConfirmed_ = true;
-        refreshCopyIcon();
-        if (!copyTip_) {
-            copyTip_ = new FloatingTip(window());
-            copyTip_->setDelayMs(0);
-        }
-        copyTip_->showAbove(copy_, QStringLiteral("已复制译文"));
-        copyResetTimer_->start();
+        copyFeedback_->trigger(QStringLiteral("已复制译文"));
     });
-}
-
-void CaptureTranslationView::refreshCopyIcon()
-{
-    const wchar_t glyph = copyConfirmed_ ? SnowAirIcon::CopyOk : SnowAirIcon::Copy;
-    const auto role = copyConfirmed_ ? ThemeManager::IconRole::Confirm : ThemeManager::IconRole::Toolbar;
-    copy_->setIcon(snowAirIcon(glyph, 16, themes_.iconColor(role)));
 }
 
 CaptureTranslationView::~CaptureTranslationView()
 {
     if (dictPopover_) dictPopover_->deleteLater();
-    if (copyTip_) copyTip_->deleteLater();
     delete controls_.data();
 }
 
@@ -149,10 +99,7 @@ void CaptureTranslationView::start()
     delete takeWidget();
     text_.clear();
     if (dictPopover_) dictPopover_->hide();
-    if (copyTip_) copyTip_->hideFor();
-    copyResetTimer_->stop();
-    copyConfirmed_ = false;
-    refreshCopyIcon();
+    if (copyFeedback_) copyFeedback_->reset();
     const QSignalBlocker compareSignal(compare_);
     compare_->setChecked(false);
     compare_->setText(QStringLiteral("对比原图"));
@@ -193,26 +140,24 @@ void CaptureTranslationView::dismiss()
 {
     service_.reset();
     if (dictPopover_) dictPopover_->hide();
-    if (copyTip_) copyTip_->hideFor();
-    if (copyResetTimer_) copyResetTimer_->stop();
-    copyConfirmed_ = false;
-    refreshCopyIcon();
+    if (copyFeedback_) copyFeedback_->reset();
     controls_->hide();
     hide();
 }
 
 bool CaptureTranslationView::eventFilter(QObject* watched, QEvent* event)
 {
-    if (event->type() == QEvent::MouseButtonRelease && CapturePreferences::load().dictionaryMode) {
+    if (event->type() == QEvent::MouseButtonRelease && CapturePreferences::current().dictionaryMode) {
         QString selected;
         QWidget* source = qobject_cast<QWidget*>(watched);
         if (auto* plain = qobject_cast<QPlainTextEdit*>(watched)) {
             selected = plain->textCursor().selectedText();
+        } else if (auto* plain = qobject_cast<QPlainTextEdit*>(watched->parent()); plain && watched == plain->viewport()) {
+            selected = plain->textCursor().selectedText();
         } else if (auto* label = qobject_cast<QLabel*>(watched)) {
             selected = label->selectedText();
         }
-        selected = selected.trimmed();
-        if (!selected.isEmpty() && selected.size() <= 64 && !selected.contains(u'\n') && source && parentWidget()) {
+        if (source && parentWidget()) {
             const auto* mouse = static_cast<QMouseEvent*>(event);
             const QPoint posInOverlay = parentWidget()->mapFromGlobal(source->mapToGlobal(mouse->pos()));
             if (!dictPopover_) dictPopover_ = new DictPopover(parentWidget());
@@ -250,7 +195,7 @@ void CaptureTranslationView::showResult(TranslationService::ScreenshotResult res
         text->document()->setDocumentMargin(10);
         text->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         text->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        text->installEventFilter(this);
+        text->viewport()->installEventFilter(this);
         setWidgetResizable(true);
         setWidget(text);
     } else {
@@ -267,7 +212,7 @@ void CaptureTranslationView::showResult(TranslationService::ScreenshotResult res
             label->setTextFormat(Qt::PlainText);
             label->setTextInteractionFlags(Qt::TextSelectableByMouse);
             label->setAutoFillBackground(true);
-            label->setPalette(sampledParagraphPalette(label->palette(), image_,
+            label->setPalette(CaptureTextHelpers::sampleParagraphPalette(label->palette(), image_,
                                                       paragraph.bounds.translated(region_.topLeft())));
             label->installEventFilter(this);
             label->setAlignment(Qt::AlignLeft | Qt::AlignTop);
@@ -294,15 +239,11 @@ void CaptureTranslationView::showResult(TranslationService::ScreenshotResult res
 
 void CaptureTranslationView::placeControls()
 {
-    constexpr int gap = 6;
     controls_->adjustSize();
-    const auto area = parentWidget()->rect();
-    const auto size = controls_->size();
-    const int lastTop = qMax(0, area.height() - size.height());
-    const int below = selection_.y() + selection_.height() + gap;
-    const int above = selection_.y() - size.height() - gap;
-    const int x = qBound(0, selection_.right() + 1 - size.width(), qMax(0, area.width() - size.width()));
-    controls_->move(x, qBound(0, below <= lastTop ? below : above, lastTop));
+    auto* host = parentWidget();
+    if (!host) return;
+    const QRect panel = CaptureTextHelpers::placeSelectionControlsRect(*host, selection_, controls_->size());
+    controls_->move(panel.topLeft());
     controls_->show();
     controls_->raise();
 }

@@ -1,5 +1,6 @@
 #include "toolbar_appearance.h"
 
+#include "common/ui_helpers.h"
 #include "overlay/capture_toolbar_widgets.h"
 #include "theme/theme_manager.h"
 
@@ -286,7 +287,7 @@ void ToolbarAppearance::dragTool(Item item, QPoint global, bool finished)
 
 void ToolbarAppearance::fitPreview()
 {
-    if (!items_.isEmpty()) CaptureToolbarWidgets::fit(*preview_, screen()->availableGeometry().width() - 48);
+    if (!items_.isEmpty()) CaptureToolbarWidgets::fit(*preview_, UiHelpers::screenWorkAreaFor(this).width() - 48);
     previewDialog_->adjustSize();
 }
 

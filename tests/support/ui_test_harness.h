@@ -123,6 +123,7 @@ protected:
     void resetUiTestState()
     {
         QSettings().clear();
+        CapturePreferences::invalidateCache();
         themes_.setToolbarAppearance({});
         testTranslationKeys.clear();
         const QMutexLocker lock(&ocrMutex);

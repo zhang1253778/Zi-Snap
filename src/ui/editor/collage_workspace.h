@@ -14,6 +14,7 @@ class QLabel;
 class QListWidget;
 class QPushButton;
 class QSpinBox;
+class QVBoxLayout;
 class SettingsColorButton;
 
 class CollageWorkspace final : public QWidget
@@ -39,6 +40,11 @@ protected:
 
 private:
     class Canvas;
+    QFrame* buildTopToolbar(QPushButton*& toggleLayers);
+    QFrame* buildLayersPanel();
+    QFrame* buildBottomToolbar();
+    void buildInspector(QVBoxLayout& panelLayout);
+    void connectWorkspaceSignals();
     void chooseFiles();
     void importFiles(const QStringList& files, std::optional<QPointF> position = {}, std::optional<quint64> target = {});
     void finishImport();

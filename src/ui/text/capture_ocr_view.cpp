@@ -1,7 +1,8 @@
 #include "capture_ocr_view.h"
+#include "capture_text_helpers.h"
+#include "common/ui_helpers.h"
 #include "config/capture_preferences.h"
 #include "dict_popover.h"
-#include "common/floating_tip.h"
 
 #include "imaging/export_service.h"
 #include "text/ocr_service.h"
@@ -15,89 +16,19 @@
 #include <QPainter>
 #include <QPushButton>
 #include <QScopedValueRollback>
+#include <QSignalBlocker>
 #include <QTextDocument>
 #include <QTextEdit>
-#include <QTimer>
 #include <QtConcurrentRun>
 #include <QtMath>
 
 #include <algorithm>
-#include <array>
 #include <utility>
 
 namespace {
 
-constexpr int controlsGap = 6;
+constexpr int controlsGap = 8;
 constexpr int minimumFontSize = 8;
-
-QPalette paragraphPalette(QPalette palette, const QImage& image, QRectF bounds)
-{
-    const auto area = bounds.toAlignedRect().intersected(image.rect());
-    if (area.isEmpty()) return palette;
-    const auto center = area.center();
-    std::array points{area.topLeft(), area.topRight(), area.bottomLeft(), area.bottomRight(),
-        QPoint(center.x(), area.top()), QPoint(center.x(), area.bottom()),
-        QPoint(area.left(), center.y()), QPoint(area.right(), center.y())};
-    const auto sample = [&](QPoint point) { return qGray(image.pixel(point)); };
-    auto middle = points.begin() + points.size() / 2;
-    std::ranges::nth_element(points, middle, {}, sample);
-    const auto color = image.pixelColor(*middle);
-    palette.setColor(QPalette::Base, color);
-    palette.setColor(QPalette::Text, qGray(color.rgb()) >= 145 ? Qt::black : Qt::white);
-    return palette;
-}
-
-class OriginalPreview final : public QFrame
-{
-public:
-    OriginalPreview(QWidget& overlay, const QImage& image, QRect selection) : QFrame(&overlay), image_(image)
-    {
-        setObjectName(QStringLiteral("captureOcrOriginal"));
-        setAccessibleName(QStringLiteral("对比原图，拖动可移动"));
-        setCursor(Qt::SizeAllCursor);
-        const auto area = overlay.rect().adjusted(8, 8, -8, -8);
-        auto size = selection.size();
-        if (size.width() > area.width() || size.height() > area.height()) size.scale(area.size(), Qt::KeepAspectRatio);
-        resize(size);
-        const int left = selection.left() - controlsGap - width();
-        const int right = selection.right() + 1 + controlsGap;
-        const int centerY = selection.center().y() - height() / 2;
-        if (left >= area.left()) moveWithin({left, centerY}, area);
-        else if (right + width() <= area.right() + 1) moveWithin({right, centerY}, area);
-        else moveWithin({selection.center().x() - width() / 2, selection.top() - controlsGap - height()}, area);
-    }
-
-protected:
-    void paintEvent(QPaintEvent*) override
-    {
-        QPainter painter(this);
-        painter.setRenderHint(QPainter::SmoothPixmapTransform);
-        painter.drawImage(rect(), image_);
-    }
-
-    void mousePressEvent(QMouseEvent* event) override
-    {
-        if (event->button() == Qt::LeftButton) dragOffset_ = event->globalPosition().toPoint() - pos();
-        else QFrame::mousePressEvent(event);
-    }
-
-    void mouseMoveEvent(QMouseEvent* event) override
-    {
-        if (event->buttons().testFlag(Qt::LeftButton)) {
-            moveWithin(event->globalPosition().toPoint() - dragOffset_, parentWidget()->rect());
-        }
-    }
-
-private:
-    void moveWithin(QPoint position, QRect area)
-    {
-        move(qBound(area.left(), position.x(), area.right() + 1 - width()),
-             qBound(area.top(), position.y(), area.bottom() + 1 - height()));
-    }
-
-    QImage image_;
-    QPoint dragOffset_;
-};
 
 }
 
@@ -137,17 +68,9 @@ CaptureOcrView::CaptureOcrView(QWidget& overlay, ThemeManager& themes, QRect sel
         button->setFixedSize(30, 28);
         button->setIconSize({17, 17});
     }
-    themes.bindIcon(compare_, SnowAirIcon::Compare, 16);
-    copyResetTimer_ = new QTimer(this);
-    copyResetTimer_->setSingleShot(true);
-    copyResetTimer_->setInterval(1200);
-    connect(copyResetTimer_, &QTimer::timeout, this, [this] {
-        copyConfirmed_ = false;
-        refreshCopyIcon();
-        if (copyTip_) copyTip_->hideFor(copy_);
-    });
-    connect(&themes_, &ThemeManager::themeChanged, this, &CaptureOcrView::refreshCopyIcon);
-    refreshCopyIcon();
+    copyFeedback_ = new CaptureTextHelpers::CopyFeedback(*this, themes_, *copy_);
+    connect(&themes_, &ThemeManager::themeChanged, this, &CaptureOcrView::refreshCompareIcon);
+    refreshCompareIcon();
     auto* row = new QHBoxLayout(controls_);
     row->setContentsMargins(4, 3, 4, 3);
     row->setSpacing(3);
@@ -228,7 +151,7 @@ bool CaptureOcrView::placeParagraphs(const QList<OcrTextBlock>& paragraphs)
         if (position.width() <= 0 || position.height() <= 0) continue;
         auto* editor = makeEditor(paragraph.text, "captureOcrParagraph");
         editors_.append(editor);
-        editor->setPalette(paragraphPalette(editor->palette(), original_, paragraph.bounds));
+        editor->setPalette(CaptureTextHelpers::sampleParagraphPalette(editor->palette(), original_, paragraph.bounds));
         editor->document()->setDocumentMargin(1);
         editor->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         editor->setGeometry(position);
@@ -281,7 +204,7 @@ void CaptureOcrView::showResult(const TextRecognition& result, const std::option
     connect(reflow_, &QTextEdit::textChanged, this, &CaptureOcrView::syncCopyAction);
     mode_->setText(QStringLiteral("文本重排"));
     mode_->setVisible(positioned);
-    if (positioned && CapturePreferences::load().ocrReflow) mode_->setChecked(true);
+    if (positioned && CapturePreferences::current().ocrReflow) mode_->setChecked(true);
     status_->hide();
     compare_->show();
     copy_->show();
@@ -300,6 +223,7 @@ void CaptureOcrView::setReflow(bool enabled)
 {
     mode_->setText(enabled ? QStringLiteral("原位显示") : QStringLiteral("文本重排"));
     dragStart_.reset();
+    if (compare_->isChecked()) compare_->setChecked(false);
     for (auto* editor : editors_) editor->setVisible(!enabled);
     reflow_->setVisible(enabled);
     placeControls();
@@ -319,17 +243,45 @@ std::optional<QString> CaptureOcrView::draft() const
 void CaptureOcrView::placeControls()
 {
     controls_->adjustSize();
-    const auto area = parentWidget()->rect();
+    auto* host = parentWidget();
+    if (!host) return;
+    const auto area = host->rect();
     const auto size = controls_->size();
     const int above = selection_.top() - controlsGap - size.height();
     const int below = selection_.bottom() + 1 + controlsGap;
-    const bool inside = status_->isHidden() && !showingReflow()
-        && selection_.width() >= 2 * size.width() && selection_.height() >= 2 * size.height();
-    const int x = qBound(area.left(), selection_.right() + 1 - size.width() - (inside ? controlsGap : 0),
-                         qMax(area.left(), area.width() - size.width()));
-    const int top = inside ? selection_.top() + controlsGap : above >= area.top() ? above : below;
-    const int y = qBound(area.top(), top, qMax(area.top(), area.height() - size.height()));
-    const QRect panel(QPoint(x, y), size);
+    const bool fitsAbove = above >= area.top();
+    const bool fitsBelow = below + size.height() <= area.bottom() + 1;
+
+    // When hosted inside a tight window such as a pinned image, float the OCR controls
+    // outside the window so they never cover the recognized text.
+    if (!fitsAbove && !fitsBelow) {
+        const QRect work = UiHelpers::screenWorkAreaFor(host);
+        if (!work.isEmpty() && (area.width() < work.width() || area.height() < work.height())) {
+            if (!controls_->isWindow()) {
+                controls_->setWindowFlags(Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint);
+                controls_->setAttribute(Qt::WA_ShowWithoutActivating);
+#ifdef Q_OS_MACOS
+                controls_->setAttribute(Qt::WA_MacAlwaysShowToolWindow);
+#endif
+            }
+            const QRect globalSelection(host->mapToGlobal(selection_.topLeft()), selection_.size());
+            const int gx = qBound(work.left(), globalSelection.right() + 1 - size.width(),
+                                  qMax(work.left(), work.right() + 1 - size.width()));
+            const int gAbove = globalSelection.top() - controlsGap - size.height();
+            const int gBelow = globalSelection.bottom() + 1 + controlsGap;
+            const int gy = gAbove >= work.top() ? gAbove
+                         : gBelow + size.height() <= work.bottom() + 1 ? gBelow
+                         : qBound(work.top(), gAbove, qMax(work.top(), work.bottom() + 1 - size.height()));
+            setGeometry(selection_);
+            result_->setGeometry(rect());
+            controls_->move(gx, gy);
+            controls_->show();
+            controls_->raise();
+            return;
+        }
+    }
+
+    const QRect panel = CaptureTextHelpers::placeSelectionControlsRect(*host, selection_, size, controlsGap);
     const auto bounds = panel.united(selection_);
     setGeometry(bounds);
     result_->setGeometry(selection_.translated(-bounds.topLeft()));
@@ -339,17 +291,18 @@ void CaptureOcrView::placeControls()
 
 void CaptureOcrView::setComparing(bool enabled)
 {
-    if (!enabled) {
-        if (auto* preview = preview_.data()) {
-            preview->hide();
-            preview->deleteLater();
-            preview_.clear();
-        }
-        return;
-    }
-    preview_ = new OriginalPreview(*parentWidget(), original_, selection_);
-    preview_->show();
-    preview_->raise();
+    if (enabled && dictPopover_) dictPopover_->hide();
+    if (status_->isHidden()) result_->setVisible(!enabled);
+    const QString label = enabled ? QStringLiteral("返回识别结果") : QStringLiteral("对比原图");
+    compare_->setAccessibleName(label);
+    compare_->setToolTip(label);
+    refreshCompareIcon();
+}
+
+void CaptureOcrView::refreshCompareIcon()
+{
+    const auto role = compare_->isChecked() ? ThemeManager::IconRole::Confirm : ThemeManager::IconRole::Toolbar;
+    compare_->setIcon(snowAirIcon(SnowAirIcon::Compare, 16, themes_.iconColor(role)));
 }
 
 CaptureOcrView::TextPoint CaptureOcrView::textPoint(QPoint global) const
@@ -405,36 +358,17 @@ void CaptureOcrView::syncCopyAction()
     copy_->setEnabled(showingReflow() ? !reflow_->toPlainText().isEmpty() : !editors_.isEmpty());
     copy_->setAccessibleName(selected ? QStringLiteral("复制选中文字") : QStringLiteral("复制全部文字"));
     copy_->setToolTip(copy_->accessibleName());
-    if (selected && CapturePreferences::load().dictionaryMode && parentWidget()) {
-        const QString term = selectedText().trimmed();
-        if (!term.isEmpty() && term.size() <= 48 && !term.contains(u'\n')) {
-            if (!dictPopover_) dictPopover_ = new DictPopover(parentWidget());
-            dictPopover_->lookup(term, selection_, parentWidget()->rect());
-        } else if (dictPopover_) {
-            dictPopover_->hide();
-        }
+    if (selected && CapturePreferences::current().dictionaryMode && parentWidget()) {
+        if (!dictPopover_) dictPopover_ = new DictPopover(parentWidget());
+        dictPopover_->lookup(selectedText(), selection_, parentWidget()->rect());
     } else if (dictPopover_) {
         dictPopover_->hide();
     }
 }
 
-void CaptureOcrView::refreshCopyIcon()
-{
-    const wchar_t glyph = copyConfirmed_ ? SnowAirIcon::CopyOk : SnowAirIcon::Copy;
-    const auto role = copyConfirmed_ ? ThemeManager::IconRole::Confirm : ThemeManager::IconRole::Toolbar;
-    copy_->setIcon(snowAirIcon(glyph, 16, themes_.iconColor(role)));
-}
-
 void CaptureOcrView::showCopyFeedback(bool selectionOnly)
 {
-    copyConfirmed_ = true;
-    refreshCopyIcon();
-    if (!copyTip_) {
-        copyTip_ = new FloatingTip(window());
-        copyTip_->setDelayMs(0);
-    }
-    copyTip_->showAbove(copy_, selectionOnly ? QStringLiteral("已复制选中文字") : QStringLiteral("已复制全部文字"));
-    copyResetTimer_->start();
+    copyFeedback_->trigger(selectionOnly ? QStringLiteral("已复制选中文字") : QStringLiteral("已复制全部文字"));
 }
 
 bool CaptureOcrView::copyText() const
@@ -512,19 +446,16 @@ void CaptureOcrView::enterEvent(QEnterEvent* event)
     QWidget::enterEvent(event);
 }
 
-void CaptureOcrView::leaveEvent(QEvent* event)
-{
-    if (status_->isHidden() && !showingReflow()) controls_->hide();
-    QWidget::leaveEvent(event);
-}
-
 void CaptureOcrView::hideEvent(QHideEvent* event)
 {
+    if (controls_ && controls_->isWindow()) controls_->hide();
+    {
+        const QSignalBlocker block(compare_);
+        compare_->setChecked(false);
+    }
     setComparing(false);
     if (dictPopover_) dictPopover_->hide();
-    if (copyTip_) copyTip_->hideFor();
-    if (copyResetTimer_) copyResetTimer_->stop();
-    copyConfirmed_ = false;
+    if (copyFeedback_) copyFeedback_->reset();
     scanning_.stop();
     QWidget::hideEvent(event);
 }

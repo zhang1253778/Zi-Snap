@@ -440,6 +440,204 @@ void CaptureAnnotation::paintWatermark(QPainter& painter, QRectF area) const
     painter.restore();
 }
 
+namespace {
+
+std::pair<QPointF, QPointF> unitAxis(QPointF start, QPointF end, qreal len)
+{
+    const QPointF dir = (end - start) / len;
+    return {dir, QPointF(-dir.y(), dir.x())};
+}
+
+void drawMeasuredTicks(QPainter& painter, QPointF start, QPointF end, QPointF perp, int size)
+{
+    const qreal tick = qMax<qreal>(7.0, size * 2.2);
+    painter.drawLine(start - perp * tick, start + perp * tick);
+    painter.drawLine(end - perp * tick, end + perp * tick);
+}
+
+void paintLineAnnotation(QPainter& painter, const CaptureAnnotation& a)
+{
+    switch (a.lineForm) {
+    case LineForm::Plain:
+        painter.drawLine(a.start, a.end);
+        break;
+    case LineForm::Dimension: {
+        const qreal len = QLineF(a.start, a.end).length();
+        if (len < 1.0) break;
+        const auto [dir, perp] = unitAxis(a.start, a.end, len);
+        painter.drawLine(a.start, a.end);
+        drawMeasuredTicks(painter, a.start, a.end, perp, a.size);
+        drawMeasuredLabel(painter, (a.start + a.end) * 0.5, QString::number(qRound(len)) + QStringLiteral(" px"), a.color, a.size);
+        break;
+    }
+    case LineForm::Bubble:
+    case LineForm::Burst:
+        painter.drawPath(a.areaPath());
+        break;
+    case LineForm::Angle: {
+        const qreal len = QLineF(a.start, a.end).length();
+        if (len < 1.0) break;
+        painter.drawLine(a.start, a.end);
+        QPen refPen = painter.pen();
+        refPen.setStyle(Qt::DashLine);
+        painter.setPen(refPen);
+        painter.drawLine(a.start, QPointF(a.start.x() + len, a.start.y()));
+        painter.setPen(QPen(a.color, a.size, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        const qreal arcR = qMin(len * 0.45, 36.0);
+        const qreal deg = std::atan2(-(a.end.y() - a.start.y()), a.end.x() - a.start.x()) * 180.0 / std::numbers::pi;
+        painter.drawArc(QRectF(a.start.x() - arcR, a.start.y() - arcR, arcR * 2, arcR * 2), 0, qRound(deg * 16.0));
+        const qreal midRad = (deg * 0.5) * std::numbers::pi / 180.0;
+        const QPointF labelPos = a.start + QPointF(std::cos(midRad), -std::sin(midRad)) * (arcR + 18.0);
+        drawMeasuredLabel(painter, labelPos, QString::number(qRound(qAbs(deg))) + QStringLiteral("°"), a.color, a.size);
+        break;
+    }
+    case LineForm::Wave:
+        painter.drawPath(wavePath(a.start, a.end, a.size));
+        break;
+    }
+}
+
+void paintArrowAnnotation(QPainter& painter, const CaptureAnnotation& a)
+{
+    const ArrowForm form = a.effectiveArrowForm();
+    const qreal len = QLineF(a.start, a.end).length();
+    if (len < 1.0) return;
+    if (form == ArrowForm::Big) {
+        const auto arrow = arrowGeometry(a.start, a.end, a.size, 5.2, 0.52);
+        if (arrow.head.isEmpty()) return;
+        const auto [dir, perp] = unitAxis(a.start, a.end, len);
+        const qreal startW = qMax<qreal>(1.0, a.size * 0.45);
+        const qreal endW = qMax<qreal>(a.size * 1.15, 4.0);
+        const QPolygonF body{
+            a.start + perp * startW, arrow.shaftEnd + perp * endW,
+            arrow.shaftEnd - perp * endW, a.start - perp * startW,
+        };
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(a.color);
+        painter.drawPolygon(body);
+        painter.drawPolygon(arrow.head);
+        return;
+    }
+    if (form == ArrowForm::Fun) {
+        const auto [dir, perp] = unitAxis(a.start, a.end, len);
+        const QPointF ctrl = (a.start + a.end) * 0.5 + perp * qMin(len * 0.22, 48.0);
+        QPainterPath curve(a.start);
+        curve.quadTo(ctrl, a.end);
+        painter.drawPath(curve);
+        const auto head = arrowGeometry(ctrl, a.end, a.size, 4.0, 0.52);
+        if (!head.head.isEmpty()) {
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(a.color);
+            painter.drawPolygon(head.head);
+        }
+        return;
+    }
+    if (form == ArrowForm::Annot) {
+        const auto fwd = arrowGeometry(a.start, a.end, a.size, 3.2, 0.42);
+        const auto rev = arrowGeometry(a.end, a.start, a.size, 3.2, 0.42);
+        if (fwd.head.isEmpty() || rev.head.isEmpty()) return;
+        const auto [dir, perp] = unitAxis(a.start, a.end, len);
+        painter.drawLine(rev.shaftEnd, fwd.shaftEnd);
+        drawMeasuredTicks(painter, a.start, a.end, perp, a.size);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(a.color);
+        painter.drawPolygon(fwd.head);
+        painter.drawPolygon(rev.head);
+        drawMeasuredLabel(painter, (a.start + a.end) * 0.5, QString::number(qRound(len)) + QStringLiteral(" px"), a.color, a.size);
+        return;
+    }
+    const bool both = form == ArrowForm::Double;
+    const auto arrow = arrowGeometry(a.start, a.end, a.size);
+    if (arrow.head.isEmpty()) return;
+    const auto reverse = both ? arrowGeometry(a.end, a.start, a.size) : ArrowGeometry{};
+    painter.drawLine(both ? reverse.shaftEnd : a.start, arrow.shaftEnd);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(a.color);
+    painter.drawPolygon(arrow.head);
+    if (both) painter.drawPolygon(reverse.head);
+}
+
+void paintPenAnnotation(QPainter& painter, const CaptureAnnotation& a)
+{
+    if (a.penForm == PenForm::Marker) {
+        QColor ink = a.color;
+        ink.setAlpha(qRound(255.0 * qBound(10, a.penOpacity, 100) / 100.0));
+        painter.setPen(QPen(ink, qMax(6.0, a.size * 2.2),
+                            a.penDashed ? Qt::DashLine : Qt::SolidLine,
+                            Qt::SquareCap, Qt::RoundJoin));
+        if (a.points.size() == 1) painter.drawPoint(a.points.front());
+        else painter.drawPolyline(a.points);
+    } else if (a.penForm == PenForm::Soft) {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(a.color);
+        painter.drawPath(softPenPath(a.points, a.size));
+    } else {
+        painter.setPen(QPen(a.color, a.size, a.penDashed ? Qt::DashLine : Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        if (a.points.size() == 1) painter.drawPoint(a.points.front());
+        else painter.drawPolyline(a.points);
+    }
+}
+
+void paintTextAnnotation(QPainter& painter, const CaptureAnnotation& a)
+{
+    QFont font = painter.font();
+    font.setPixelSize(a.size);
+    font.setBold(a.bold);
+    font.setItalic(a.italic);
+    painter.setFont(font);
+    const QFontMetricsF metrics(font, painter.device());
+    const QPointF baseline = a.start + QPointF(0, metrics.ascent());
+    if (a.textStroke.enabled && a.textStroke.width > 0) {
+        QPainterPath textPath;
+        textPath.addText(baseline, font, a.text);
+        painter.setPen(QPen(a.textStroke.color, a.textStroke.width * 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawPath(textPath);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(a.color);
+        painter.drawPath(textPath);
+    } else {
+        painter.drawText(baseline, a.text);
+    }
+}
+
+void paintNumberAnnotation(QPainter& painter, const CaptureAnnotation& a)
+{
+    const QRectF badge = circleAt(a.start, a.size);
+    if (a.effectiveNumberForm() == NumberForm::Emoji) {
+        QFont font = painter.font();
+        font.setPixelSize(qMax(12, qRound(a.size * 0.85)));
+        painter.setFont(font);
+        painter.setPen(a.color);
+        painter.drawText(badge, Qt::AlignCenter, a.numberEmoji.isEmpty() ? QStringLiteral("🤪") : a.numberEmoji);
+        return;
+    }
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(a.color);
+    painter.drawEllipse(badge);
+    QFont font = painter.font();
+    font.setBold(true);
+    const QString label = badgeText(a.number, a.effectiveNumberForm() == NumberForm::Letters);
+    font.setPixelSize(qMax(1, qRound(a.size * (label.size() > 2 ? 0.36 : 0.56))));
+    painter.setFont(font);
+    painter.setPen(a.color.lightness() >= 195 ? Qt::black : Qt::white);
+    painter.drawText(badge, Qt::AlignCenter, label);
+}
+
+void paintMosaicAnnotation(QPainter& painter, const CaptureAnnotation& a)
+{
+    const auto mask = a.mosaicPath();
+    if (a.mosaic.isNull()) {
+        painter.fillPath(mask, QColor(52, 199, 89, 89));
+    } else {
+        painter.setClipPath(mask, Qt::IntersectClip);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, a.blurred);
+        painter.drawImage(a.mosaicBounds(), a.mosaic);
+    }
+}
+
+} // namespace
+
 void CaptureAnnotation::paint(QPainter& painter) const
 {
     painter.save();
@@ -454,190 +652,12 @@ void CaptureAnnotation::paint(QPainter& painter) const
         if (filled) painter.setBrush(color);
         painter.drawPath(areaPath());
         break;
-    case AnnotationTool::Line: {
-        switch (lineForm) {
-        case LineForm::Plain:
-            painter.drawLine(start, end);
-            break;
-        case LineForm::Dimension: {
-            const QLineF line(start, end);
-            const qreal len = line.length();
-            if (len < 1.0) break;
-            const QPointF dir = (end - start) / len;
-            const QPointF perp(-dir.y(), dir.x());
-            const qreal tick = qMax<qreal>(7.0, size * 2.2);
-            painter.drawLine(start, end);
-            painter.drawLine(start - perp * tick, start + perp * tick);
-            painter.drawLine(end - perp * tick, end + perp * tick);
-            drawMeasuredLabel(painter, (start + end) * 0.5, QString::number(qRound(len)) + QStringLiteral(" px"), color, size);
-            break;
-        }
-        case LineForm::Bubble:
-        case LineForm::Burst:
-            painter.drawPath(areaPath());
-            break;
-        case LineForm::Angle: {
-            const QLineF ray(start, end);
-            const qreal len = ray.length();
-            if (len < 1.0) break;
-            const QPointF refEnd(start.x() + len, start.y());
-            painter.drawLine(start, end);
-            QPen refPen = painter.pen();
-            refPen.setStyle(Qt::DashLine);
-            painter.setPen(refPen);
-            painter.drawLine(start, refEnd);
-            painter.setPen(QPen(color, size, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-            const qreal arcR = qMin(len * 0.45, 36.0);
-            const qreal deg = std::atan2(-(end.y() - start.y()), end.x() - start.x()) * 180.0 / std::numbers::pi;
-            painter.drawArc(QRectF(start.x() - arcR, start.y() - arcR, arcR * 2, arcR * 2), 0, qRound(deg * 16.0));
-            const qreal midRad = (deg * 0.5) * std::numbers::pi / 180.0;
-            const QPointF labelPos = start + QPointF(std::cos(midRad), -std::sin(midRad)) * (arcR + 18.0);
-            drawMeasuredLabel(painter, labelPos, QString::number(qRound(qAbs(deg))) + QStringLiteral("°"), color, size);
-            break;
-        }
-        case LineForm::Wave:
-            painter.drawPath(wavePath(start, end, size));
-            break;
-        }
-        break;
-    }
-    case AnnotationTool::Arrow: {
-        const ArrowForm form = effectiveArrowForm();
-        const qreal len = QLineF(start, end).length();
-        if (len < 1.0) break;
-        if (form == ArrowForm::Big) {
-            const auto arrow = arrowGeometry(start, end, size, 5.2, 0.52);
-            if (arrow.head.isEmpty()) break;
-            const QPointF dir = (end - start) / len;
-            const QPointF perp(-dir.y(), dir.x());
-            const qreal startW = qMax<qreal>(1.0, size * 0.45);
-            const qreal endW = qMax<qreal>(size * 1.15, 4.0);
-            QPolygonF body{
-                start + perp * startW,
-                arrow.shaftEnd + perp * endW,
-                arrow.shaftEnd - perp * endW,
-                start - perp * startW,
-            };
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(color);
-            painter.drawPolygon(body);
-            painter.drawPolygon(arrow.head);
-        } else if (form == ArrowForm::Fun) {
-            const QPointF dir = (end - start) / len;
-            const QPointF perp(-dir.y(), dir.x());
-            const QPointF ctrl = (start + end) * 0.5 + perp * qMin(len * 0.22, 48.0);
-            QPainterPath curve(start);
-            curve.quadTo(ctrl, end);
-            painter.drawPath(curve);
-            const auto head = arrowGeometry(ctrl, end, size, 4.0, 0.52);
-            if (!head.head.isEmpty()) {
-                painter.setPen(Qt::NoPen);
-                painter.setBrush(color);
-                painter.drawPolygon(head.head);
-            }
-        } else if (form == ArrowForm::Annot) {
-            const auto fwd = arrowGeometry(start, end, size, 3.2, 0.42);
-            const auto rev = arrowGeometry(end, start, size, 3.2, 0.42);
-            if (fwd.head.isEmpty() || rev.head.isEmpty()) break;
-            const QPointF dir = (end - start) / len;
-            const QPointF perp(-dir.y(), dir.x());
-            const qreal tick = qMax<qreal>(7.0, size * 2.2);
-            painter.drawLine(rev.shaftEnd, fwd.shaftEnd);
-            painter.drawLine(start - perp * tick, start + perp * tick);
-            painter.drawLine(end - perp * tick, end + perp * tick);
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(color);
-            painter.drawPolygon(fwd.head);
-            painter.drawPolygon(rev.head);
-            drawMeasuredLabel(painter, (start + end) * 0.5, QString::number(qRound(len)) + QStringLiteral(" px"), color, size);
-        } else {
-            const bool both = form == ArrowForm::Double;
-            const auto arrow = arrowGeometry(start, end, size);
-            if (arrow.head.isEmpty()) break;
-            const auto reverse = both ? arrowGeometry(end, start, size) : ArrowGeometry{};
-            painter.drawLine(both ? reverse.shaftEnd : start, arrow.shaftEnd);
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(color);
-            painter.drawPolygon(arrow.head);
-            if (both) painter.drawPolygon(reverse.head);
-        }
-        break;
-    }
-    case AnnotationTool::Pen: {
-        if (penForm == PenForm::Marker) {
-            QColor ink = color;
-            ink.setAlpha(qRound(255.0 * qBound(10, penOpacity, 100) / 100.0));
-            painter.setPen(QPen(ink, qMax(6.0, size * 2.2),
-                                penDashed ? Qt::DashLine : Qt::SolidLine,
-                                Qt::SquareCap, Qt::RoundJoin));
-            if (points.size() == 1) painter.drawPoint(points.front());
-            else painter.drawPolyline(points);
-        } else if (penForm == PenForm::Soft) {
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(color);
-            painter.drawPath(softPenPath(points, size));
-        } else {
-            painter.setPen(QPen(color, size, penDashed ? Qt::DashLine : Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-            if (points.size() == 1) painter.drawPoint(points.front());
-            else painter.drawPolyline(points);
-        }
-        break;
-    }
-    case AnnotationTool::Text: {
-        QFont font = painter.font();
-        font.setPixelSize(size);
-        font.setBold(bold);
-        font.setItalic(italic);
-        painter.setFont(font);
-        const QFontMetricsF metrics(font, painter.device());
-        const QPointF baseline = start + QPointF(0, metrics.ascent());
-        if (textStroke.enabled && textStroke.width > 0) {
-            QPainterPath textPath;
-            textPath.addText(baseline, font, text);
-            painter.setPen(QPen(textStroke.color, textStroke.width * 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-            painter.setBrush(Qt::NoBrush);
-            painter.drawPath(textPath);
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(color);
-            painter.drawPath(textPath);
-        } else {
-            painter.drawText(baseline, text);
-        }
-        break;
-    }
-    case AnnotationTool::Number: {
-        const QRectF badge = circleAt(start, size);
-        if (effectiveNumberForm() == NumberForm::Emoji) {
-            QFont font = painter.font();
-            font.setPixelSize(qMax(12, qRound(size * 0.85)));
-            painter.setFont(font);
-            painter.setPen(color);
-            painter.drawText(badge, Qt::AlignCenter, numberEmoji.isEmpty() ? QStringLiteral("🤪") : numberEmoji);
-        } else {
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(color);
-            painter.drawEllipse(badge);
-            QFont font = painter.font();
-            font.setBold(true);
-            const QString label = badgeText(number, effectiveNumberForm() == NumberForm::Letters);
-            font.setPixelSize(qMax(1, qRound(size * (label.size() > 2 ? 0.36 : 0.56))));
-            painter.setFont(font);
-            painter.setPen(color.lightness() >= 195 ? Qt::black : Qt::white);
-            painter.drawText(badge, Qt::AlignCenter, label);
-        }
-        break;
-    }
-    case AnnotationTool::Mosaic: {
-        const auto mask = mosaicPath();
-        if (mosaic.isNull()) {
-            painter.fillPath(mask, QColor(52, 199, 89, 89));
-        } else {
-            painter.setClipPath(mask, Qt::IntersectClip);
-            painter.setRenderHint(QPainter::SmoothPixmapTransform, blurred);
-            painter.drawImage(mosaicBounds(), mosaic);
-        }
-        break;
-    }
+    case AnnotationTool::Line:      paintLineAnnotation(painter, *this); break;
+    case AnnotationTool::Arrow:     paintArrowAnnotation(painter, *this); break;
+    case AnnotationTool::Pen:       paintPenAnnotation(painter, *this); break;
+    case AnnotationTool::Text:      paintTextAnnotation(painter, *this); break;
+    case AnnotationTool::Number:    paintNumberAnnotation(painter, *this); break;
+    case AnnotationTool::Mosaic:    paintMosaicAnnotation(painter, *this); break;
     case AnnotationTool::Eraser:
     case AnnotationTool::Watermark:
     case AnnotationTool::Laser:

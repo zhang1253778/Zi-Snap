@@ -91,18 +91,7 @@ LongCaptureReviewWindow::~LongCaptureReviewWindow()
 bool LongCaptureReviewWindow::eventFilter(QObject* watched, QEvent* event)
 {
     if (watched != picture_) return QWidget::eventFilter(watched, event);
-    if (event->type() == QEvent::MouseButtonPress) {
-        const auto* mouse = static_cast<QMouseEvent*>(event);
-        return mouse->button() == Qt::LeftButton && canvas_->press(mouse->position());
-    }
-    if (event->type() == QEvent::MouseMove) {
-        return canvas_->move(static_cast<QMouseEvent*>(event)->position());
-    }
-    if (event->type() == QEvent::MouseButtonRelease) {
-        const auto* mouse = static_cast<QMouseEvent*>(event);
-        return mouse->button() == Qt::LeftButton && canvas_->release(mouse->position());
-    }
-    return false;
+    return canvas_->handleMouseEvent(event);
 }
 
 void LongCaptureReviewWindow::refresh()
@@ -149,13 +138,7 @@ void LongCaptureReviewWindow::copy()
 void LongCaptureReviewWindow::save()
 {
     if (document_.image().isNull() || (canvas_ && canvas_->dragging())) return;
-    auto* dialog = EditorImageFiles::imageSaveDialog(*this, QStringLiteral("保存图片"),
-        CapturePreferences::loadOutput(CaptureOutputKind::Screenshot));
-    connect(dialog, &QFileDialog::fileSelected, this, [this](const QString& path) {
-        const auto preferences = CapturePreferences::load();
-        const bool saved = ExportService::saveImage(path, renderedImage(), preferences,
-                                                    {.cornerRadius = preferences.screenshotCornerRadius});
+    EditorImageFiles::saveImage(*this, [this] { return renderedImage(); }, true, [this](bool saved) {
         status_->setText(saved ? QStringLiteral("图片已保存") : QStringLiteral("无法保存图片"));
     });
-    dialog->open();
 }

@@ -33,7 +33,6 @@ public:
                                           bool screenshotTools);
     void openFor(QWidget* anchor, const QList<Entry>& entries, const QRect& workArea);
     void scheduleHide();
-    void cancelHide();
     QWidget* anchorWidget() const { return anchor_; }
 
 signals:
@@ -56,11 +55,11 @@ public:
     enum class Palette { Compact, Extended };
 
     static QIcon swatchIcon(const QColor& color, const QColor& ringColor = {});
+    static QIcon rainbowIcon(int size = 24, bool circular = false);
 
     explicit ColorPopover(QWidget* parent = nullptr, QString dialogTitle = QStringLiteral("选择标注颜色"));
 
     void openFor(QWidget* anchor, const QColor& current, const QRect& workArea, Palette palette = Palette::Compact);
-    QColor currentColor() const { return current_; }
 
 signals:
     void colorPicked(const QColor& color);
@@ -88,6 +87,7 @@ public:
         WmAngle,
         Emoji,
         BoardOpacity,
+        PinOpacity,
     };
 
     explicit NestedPropPopover(QWidget* parent = nullptr);

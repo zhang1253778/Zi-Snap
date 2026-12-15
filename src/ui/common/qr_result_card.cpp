@@ -1,7 +1,9 @@
 #include "qr_result_card.h"
 
+#include "common/popover_bubble.h"
 #include "imaging/export_service.h"
 #include "theme/snowair_icons.h"
+#include "theme/theme_manager.h"
 
 #include <QComboBox>
 #include <QDesktopServices>
@@ -148,16 +150,13 @@ void QrResultCard::placeAt(const QRect& anchor)
     layout()->setContentsMargins(bubblePadding, bubblePadding, bubblePadding, bubblePadding + tipSize);
     adjustSize();
 
-    const int center = anchor.x() + anchor.width() / 2;
-    const int x = qBound(area.x(), center - width() / 2, area.x() + area.width() - width());
-    const int above = anchor.top() - anchorGap - height();
-    const int below = anchor.y() + anchor.height() + anchorGap;
-    tipBelow_ = above >= area.top();
-    tipX_ = qBound(bubbleRadius + tipSize, center - x, width() - bubbleRadius - tipSize);
+    const auto placed = PopoverBubble::computePlacement(area, anchor, size(), anchorGap, false);
+    tipBelow_ = placed.tipDown;
+    tipX_ = qBound(bubbleRadius + tipSize, qRound(placed.caretX), width() - bubbleRadius - tipSize);
     if (!tipBelow_) {
         layout()->setContentsMargins(bubblePadding, bubblePadding + tipSize, bubblePadding, bubblePadding);
     }
-    move(x, qBound(area.y(), tipBelow_ ? above : below, qMax(area.y(), area.y() + area.height() - height())));
+    move(placed.position);
     show();
     raise();
     update();
@@ -166,8 +165,8 @@ void QrResultCard::placeAt(const QRect& anchor)
 void QrResultCard::refreshIcons()
 {
     const auto foreground = palette().color(QPalette::WindowText);
-    copy_->setIcon(snowAirIcon(L'\ue647', 18, foreground));
-    open_->setIcon(snowAirIcon(L'\ue67e', 18, foreground));
+    copy_->setIcon(snowAirIcon(SnowAirIcon::Copy, 18, foreground));
+    open_->setIcon(snowAirIcon(SnowAirIcon::ClipLink, 18, foreground));
 }
 
 void QrResultCard::changeEvent(QEvent* event)
@@ -203,9 +202,10 @@ void QrResultCard::paintEvent(QPaintEvent* event)
     }
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
-    auto fill = palette().color(QPalette::Base);
+    const auto tokens = ThemeManager::resolvedTokens(*this);
+    auto fill = tokens.card;
     fill.setAlpha(236);
-    auto border = palette().color(QPalette::WindowText);
+    auto border = tokens.foreground;
     border.setAlpha(48);
     painter.setBrush(fill);
     painter.setPen(QPen(border));

@@ -276,16 +276,16 @@ private slots:
         const QRectF region(120, 110, 170, 120);
         overlay_->selectRegion(region);
         auto* shadow = overlay_->findChild<QToolButton*>(QStringLiteral("captureShadowToggle"));
-        auto* swatch = overlay_->findChild<QToolButton*>(QStringLiteral("captureShadowColor"));
-        QVERIFY(shadow && swatch && !shadow->isChecked() && !swatch->isVisible());
+        QVERIFY(shadow && !shadow->isChecked());
+        QVERIFY(!overlay_->findChild<QToolButton*>(QStringLiteral("captureShadowColor")));
         const auto edge = [&] {
             const auto view = overlay_->grab();
-            return view.toImage().pixelColor(QPoint(118, 175) * view.devicePixelRatio()).lightness();
+            return view.toImage().pixelColor(QPoint(118, 175) * view.devicePixelRatio());
         };
-        const int bare = edge();
+        const QColor bare = edge();
         QTest::mouseClick(shadow, Qt::LeftButton);
-        QVERIFY(swatch->isVisible());
-        QVERIFY(edge() < bare);
+        const QColor enabledEdge = edge();
+        QVERIFY(enabledEdge != bare && enabledEdge.blue() > enabledEdge.red());
         QTest::mouseClick(shadow, Qt::LeftButton);
         QCOMPARE(edge(), bare);
         QTest::mouseClick(shadow, Qt::LeftButton);
@@ -310,18 +310,33 @@ private slots:
         overlay_->selectRegion(region);
         QTRY_VERIFY(overlay_->isActiveWindow());
         const auto toggle = [&] { return overlay_->findChild<QToolButton*>(QStringLiteral("captureShadowToggle")); };
-        const auto swatch = [&] { return overlay_->findChild<QToolButton*>(QStringLiteral("captureShadowColor")); };
         const auto preview = [&] {
             const auto view = overlay_->grab();
             return view.toImage().pixelColor(QPoint(118, 175) * view.devicePixelRatio());
         };
-        QVERIFY(toggle() && !toggle()->isChecked() && swatch() && !swatch()->isVisible());
+        QVERIFY(toggle() && !toggle()->isChecked());
+        QVERIFY(!overlay_->findChild<QToolButton*>(QStringLiteral("captureShadowColor")));
+
+        // Hovering or right-clicking while shadow is disabled does not open the palette or clear the selection.
+        QEnterEvent enter(QPointF(8, 8), QPointF(8, 8), QPointF(toggle()->mapToGlobal(QPoint(8, 8))));
+        QApplication::sendEvent(toggle(), &enter);
+        QTest::mouseClick(toggle(), Qt::RightButton);
+        QVERIFY(!overlay_->findChild<PopoverBubble*>(QStringLiteral("captureShadowColorPopover")));
+        QVERIFY(toggle()->isVisible());
+
+        // Enabling shadow allows hovering to reveal the color palette and leaving to auto-hide it.
         QTest::mouseClick(toggle(), Qt::LeftButton);
         const auto blackShadow = preview();
-        QVERIFY(swatch()->isVisible());
-        QTest::mouseClick(swatch(), Qt::LeftButton);
+        QApplication::sendEvent(toggle(), &enter);
         auto* palette = overlay_->findChild<PopoverBubble*>(QStringLiteral("captureShadowColorPopover"));
         QVERIFY(palette && palette->isVisible());
+        QEvent leave(QEvent::Leave);
+        QApplication::sendEvent(toggle(), &leave);
+        QTRY_VERIFY(!palette->isVisible());
+
+        // Right-clicking the enabled shadow button opens the palette pinned without dismissing the selection.
+        QTest::mouseClick(toggle(), Qt::RightButton);
+        QVERIFY(palette->isVisible());
         const QColor blue("#1677ff");
         QStringList choices;
         QToolButton* blueButton = nullptr;
@@ -340,11 +355,11 @@ private slots:
         const auto blueShadow = preview();
         QVERIFY(blueShadow != blackShadow && blueShadow.blue() > blueShadow.red());
 
-        QTest::mouseClick(swatch(), Qt::LeftButton);
+        QTest::mouseClick(toggle(), Qt::RightButton);
         QVERIFY(palette->isVisible());
         QTest::keyClick(overlay_, Qt::Key_Escape);
         QVERIFY(overlay_ && !palette->isVisible());
-        QTest::mouseClick(swatch(), Qt::LeftButton);
+        QTest::mouseClick(toggle(), Qt::RightButton);
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         auto* custom = palette->findChild<QToolButton*>(QStringLiteral("customColorButton"));
         QVERIFY(custom && custom->isVisible());
@@ -365,7 +380,8 @@ private slots:
 
         showOverlay(image);
         overlay_->selectRegion(region);
-        QVERIFY(toggle()->isChecked() && swatch()->isVisible());
+        QVERIFY(toggle()->isChecked());
+        QVERIFY(!overlay_->findChild<QToolButton*>(QStringLiteral("captureShadowColor")));
         QCOMPARE(preview(), customShadow);
         QTest::mouseClick(toggle(), Qt::LeftButton);
         QCOMPARE(CapturePreferences::loadScreenshotShadow(), (Shadow{false, remembered.color}));
@@ -374,7 +390,7 @@ private slots:
 
         showOverlay(image);
         overlay_->selectRegion(region);
-        QVERIFY(!toggle()->isChecked() && !swatch()->isVisible());
+        QVERIFY(!toggle()->isChecked());
         QTest::mouseClick(toggle(), Qt::LeftButton);
         QCOMPARE(preview(), customShadow);
         clickTool(QStringLiteral("复制图片"));

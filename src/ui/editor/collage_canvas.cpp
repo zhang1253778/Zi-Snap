@@ -1,6 +1,7 @@
 #include "collage_canvas.h"
 
 #include "annotation/annotation_canvas.h"
+#include "common/ui_helpers.h"
 #include "imaging/coordinate_mapper.h"
 #include "theme/theme_manager.h"
 
@@ -86,24 +87,16 @@ void CollageWorkspace::Canvas::wheelEvent(QWheelEvent* event)
     if (motion_ || marquee_ || panAnchor_) return;
     const auto local = event->position();
     const auto anchor = toCanvas(local);
-    const qreal steps = event->angleDelta().y() ? event->angleDelta().y() / 120.0 : event->pixelDelta().y() / 40.0;
+    const qreal steps = UiHelpers::wheelSteps(*event);
     zoom_ = qBound(0.25, zoom_ * std::pow(1.15, steps), 8.0);
     pan_ += local - mapping().map(anchor);
     update();
     event->accept();
 }
 
-void CollageWorkspace::Canvas::paintEvent(QPaintEvent* event)
+void CollageWorkspace::Canvas::paintGrid(QPainter& painter, const QColor& lineColor) const
 {
-    QFrame::paintEvent(event);
-    QPainter painter(this);
-    painter.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
-    const auto tokens = ThemeManager::active()
-        ? ThemeManager::active()->tokens()
-        : ThemeManager::tokensFor(palette().color(QPalette::Window).lightness() < 128
-                                      ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light);
-    // SnowAir 40px panning crosshair (+) dot grid
-    painter.setPen(QPen(tokens.editorGridLine, 1.0));
+    painter.setPen(QPen(lineColor, 1.0));
     constexpr int gridStep = 40;
     const int offX = ((qRound(pan_.x()) % gridStep) + gridStep) % gridStep;
     const int offY = ((qRound(pan_.y()) % gridStep) + gridStep) % gridStep;
@@ -113,41 +106,44 @@ void CollageWorkspace::Canvas::paintEvent(QPaintEvent* event)
             painter.drawLine(gx, gy - 2, gx, gy + 2);
         }
     }
+}
 
+void CollageWorkspace::Canvas::paintArtboard(QPainter& painter, const QTransform& transform, const QRectF& board,
+                                             const QColor& boardHint, const QColor& boardEdge)
+{
     const auto& document = workspace_.document_;
-    const auto transform = mapping();
-    const auto board = transform.mapRect(QRectF(document.canvasRect()));
     const bool transparentBg = document.properties().background.alpha() == 0;
     painter.save();
     painter.setClipRect(board);
-    if (!transparentBg) {
-        painter.fillRect(board, palette().color(QPalette::Base));
-    }
+    if (!transparentBg) painter.fillRect(board, palette().color(QPalette::Base));
     painter.setTransform(transform, true);
     document.paint(painter);
     painter.restore();
     if (transparentBg) {
-        QPen dashPen(tokens.editorBoardHint, 1.0, Qt::CustomDashLine);
+        QPen dashPen(boardHint, 1.0, Qt::CustomDashLine);
         dashPen.setDashPattern({4.0, 3.0});
         painter.setPen(dashPen);
         painter.setBrush(Qt::NoBrush);
         painter.drawRect(board.adjusted(0.5, 0.5, -0.5, -0.5));
     } else {
-        painter.setPen(QPen(tokens.editorBoardEdge, 1.0));
+        painter.setPen(QPen(boardEdge, 1.0));
         painter.setBrush(Qt::NoBrush);
         painter.drawRect(board.adjusted(-0.5, -0.5, 0.5, 0.5));
     }
-
     if (workspace_.annotationCanvas_) {
         syncAnnotationViewport();
         workspace_.annotationCanvas_->paint(painter);
     }
-
     if (!workspace_.hasImages()) {
         painter.setPen(palette().color(QPalette::PlaceholderText));
         painter.drawText(board, Qt::AlignCenter, QStringLiteral("将图片拖到画布"));
     }
-    const QColor accent("#34c759");
+}
+
+void CollageWorkspace::Canvas::paintSelectionAndGuides(QPainter& painter, const QTransform& transform, const QRectF& board,
+                                                       const QColor& accent, const QColor& snapGuide) const
+{
+    const auto& document = workspace_.document_;
     for (const auto id : workspace_.selected_) {
         const QRectF r = transform.mapRect(document.layer(id).bounds).adjusted(0.5, 0.5, -0.5, -0.5);
         painter.setPen(QPen(accent, 1.5));
@@ -164,7 +160,7 @@ void CollageWorkspace::Canvas::paintEvent(QPaintEvent* event)
     }
     if (motion_ && moved_ && workspace_.selected_.size() == 1) {
         const QRectF active = transform.mapRect(document.layer(*workspace_.selected_.cbegin()).bounds);
-        painter.setPen(QPen(tokens.editorSnapGuide, 1.0));
+        painter.setPen(QPen(snapGuide, 1.0));
         constexpr qreal tol = 6.0;
         if (qAbs(active.center().x() - board.center().x()) <= tol) {
             painter.drawLine(QPointF(board.center().x(), 0), QPointF(board.center().x(), height()));
@@ -180,20 +176,21 @@ void CollageWorkspace::Canvas::paintEvent(QPaintEvent* event)
         painter.setPen(QPen(accent, 1));
         painter.drawRect(*marquee_);
     }
-    // SnowAir top-right zoom percentage pill
-    const QString zoomText = QStringLiteral("%1%").arg(qRound(zoom_ * 100));
-    auto zf = font();
-    zf.setPixelSize(12);
-    painter.setFont(zf);
-    const QFontMetrics zfm(zf);
-    const int zw = zfm.horizontalAdvance(zoomText) + 14;
-    const int zh = zfm.height() + 6;
-    const QRectF zpill(width() - 12 - zw, 12, zw, zh);
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(QColor(0, 0, 0, 117));
-    painter.drawRoundedRect(zpill, zh * 0.5, zh * 0.5);
-    painter.setPen(Qt::white);
-    painter.drawText(zpill, Qt::AlignCenter, zoomText);
+}
+
+void CollageWorkspace::Canvas::paintEvent(QPaintEvent* event)
+{
+    QFrame::paintEvent(event);
+    QPainter painter(this);
+    painter.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+    const auto tokens = ThemeManager::resolvedTokens(*this);
+    paintGrid(painter, tokens.editorGridLine);
+    const auto transform = mapping();
+    const auto board = transform.mapRect(QRectF(workspace_.document_.canvasRect()));
+    paintArtboard(painter, transform, board, tokens.editorBoardHint, tokens.editorBoardEdge);
+    paintSelectionAndGuides(painter, transform, board, tokens.accent, tokens.editorSnapGuide);
+    UiHelpers::paintStatusPill(painter, font(), QStringLiteral("%1%").arg(qRound(zoom_ * 100)),
+                               rect(), Qt::AlignRight | Qt::AlignTop, 12);
 }
 
 void CollageWorkspace::Canvas::mousePressEvent(QMouseEvent* event)

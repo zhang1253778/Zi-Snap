@@ -1,5 +1,6 @@
 #include "history_preview_popup.h"
 
+#include "common/ui_helpers.h"
 #include "config/capture_preferences.h"
 #include "history_entry_card.h"
 
@@ -51,7 +52,7 @@ HistoryPreviewPopup::HistoryPreviewPopup(QWidget* parent)
 
 void HistoryPreviewPopup::schedule(QWidget& anchor, SavedCapture media, std::optional<ClipboardHistoryEntry> clipboard)
 {
-    if (!CapturePreferences::load().historyHoverPreview) return;
+    if (!CapturePreferences::current().historyHoverPreview) return;
     if (media.kind == CaptureOutputKind::Recording) return;
     clear();
     hovered_ = &anchor;
@@ -80,7 +81,7 @@ void HistoryPreviewPopup::load()
     const auto anchor = hovered_;
     if (!anchor) return;
     const auto request = request_;
-    const auto area = anchor->screen()->availableGeometry();
+    const auto area = UiHelpers::screenWorkAreaFor(anchor);
     const QSize limit = QSize(460, 340).boundedTo(area.size() - QSize(32, 32));
     const auto clip = clipboard_;
     const auto showText = [this, clip, area, limit](const QWidget& target) {

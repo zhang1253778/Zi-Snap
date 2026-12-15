@@ -128,7 +128,7 @@ ImageEditorWindow::ImageEditorWindow(ImageEditDocument document)
     rotate_ = make(*transform, QStringLiteral("旋转 90°"), [this] { edit([this] { return document_.rotateClockwise(); }); });
     flip_ = make(*transform, QStringLiteral("水平翻转"), [this] { edit([this] { return document_.flipHorizontally(); }); });
     undo_ = make(*annotationTools, QStringLiteral("撤销"), &ImageEditorWindow::undo);
-    EditorChrome::icon(*undo_, L'\ue63f');
+    EditorChrome::icon(*undo_, SnowAirIcon::Undo);
     section(QStringLiteral("识别"));
     ocr_ = make(*right, QStringLiteral("OCR 文字识别"), [this] {
         auto image = renderedImage();
@@ -217,20 +217,7 @@ bool ImageEditorWindow::eventFilter(QObject* watched, QEvent* event)
         refreshImageView();
     }
     if (watched != picture_) return QWidget::eventFilter(watched, event);
-    if (!cropping_) {
-        if (event->type() == QEvent::MouseButtonPress) {
-            const auto* mouse = static_cast<QMouseEvent*>(event);
-            return mouse->button() == Qt::LeftButton && canvas_->press(mouse->position());
-        }
-        if (event->type() == QEvent::MouseMove) {
-            return canvas_->move(static_cast<QMouseEvent*>(event)->position());
-        }
-        if (event->type() == QEvent::MouseButtonRelease) {
-            const auto* mouse = static_cast<QMouseEvent*>(event);
-            return mouse->button() == Qt::LeftButton && canvas_->release(mouse->position());
-        }
-        return false;
-    }
+    if (!cropping_) return canvas_->handleMouseEvent(event);
     if (event->type() == QEvent::MouseButtonPress) {
         const auto* mouse = static_cast<QMouseEvent*>(event);
         if (mouse->button() != Qt::LeftButton) return false;
@@ -346,26 +333,18 @@ void ImageEditorWindow::chooseFile(bool save)
     const bool hasImage = collage ? collage_->hasImages() : !document_.image().isNull() && !(canvas_ && canvas_->dragging());
     if (save && !hasImage) return;
     if (save) {
-        auto* dialog = EditorImageFiles::imageSaveDialog(*this, QStringLiteral("保存图片"),
-            CapturePreferences::loadOutput(CaptureOutputKind::Screenshot));
-        connect(dialog, &QFileDialog::fileSelected, this,
-            [this, collage](const QString& path) {
-                const auto preferences = CapturePreferences::load();
-                auto image = collage ? collage_->renderedImage() : renderedImage();
-                const bool saved = ExportService::saveImage(path, std::move(image), preferences,
-                                                            {.cornerRadius = collage ? 0 : preferences.screenshotCornerRadius});
+        EditorImageFiles::saveImage(
+            *this,
+            [this, collage] { return collage ? collage_->renderedImage() : renderedImage(); },
+            !collage,
+            [this, collage](bool saved) {
                 const auto message = saved ? QStringLiteral("图片已保存") : QStringLiteral("无法保存图片");
                 if (collage) collage_->showStatus(message);
                 else status_->setText(message);
             });
-        dialog->open();
         return;
     }
-    auto* dialog = new QFileDialog(this, QStringLiteral("打开图片"), screenshotDirectory());
-    dialog->setAttribute(Qt::WA_DeleteOnClose);
-    dialog->setNameFilter(ImageIO::openFilter());
-    dialog->setFileMode(QFileDialog::ExistingFile);
-    connect(dialog, &QFileDialog::fileSelected, this, [this](const QString& path) {
+    EditorImageFiles::chooseSingle(*this, QStringLiteral("打开图片"), [this](const QString& path) {
         auto image = ImageIO::read(path);
         if (image.isNull()) {
             status_->setText(QStringLiteral("无法打开图片"));
@@ -376,5 +355,4 @@ void ImageEditorWindow::chooseFile(bool save)
         setCropping(false);
         refresh();
     });
-    dialog->open();
 }

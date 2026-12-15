@@ -1,5 +1,7 @@
 #pragma once
 
+#include "config/capture_preferences.h"
+
 #include <QClipboard>
 #include <QCoreApplication>
 #include <QGuiApplication>
@@ -25,6 +27,7 @@ protected:
     void resetCoreTestState()
     {
         QSettings().clear();
+        CapturePreferences::invalidateCache();
         QGuiApplication::clipboard()->setText(kClipboardBeforeExport);
     }
 

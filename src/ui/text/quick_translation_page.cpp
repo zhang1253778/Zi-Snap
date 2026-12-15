@@ -93,7 +93,7 @@ QuickTranslationPage::QuickTranslationPage(ThemeManager& themes, std::function<v
     swap_->setToolTip(QStringLiteral("交换语言"));
     swap_->setAccessibleName(swap_->toolTip());
     swap_->setFixedSize(32, 32);
-    themes_.bindIcon(swap_, L'\ue664', 18);
+    themes_.bindIcon(swap_, SnowAirIcon::Swap, 18);
     languages->addWidget(source_);
     languages->addWidget(swap_);
     languages->addWidget(target_);
@@ -101,7 +101,7 @@ QuickTranslationPage::QuickTranslationPage(ThemeManager& themes, std::function<v
     auto* settings = new QPushButton(QStringLiteral("设置"));
     settings->setObjectName(QStringLiteral("quickTranslationSettings"));
     settings->setAccessibleName(QStringLiteral("翻译服务设置"));
-    themes_.bindIcon(settings, L'\ue64c', 16, ThemeManager::IconRole::Secondary);
+    themes_.bindIcon(settings, SnowAirIcon::Function, 16, ThemeManager::IconRole::Secondary);
     languages->addWidget(settings);
     layout->addLayout(languages);
 
@@ -179,7 +179,7 @@ void QuickTranslationPage::focusInput()
 void QuickTranslationPage::showEvent(QShowEvent* event)
 {
     QWidget::showEvent(event);
-    if (!busy_ && CapturePreferences::load().quickTranslateNewSession) {
+    if (!busy_ && CapturePreferences::current().quickTranslateNewSession) {
         while (auto* item = messages_->takeAt(0)) {
             delete item->widget();
             delete item;

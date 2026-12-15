@@ -3,14 +3,17 @@
 #include "config/history_tags.h"
 #include "imaging/image_io.h"
 #include "recording_thumbnail.h"
-#include "settings/settings_controls.h"
 #include "theme/theme_manager.h"
 
 #include <QContextMenuEvent>
 #include <QDate>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
@@ -19,9 +22,83 @@
 #include <QToolButton>
 #include <QVBoxLayout>
 
+#include <functional>
 #include <utility>
 
 namespace {
+
+QPushButton* historyTagButton(const QStringList& tags, int textWidth)
+{
+    auto* edit = new QPushButton;
+    edit->setObjectName(QStringLiteral("historyEditTags"));
+    edit->setFixedHeight(22);
+    const auto summary = tags.join(QStringLiteral(" · "));
+    auto caption = edit->fontMetrics().elidedText(summary, Qt::ElideRight, textWidth);
+    edit->setText(tags.isEmpty() ? QStringLiteral("＋ 标签") : caption.replace(u'&', QStringLiteral("&&")));
+    edit->setAccessibleName(QStringLiteral("编辑标签"));
+    edit->setAccessibleDescription(summary);
+    edit->setToolTip(QStringLiteral("添加或删除标签"));
+    return edit;
+}
+
+void editHistoryTags(QWidget& owner, const QStringList& initial, std::function<bool(const QStringList&)> persist)
+{
+    auto* dialog = new QDialog(&owner);
+    dialog->setObjectName(QStringLiteral("historyTagEditor"));
+    dialog->setWindowTitle(QStringLiteral("编辑标签"));
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->resize(360, 280);
+    auto* layout = new QVBoxLayout(dialog);
+    auto* field = new QHBoxLayout;
+    auto* input = new QLineEdit;
+    input->setObjectName(QStringLiteral("historyNewTag"));
+    input->setPlaceholderText(QStringLiteral("输入新标签"));
+    input->setAccessibleName(input->placeholderText());
+    field->addWidget(input, 1);
+    auto* add = new QPushButton(QStringLiteral("添加"));
+    field->addWidget(add);
+    layout->addLayout(field);
+
+    auto* tags = new QListWidget;
+    tags->setObjectName(QStringLiteral("historyDraftTags"));
+    tags->setAccessibleName(QStringLiteral("当前标签"));
+    tags->addItems(initial);
+    layout->addWidget(tags, 1);
+    auto* buttons = new QDialogButtonBox;
+    auto* remove = buttons->addButton(QStringLiteral("删除选中标签"), QDialogButtonBox::ActionRole);
+    remove->setObjectName(QStringLiteral("historyRemoveTag"));
+    auto* cancel = buttons->addButton(QStringLiteral("取消"), QDialogButtonBox::RejectRole);
+    auto* save = buttons->addButton(QStringLiteral("保存"), QDialogButtonBox::AcceptRole);
+    save->setObjectName(QStringLiteral("historySaveTags"));
+    for (auto* button : {add, remove, cancel, save}) button->setAutoDefault(false);
+    remove->setEnabled(false);
+    layout->addWidget(buttons);
+    auto* error = new QLabel(QStringLiteral("无法保存标签"));
+    error->hide();
+    layout->addWidget(error);
+
+    const auto addTag = [input, tags] {
+        const auto tag = input->text().trimmed();
+        if (!tag.isEmpty() && tags->findItems(tag, Qt::MatchFixedString).isEmpty()) tags->addItem(tag);
+        input->clear();
+        input->setFocus();
+    };
+    QObject::connect(add, &QPushButton::clicked, dialog, addTag);
+    QObject::connect(input, &QLineEdit::returnPressed, dialog, addTag);
+    QObject::connect(tags, &QListWidget::currentRowChanged, dialog, [remove](int row) { remove->setEnabled(row >= 0); });
+    QObject::connect(remove, &QPushButton::clicked, dialog, [tags] { delete tags->takeItem(tags->currentRow()); });
+    QObject::connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, dialog, [dialog, tags, addTag, error, persist = std::move(persist)] {
+        addTag();
+        QStringList draft;
+        for (int row = 0; row < tags->count(); ++row) draft.append(tags->item(row)->text());
+        if (persist(draft)) dialog->accept();
+        else error->show();
+    });
+    dialog->open();
+    add->setDefault(true);
+    input->setFocus();
+}
 
 class ColorSwatch final : public QLabel
 {
@@ -125,7 +202,7 @@ CaptureHistoryPage::Card::Card(CaptureHistoryPage& page, Entry entry)
         timestamp->setToolTip(stamp);
         heading->addWidget(timestamp);
         heading->addStretch();
-        auto* copy = addButton(*heading, Action::Copy, QStringLiteral("复制到剪贴板"), "historyRestoreClipboard", L'\ue647');
+        auto* copy = addButton(*heading, Action::Copy, QStringLiteral("复制到剪贴板"), "historyRestoreClipboard", 0);
         copy->setText(QStringLiteral("复制"));
         copy->setToolButtonStyle(Qt::ToolButtonTextOnly);
         copy->setFixedSize(43, 23);
@@ -177,13 +254,13 @@ CaptureHistoryPage::Card::Card(CaptureHistoryPage& page, Entry entry)
     tagRow->addStretch();
     if (entry_.clipboard) {
         if (entry_.clipboard->hasFiles()) {
-            addButton(*tagRow, Action::Folder, QStringLiteral("打开所在目录"), "historyOpenClipboardFolder", L'\ue61c');
+            addButton(*tagRow, Action::Folder, QStringLiteral("打开所在目录"), "historyOpenClipboardFolder", SnowAirIcon::Folder);
         } else if (!entry_.clipboard->webUrl().isEmpty()) {
-            addButton(*tagRow, Action::Open, QStringLiteral("打开链接"), "historyOpenLink", L'\ue67e');
+            addButton(*tagRow, Action::Open, QStringLiteral("打开链接"), "historyOpenLink", SnowAirIcon::ClipLink);
         }
-        addButton(*tagRow, Action::Preview, QStringLiteral("查看详情"), "historyClipboardDetails", L'\ue675');
+        addButton(*tagRow, Action::Preview, QStringLiteral("查看详情"), "historyClipboardDetails", SnowAirIcon::ImageBackground);
     }
-    addButton(*tagRow, Action::Remove, QStringLiteral("删除记录"), "historyRemove", L'\ue65b');
+    addButton(*tagRow, Action::Remove, QStringLiteral("删除记录"), "historyRemove", SnowAirIcon::Remove);
     layout->addLayout(tagRow);
     connect(edit, &QPushButton::clicked, &page_, [&page, path = entry_.media.path,
                                                  tags = entry_.media.tags, clip = entry_.clipboard.has_value()] {
@@ -266,7 +343,7 @@ QToolButton* CaptureHistoryPage::Card::addButton(QHBoxLayout& controls, Action a
     button->setToolTip(title);
     button->setFixedSize(27, 27);
     button->setIconSize(QSize(17, 17));
-    page_.themes_.bindIcon(button, glyph, 17, ThemeManager::IconRole::Secondary);
+    if (glyph != 0) page_.themes_.bindIcon(button, glyph, 17, ThemeManager::IconRole::Secondary);
     controls.addWidget(button);
     const auto delivery = action == Action::Remove && entry_.clipboard ? Qt::QueuedConnection : Qt::AutoConnection;
     connect(button, &QToolButton::clicked, this, [this, action, button] { page_.runAction(entry_, action, *button); }, delivery);
@@ -287,12 +364,12 @@ void CaptureHistoryPage::Card::addMediaActions(QVBoxLayout& layout)
     }
     footer->addStretch();
     if (recording) {
-        addButton(*footer, Action::Open, QStringLiteral("打开视频"), "historyOpenRecording", L'\ue646');
-        addButton(*footer, Action::Folder, QStringLiteral("打开所在目录"), "historyOpenRecordingFolder", L'\ue61c');
+        addButton(*footer, Action::Open, QStringLiteral("打开视频"), "historyOpenRecording", SnowAirIcon::Play);
+        addButton(*footer, Action::Folder, QStringLiteral("打开所在目录"), "historyOpenRecordingFolder", SnowAirIcon::Folder);
     } else {
-        addButton(*footer, Action::Copy, QStringLiteral("复制图片"), "historyCopy", L'\ue647');
-        addButton(*footer, Action::Pin, QStringLiteral("贴图"), "historyPin", L'\ue612');
-        addButton(*footer, Action::Open, QStringLiteral("打开图片"), "historyOpen", L'\ue675');
+        addButton(*footer, Action::Copy, QStringLiteral("复制图片"), "historyCopy", SnowAirIcon::Copy);
+        addButton(*footer, Action::Pin, QStringLiteral("贴图"), "historyPin", SnowAirIcon::Pin);
+        addButton(*footer, Action::Open, QStringLiteral("打开图片"), "historyOpen", SnowAirIcon::ImageBackground);
     }
     layout.addLayout(footer);
 }

@@ -6,6 +6,7 @@
 #include <QObject>
 
 class QApplication;
+class QWidget;
 
 class ThemeManager final : public QObject
 {
@@ -55,9 +56,6 @@ public:
         QColor editorBoardHint;
         QColor editorBoardEdge;
         QColor editorFloatBg;
-        QColor editorFloatHover;
-        QColor editorFloatCard;
-        QColor editorDivider;
         QColor editorCardLine;
         QColor editorTrackBg;
         QColor editorInputBg;
@@ -81,6 +79,7 @@ public:
     ~ThemeManager() override;
     static ThemeManager* active();
     static Tokens tokensFor(Qt::ColorScheme scheme, const CaptureToolbar::Appearance& toolbar = {});
+    static Tokens resolvedTokens(const QWidget& widget);
 
     void setPreference(Qt::ColorScheme preference);
     void setToolbarAppearance(const CaptureToolbar::Appearance& appearance);
@@ -98,6 +97,19 @@ public:
         const auto refresh = [this, control, glyph, size, role] {
             control->setIcon(snowAirIcon(glyph, size, iconColor(role)));
         };
+        connect(this, &ThemeManager::themeChanged, control, refresh);
+        refresh();
+    }
+
+    template <typename Control>
+    void bindToggleIcon(Control* control, wchar_t glyph, int size,
+                        IconRole inactiveRole = IconRole::Toolbar,
+                        IconRole activeRole = IconRole::Active)
+    {
+        const auto refresh = [this, control, glyph, size, inactiveRole, activeRole] {
+            control->setIcon(snowAirIcon(glyph, size, iconColor(control->isChecked() ? activeRole : inactiveRole)));
+        };
+        connect(control, &Control::toggled, control, [refresh](bool) { refresh(); });
         connect(this, &ThemeManager::themeChanged, control, refresh);
         refresh();
     }

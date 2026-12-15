@@ -10,7 +10,126 @@
 #include <QtMath>
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <utility>
+#include <vector>
+
+namespace {
+
+std::array<int, 3> gaussianBoxRadii(qreal sigma)
+{
+    const qreal wIdeal = std::sqrt((12.0 * sigma * sigma) / 3.0 + 1.0);
+    int wl = int(std::floor(wIdeal));
+    if (wl % 2 == 0) --wl;
+    wl = qMax(1, wl);
+    const int wu = wl + 2;
+    const qreal mIdeal = (12.0 * sigma * sigma - 3.0 * wl * wl - 12.0 * wl - 9.0) / (-4.0 * wl - 4.0);
+    const int m = qBound(0, qRound(mIdeal), 3);
+    return {
+        ((0 < m ? wl : wu) - 1) / 2,
+        ((1 < m ? wl : wu) - 1) / 2,
+        ((2 < m ? wl : wu) - 1) / 2,
+    };
+}
+
+void boxBlurHorizontal(const QImage& src, QImage& dst, int radius)
+{
+    const int w = src.width();
+    const int h = src.height();
+    const int div = 2 * radius + 1;
+    const int half = div / 2;
+    for (int y = 0; y < h; ++y) {
+        const uchar* s = src.constScanLine(y);
+        uchar* d = dst.scanLine(y);
+        std::array<int, 4> sum{0, 0, 0, 0};
+        for (int c = 0; c < 4; ++c) sum[c] = int(s[c]) * (radius + 1);
+        for (int i = 1; i <= radius; ++i) {
+            const int sx = qMin(i, w - 1) * 4;
+            for (int c = 0; c < 4; ++c) sum[c] += int(s[sx + c]);
+        }
+        for (int x = 0; x < w; ++x) {
+            const int dx = x * 4;
+            for (int c = 0; c < 4; ++c) d[dx + c] = uchar((sum[c] + half) / div);
+            const int addX = qMin(x + radius + 1, w - 1) * 4;
+            const int subX = qMax(x - radius, 0) * 4;
+            for (int c = 0; c < 4; ++c) sum[c] += int(s[addX + c]) - int(s[subX + c]);
+        }
+    }
+}
+
+void boxBlurVertical(const QImage& src, QImage& dst, int radius)
+{
+    const int w = src.width();
+    const int h = src.height();
+    const int div = 2 * radius + 1;
+    const int half = div / 2;
+    std::vector<const uchar*> sRows(static_cast<size_t>(h));
+    std::vector<uchar*> dRows(static_cast<size_t>(h));
+    for (int y = 0; y < h; ++y) {
+        sRows[size_t(y)] = src.constScanLine(y);
+        dRows[size_t(y)] = dst.scanLine(y);
+    }
+    for (int x = 0; x < w; ++x) {
+        const int off = x * 4;
+        std::array<int, 4> sum{0, 0, 0, 0};
+        for (int c = 0; c < 4; ++c) sum[c] = int(sRows[0][off + c]) * (radius + 1);
+        for (int i = 1; i <= radius; ++i) {
+            const uchar* row = sRows[size_t(qMin(i, h - 1))];
+            for (int c = 0; c < 4; ++c) sum[c] += int(row[off + c]);
+        }
+        for (int y = 0; y < h; ++y) {
+            uchar* out = dRows[size_t(y)];
+            for (int c = 0; c < 4; ++c) out[off + c] = uchar((sum[c] + half) / div);
+            const uchar* addRow = sRows[size_t(qMin(y + radius + 1, h - 1))];
+            const uchar* subRow = sRows[size_t(qMax(y - radius, 0))];
+            for (int c = 0; c < 4; ++c) sum[c] += int(addRow[off + c]) - int(subRow[off + c]);
+        }
+    }
+}
+
+QImage gaussianBlur(QImage source, qreal sigma, int* appliedDownscale = nullptr)
+{
+    if (appliedDownscale) *appliedDownscale = 1;
+    if (source.isNull() || sigma <= 0.3 || (source.width() < 2 && source.height() < 2)) return source;
+
+    int factor = 1;
+    if (sigma > 12.0 && source.width() >= 32 && source.height() >= 32) factor = 4;
+    else if (sigma > 4.0 && source.width() >= 16 && source.height() >= 16) factor = 2;
+    if (factor > 1) {
+        source = source.scaled(qMax(1, source.width() / factor), qMax(1, source.height() / factor),
+                               Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        sigma /= factor;
+    }
+    if (appliedDownscale) *appliedDownscale = factor;
+
+    QImage current = source.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    QImage scratch(current.size(), QImage::Format_ARGB32_Premultiplied);
+    for (const int radius : gaussianBoxRadii(sigma)) {
+        if (radius <= 0) continue;
+        boxBlurHorizontal(current, scratch, radius);
+        boxBlurVertical(scratch, current, radius);
+    }
+    return current;
+}
+
+QImage sampleTransformedArea(const QImage& baseImage, QRectF imageBounds, QRectF area,
+                             const QTransform& placement, QImage::Format format)
+{
+    const QRectF pixels(baseImage.rect());
+    const auto toPixels = CoordinateMapper::between(imageBounds, pixels);
+    const auto extent = toPixels.mapRect(area).size().toSize().expandedTo(QSize(1, 1));
+    QImage sample(extent, format);
+    sample.fill(Qt::black);
+    QPainter painter(&sample);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    const auto intoSample = CoordinateMapper::between(area, QRectF(sample.rect()));
+    painter.setWorldTransform(toPixels.inverted() * placement.inverted() * intoSample);
+    painter.drawImage(pixels, baseImage);
+    return sample;
+}
+
+} // namespace
 
 void AnnotationDocument::setGeometry(QRectF imageBounds, QRectF clip)
 {
@@ -107,24 +226,45 @@ void AnnotationDocument::end(QPointF position, const QImage& baseImage)
 bool AnnotationDocument::sampleMosaic(CaptureAnnotation& annotation, const QImage& baseImage) const
 {
     const auto area = annotation.mosaicBounds();
+    const auto blockSize = annotation.points.isEmpty() ? annotation.size : annotation.mosaicBlockSize;
+
+    if (annotation.blurred) {
+        const qreal dprScale = (area.width() > 0 && imageBounds_.width() > 0)
+            ? qMax<qreal>(1.0, baseImage.width() / imageBounds_.width()) : 1.0;
+        const qreal sigma = qBound<qreal>(1.5, blockSize * 0.45 * dprScale, 48.0);
+        if (annotation.placement.isIdentity() && imageBounds_.contains(area)) {
+            const auto source = CoordinateMapper::toImagePixels(area, imageBounds_, baseImage.size());
+            if (source.isEmpty()) return false;
+            const int pad = qCeil(sigma * 2.0);
+            const QRect padded = source.adjusted(-pad, -pad, pad, pad).intersected(baseImage.rect());
+            int factor = 1;
+            QImage blurred = gaussianBlur(baseImage.copy(padded), sigma, &factor);
+            if (padded != source && !blurred.isNull()) {
+                const QRect rel = source.translated(-padded.topLeft());
+                const QRect scaledCrop(
+                    qBound(0, qRound(rel.x() / qreal(factor)), qMax(0, blurred.width() - 1)),
+                    qBound(0, qRound(rel.y() / qreal(factor)), qMax(0, blurred.height() - 1)),
+                    qMax(1, qRound(rel.width() / qreal(factor))),
+                    qMax(1, qRound(rel.height() / qreal(factor))));
+                blurred = blurred.copy(scaledCrop.intersected(blurred.rect()));
+            }
+            annotation.mosaic = std::move(blurred);
+            return !annotation.mosaic.isNull();
+        }
+        QImage sample = sampleTransformedArea(baseImage, imageBounds_, area, annotation.placement,
+                                              QImage::Format_ARGB32_Premultiplied);
+        annotation.mosaic = gaussianBlur(std::move(sample), sigma);
+        return !annotation.mosaic.isNull();
+    }
+
     QImage sample;
     if (annotation.placement.isIdentity() && imageBounds_.contains(area)) {
         const auto source = CoordinateMapper::toImagePixels(area, imageBounds_, baseImage.size());
         if (source.isEmpty()) return false;
         sample = baseImage.copy(source);
     } else {
-        const QRectF pixels(baseImage.rect());
-        const auto toPixels = CoordinateMapper::between(imageBounds_, pixels);
-        const auto extent = toPixels.mapRect(area).size().toSize().expandedTo(QSize(1, 1));
-        sample = QImage(extent, QImage::Format_RGB32);
-        sample.fill(Qt::black);
-        QPainter painter(&sample);
-        painter.setRenderHint(QPainter::SmoothPixmapTransform);
-        const auto intoSample = CoordinateMapper::between(area, QRectF(sample.rect()));
-        painter.setWorldTransform(toPixels.inverted() * annotation.placement.inverted() * intoSample);
-        painter.drawImage(pixels, baseImage);
+        sample = sampleTransformedArea(baseImage, imageBounds_, area, annotation.placement, QImage::Format_RGB32);
     }
-    const auto blockSize = annotation.points.isEmpty() ? annotation.size : annotation.mosaicBlockSize;
     const QSize blocks(qBound(1, qCeil(area.width() / blockSize), sample.width()),
                        qBound(1, qCeil(area.height() / blockSize), sample.height()));
     annotation.mosaic = sample.scaled(blocks, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
@@ -475,33 +615,33 @@ void AnnotationDocument::finishEdit(bool commit)
 
 bool AnnotationDocument::setAnnotationSize(qsizetype index, int size)
 {
-    if (annotations_.at(index).size == size) return false;
-    record({.type = Step::Edit, .snapshots = snapshot({index})});
-    annotations_[index].size = size;
-    return true;
+    return updateAnnotationField(index, &CaptureAnnotation::size, size);
 }
 
 bool AnnotationDocument::setAnnotationColor(qsizetype index, const QColor& color)
 {
-    if (annotations_.at(index).color == color) return false;
-    record({.type = Step::Edit, .snapshots = snapshot({index})});
-    annotations_[index].color = color;
-    return true;
+    return updateAnnotationField(index, &CaptureAnnotation::color, color);
 }
 
 bool AnnotationDocument::setAnnotationBold(qsizetype index, bool bold)
 {
-    if (annotations_.at(index).bold == bold) return false;
-    record({.type = Step::Edit, .snapshots = snapshot({index})});
-    annotations_[index].bold = bold;
-    return true;
+    return updateAnnotationField(index, &CaptureAnnotation::bold, bold);
 }
 
 bool AnnotationDocument::setAnnotationItalic(qsizetype index, bool italic)
 {
-    if (annotations_.at(index).italic == italic) return false;
+    return updateAnnotationField(index, &CaptureAnnotation::italic, italic);
+}
+
+bool AnnotationDocument::setAnnotationBlurred(qsizetype index, bool blurred, const QImage& baseImage)
+{
+    const auto& current = annotations_.at(index);
+    if (current.tool != AnnotationTool::Mosaic || current.blurred == blurred) return false;
+    auto updated = current;
+    updated.blurred = blurred;
+    if (!sampleMosaic(updated, baseImage)) return false;
     record({.type = Step::Edit, .snapshots = snapshot({index})});
-    annotations_[index].italic = italic;
+    annotations_[index] = std::move(updated);
     return true;
 }
 

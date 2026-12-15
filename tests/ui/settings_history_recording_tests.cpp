@@ -1588,8 +1588,8 @@ private slots:
             static_cast<QDialog*>(dialog)->done(QDialog::Accepted);
         });
         QTest::mouseClick(finish, Qt::LeftButton);
-        QCOMPARE(finish->accessibleName(), QStringLiteral("重试或另存为"));
-        QVERIFY(finish->isEnabled());
+        QTRY_COMPARE(finish->accessibleName(), QStringLiteral("重试或另存为"));
+        QTRY_VERIFY(finish->isEnabled());
 
         QTimer::singleShot(0, session, [&] { session->findChild<QMessageBox*>()->reject(); });
         QApplication::closeAllWindows();

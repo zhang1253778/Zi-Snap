@@ -306,6 +306,189 @@ private slots:
         QVERIFY(truncated.resize(224));
         QVERIFY(readMjpegAviThumbnail(path, QSize(48, 32)).isNull());
     }
+    void stitchesScrollingContentWithStaticSidebarAndMovingScrollbar()
+    {
+        constexpr int frameW = 200;
+        constexpr int frameH = 120;
+        constexpr int docH = 216;
+        QImage content(136, docH, QImage::Format_RGB32);
+        QRandomGenerator random(42);
+        for (int y = 0; y < docH; ++y) {
+            auto* line = reinterpret_cast<QRgb*>(content.scanLine(y));
+            const int band = (y / 12) % 3;
+            for (int x = 0; x < content.width(); ++x) {
+                const int v = int(random.bounded(40, 210));
+                line[x] = band == 0 ? qRgb(v, v, v) : (band == 1 ? qRgb(v, v / 2, 200) : qRgb(60, v, 140));
+            }
+        }
+
+        const auto makeFrame = [&](int scrollY, int thumbY) {
+            QImage frame(frameW, frameH, QImage::Format_RGB32);
+            frame.fill(QColor(245, 245, 245));
+            QPainter p(&frame);
+            // Fixed left navigation sidebar (48 px wide)
+            p.fillRect(0, 0, 48, frameH, QColor(36, 42, 54));
+            for (int y = 10; y < frameH; y += 22) p.fillRect(8, y, 32, 8, QColor(120, 130, 150));
+            // Scrolling main content pane (136 px wide)
+            p.drawImage(48, 0, content, 0, scrollY, content.width(), frameH);
+            // Right scrollbar track + independently moving thumb (16 px wide)
+            p.fillRect(184, 0, 16, frameH, QColor(230, 230, 230));
+            p.fillRect(187, thumbY, 10, 26, QColor(90, 90, 90));
+            return frame;
+        };
+
+        LongImage stitcher;
+        QCOMPARE(stitcher.append(makeFrame(0, 4)), LongImage::Append::Added);
+        QCOMPARE(stitcher.append(makeFrame(48, 12)), LongImage::Append::Added);
+        QCOMPARE(stitcher.append(makeFrame(96, 20)), LongImage::Append::Added);
+        const QImage stitched = stitcher.image();
+        QCOMPARE(stitched.size(), QSize(frameW, docH));
+        // Verify scrolling pane pixels match the source document cleanly across seams.
+        QCOMPARE(stitched.pixelColor(90, 15), content.pixelColor(42, 15));
+        QCOMPARE(stitched.pixelColor(90, 140), content.pixelColor(42, 140));
+        QCOMPARE(stitched.pixelColor(90, 205), content.pixelColor(42, 205));
+
+        // Pure vertical stripes (zero vertical contrast) must be rejected rather than false-matching shift=1.
+        QImage stripesA(120, 100, QImage::Format_RGB32);
+        QImage stripesB(120, 100, QImage::Format_RGB32);
+        for (int y = 0; y < 100; ++y) {
+            for (int x = 0; x < 120; ++x) {
+                stripesA.setPixelColor(x, y, (x / 10) % 2 ? Qt::black : Qt::white);
+                stripesB.setPixelColor(x, y, ((x + 5) / 10) % 2 ? Qt::black : Qt::white);
+            }
+        }
+        LongImage stripeStitcher;
+        QCOMPARE(stripeStitcher.append(stripesA), LongImage::Append::Added);
+        QCOMPARE(stripeStitcher.append(stripesB), LongImage::Append::NoOverlap);
+    }
+    void savesRecordingAsynchronouslyAndDrivesNativeStream()
+    {
+        using Controller = CaptureSessionController;
+        using State = Controller::State;
+        const QRectF display(0, 0, 160, 120);
+        const QRectF region(10, 15, 80, 60);
+        QImage screen(160, 120, QImage::Format_RGB32);
+        screen.fill(Qt::green);
+
+        struct NativeStub final : public VideoRecording
+        {
+            int nativeStarts = 0;
+            int nativeStops = 0;
+            QList<qint64> nativeSegments;
+            int streamFrames = 0;
+            QStringList asyncAttempts;
+            VideoRecording::NativeStreamConfig lastConfig;
+
+            bool add(const QImage&, qint64) override { ++streamFrames; return true; }
+            bool save(const QString& path) override { asyncAttempts.append(path); return path == QStringLiteral("ok.mp4"); }
+            int frames() const override { return streamFrames; }
+            QString formatName() const override { return QStringLiteral("MP4"); }
+            QString suffix() const override { return QStringLiteral("mp4"); }
+            bool supportsNativeStream() const override { return true; }
+            void startNativeStream(const NativeStreamConfig& config, QObject&, std::function<void(bool)> completed) override
+            {
+                lastConfig = config;
+                ++nativeStarts;
+                completed(true);
+            }
+            void beginNativeSegment(qint64 timestampMs) override
+            {
+                nativeSegments.append(timestampMs);
+                ++streamFrames;
+            }
+            void stopNativeStream() override { ++nativeStops; }
+        };
+
+        NativeStub* rawStub = nullptr;
+        int requestedFps = 0;
+        qint64 now = 1000;
+        std::function<void(ScreenCapture)> captureReady;
+        Controller session(Controller::Mode::Recording, region, display, 60, {
+            .capture = [&](QObject&, auto completed) { captureReady = std::move(completed); },
+            .controlsOverlap = [] { return false; },
+            .createRecording = [&](RecordingFormat, QSize, int fps, bool, bool) {
+                requestedFps = fps;
+                auto stub = std::make_unique<NativeStub>();
+                rawStub = stub.get();
+                return stub;
+            },
+            .nowMs = [&] { return now; },
+        });
+
+        session.start({RecordingFormat::Mp4, false, false});
+        QVERIFY(captureReady);
+        std::exchange(captureReady, {})({.image = screen});
+        QCOMPARE(requestedFps, 60);
+        QVERIFY(rawStub != nullptr);
+        QCOMPARE(rawStub->nativeStarts, 1);
+        QCOMPARE(rawStub->lastConfig.region, region);
+        QCOMPARE(rawStub->nativeSegments, QList<qint64>{0});
+        QCOMPARE(session.state(), State::Capturing);
+        QVERIFY(session.hasContent());
+
+        now = 1500;
+        session.prepareRecordingExport();
+        QCOMPARE(rawStub->nativeStops, 1);
+        QCOMPARE(session.state(), State::ReadyToExport);
+
+        bool firstResult = true;
+        bool firstDone = false;
+        session.saveRecordingAsync(QStringLiteral("bad.mp4"), [&](bool ok) {
+            firstResult = ok;
+            firstDone = true;
+        });
+        QCOMPARE(session.state(), State::Exporting);
+        QTRY_VERIFY(firstDone);
+        QVERIFY(!firstResult);
+        QCOMPARE(session.state(), State::ExportFailed);
+        QVERIFY(session.hasContent());
+
+        bool secondResult = false;
+        bool secondDone = false;
+        session.saveRecordingAsync(QStringLiteral("ok.mp4"), [&](bool ok) {
+            secondResult = ok;
+            secondDone = true;
+        });
+        QCOMPARE(session.state(), State::Exporting);
+        QTRY_VERIFY(secondDone);
+        QVERIFY(secondResult);
+        QCOMPARE(session.state(), State::Finished);
+        QVERIFY(!session.hasContent());
+    }
+    void encodesGifAndAviAsynchronouslyOnBackgroundWorker()
+    {
+        QImage first(64, 48, QImage::Format_RGB32);
+        first.fill(Qt::green);
+        QImage second(64, 48, QImage::Format_RGB32);
+        second.fill(Qt::blue);
+
+        const auto gifPath = temp_.filePath(QStringLiteral("async.gif"));
+        auto gif = RecordingBackends::gif(first.size(), 10);
+        QVERIFY(gif->add(first, 0));
+        QVERIFY(gif->add(second, 200));
+        QCOMPARE(gif->frames(), 2);
+        bool gifOk = false;
+        bool gifDone = false;
+        gif->saveAsync(gifPath, *this, [&](bool ok) { gifOk = ok; gifDone = true; });
+        QTRY_VERIFY(gifDone);
+        QVERIFY(gifOk);
+        QImageReader gifReader(gifPath);
+        QCOMPARE(gifReader.imageCount(), 2);
+        QCOMPARE(gifReader.read().pixelColor(10, 10), QColor(Qt::green));
+        QCOMPARE(gifReader.read().pixelColor(10, 10), QColor(Qt::blue));
+
+        const auto aviPath = temp_.filePath(QStringLiteral("async.avi"));
+        auto avi = RecordingBackends::avi(first.size(), 6);
+        QVERIFY(avi->add(first, 0));
+        QVERIFY(avi->add(second, 200));
+        QCOMPARE(avi->frames(), 2);
+        bool aviOk = false;
+        bool aviDone = false;
+        avi->saveAsync(aviPath, *this, [&](bool ok) { aviOk = ok; aviDone = true; });
+        QTRY_VERIFY(aviDone);
+        QVERIFY(aviOk);
+        QVERIFY(QFileInfo(aviPath).size() > 224);
+    }
 };
 
 } // namespace

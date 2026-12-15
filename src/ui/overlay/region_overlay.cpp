@@ -8,21 +8,18 @@
 #include "text/capture_ocr_view.h"
 #include "text/capture_translation_view.h"
 #include "overlay/capture_toolbar_widgets.h"
-#include "editor/editor_image_files.h"
 #include "common/floating_tip.h"
 #include "overlay/pixel_magnifier.h"
 #include "common/popover_bubble.h"
 #include "common/prop_slider.h"
 #include "common/qr_result_card.h"
+#include "settings/settings_controls.h"
 
 #include <QCloseEvent>
 #include <QCursor>
-#include <QFileDialog>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QKeyEvent>
-#include <QLabel>
-#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -44,9 +41,6 @@ namespace {
 
 constexpr qreal minimumDrag = 3;
 constexpr qreal edgeGrip = 6;
-constexpr int toolbarGap = 4;
-constexpr int toolbarInset = 15;
-constexpr int qrBadgeSize = 36;
 
 } // namespace
 
@@ -81,6 +75,27 @@ RegionOverlay::RegionOverlay(ThemeManager& themes, QScreen& screen, QImage image
     connect(&hoverProbe_, &QFutureWatcher<QRectF>::finished, this, &RegionOverlay::applyHoverElement);
     updateHover(QCursor::pos() - geometry().topLeft());
 
+    setupCanvasAndPopovers();
+    setupToolbar();
+    setupShortcuts();
+    if (demo_) {
+        selectRegion(rect());
+        if (preferences_.demoDefaultTool == 0) {
+            canvas_->setTool(AnnotationTool::Laser);
+        } else if (preferences_.demoDefaultTool == 1) {
+            canvas_->setTool(AnnotationTool::Pen);
+        }
+        if (preferences_.demoEdgeBehavior == 1) {
+            toolbar_->installEventFilter(this);
+            demoEdgeAnim_ = new QPropertyAnimation(toolbar_, "pos", this);
+            demoEdgeAnim_->setDuration(180);
+            demoEdgeAnim_->setEasingCurve(QEasingCurve::OutCubic);
+        }
+    }
+}
+
+void RegionOverlay::setupCanvasAndPopovers()
+{
     toolbar_->setAccessibleName(QStringLiteral("截图工具条"));
     toolbarLayout_ = CaptureToolbarWidgets::initialize(*toolbar_);
     canvas_ = new AnnotationCanvas(*this, screenImage_, annotations_, *annotationOptions_, !demo_, &preferences_.initialTools);
@@ -94,10 +109,10 @@ RegionOverlay::RegionOverlay(ThemeManager& themes, QScreen& screen, QImage image
         connect(toolPicker_, &ToolPickerPopover::entrySelected, this, [this](const QString& id) {
             if (const auto* tool = CaptureToolbar::find(id); tool && tool->annotation) {
                 const auto slot = tool->parentSlot.value_or(tool->id);
-                auto* button = static_cast<QToolButton*>(toolbarItems_.value(slot));
+                auto* button = qobject_cast<QToolButton*>(toolbarItems_.value(slot));
                 auto* action = canvas_->drawingAction(*tool->annotation);
-                if (button->defaultAction() != action) {
-                    button->removeAction(button->defaultAction());
+                if (button && action && button->defaultAction() != action) {
+                    if (auto* prev = button->defaultAction()) button->removeAction(prev);
                     button->setDefaultAction(action);
                     button->setAccessibleName(tool->name);
                 }
@@ -120,6 +135,10 @@ RegionOverlay::RegionOverlay(ThemeManager& themes, QScreen& screen, QImage image
         qrCard_ = new QrResultCard(this, QrResultCard::Presentation::Bubble);
         connect(&qrScanner_, &QrCodeService::resultsReady, this, &RegionOverlay::showQrResults);
     }
+}
+
+void RegionOverlay::setupToolbar()
+{
     using CaptureToolbar::Item;
     const auto addTool = [this](Item item, auto action, const QString& demoName) {
         auto* button = addToolbarButton(item);
@@ -150,10 +169,11 @@ RegionOverlay::RegionOverlay(ThemeManager& themes, QScreen& screen, QImage image
         case Item::Cancel:
             addTool(item, [this] {
                 if (!demo_ && preferences_.cancelConfirmDialog && annotations_.hasVisibleAnnotations()) {
-                    const auto answer = QMessageBox::question(this, QStringLiteral("取消截图"),
-                        QStringLiteral("当前截图包含未保存的标注，确定放弃吗？"),
-                        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-                    if (answer != QMessageBox::Yes) return;
+                    if (!showConfirmDialog(*this, QStringLiteral("取消截图"),
+                                           QStringLiteral("当前截图包含未保存的标注，确定放弃吗？"),
+                                           QStringLiteral("放弃"), QStringLiteral("继续编辑"), true)) {
+                        return;
+                    }
                 }
                 close();
             }, QStringLiteral("退出演示画布"));
@@ -162,69 +182,66 @@ RegionOverlay::RegionOverlay(ThemeManager& themes, QScreen& screen, QImage image
         default: break;
         }
     }
-    if (demo_) {
-        const auto addDemoToggle = [this](const char* objectName, const QString& title, wchar_t glyph) {
-            auto* btn = new QToolButton(toolbar_);
-            btn->setObjectName(QString::fromLatin1(objectName));
-            btn->setCheckable(true);
-            btn->setAccessibleName(title);
-            btn->setToolTip(title);
-            btn->setCursor(Qt::PointingHandCursor);
-            themes_.bindIcon(btn, glyph, themes_.toolbarIconSize());
-            btn->setFixedSize(themes_.toolbarButtonSize(), themes_.toolbarButtonSize());
-            btn->setIconSize(QSize(themes_.toolbarIconSize(), themes_.toolbarIconSize()));
-            if (floatingTip_) floatingTip_->bind(btn, [btn] { return btn->accessibleName(); });
-            return btn;
-        };
-        demoLaser_ = addDemoToggle("demoLaser", QStringLiteral("激光笔"), L'\ue619');
-        connect(demoLaser_, &QToolButton::clicked, this, [this](bool checked) {
-            canvas_->setTool(checked ? std::optional(AnnotationTool::Laser) : std::nullopt);
-        });
-        demoBoardButton_ = addDemoToggle("demoBoard", QStringLiteral("白板 / 黑板"), L'\ue696');
-        demoBoard_ = preferences_.whiteboard;
-        demoBoardButton_->setChecked(demoBoard_);
-        connect(demoBoardButton_, &QToolButton::clicked, this, [this](bool checked) {
-            demoBoard_ = checked;
-            if (!demoBoard_) {
-                if (demoBoardPopover_) demoBoardPopover_->closePopover();
-            } else {
-                if (!demoBoardPopover_) demoBoardPopover_ = new NestedPropPopover(this);
-                demoBoardPopover_->openSlider(NestedPropPopover::Kind::BoardOpacity, demoBoardButton_,
-                                              toolbarWorkArea(), 20, 100, demoBoardOpacity_,
-                                              QStringLiteral("%"), [this](int opacity) {
-                    demoBoardOpacity_ = opacity;
-                    update();
-                });
-            }
-            update();
-        });
-        demoThrough_ = addDemoToggle("demoMouseThrough", QStringLiteral("鼠标穿透"), L'\ue634');
-        connect(demoThrough_, &QToolButton::toggled, this, [this](bool checked) {
-            demoMouseThrough_ = checked;
-            setWindowMouseThrough(*this, checked);
-            update();
-        });
-        // Insert demo controls right before the divider / Save button
-        int insertAt = qMax(0, toolbarLayout_->count() - 4);
-        toolbarLayout_->insertWidget(insertAt++, demoLaser_, 0, Qt::AlignVCenter);
-        toolbarLayout_->insertWidget(insertAt++, demoBoardButton_, 0, Qt::AlignVCenter);
-        toolbarLayout_->insertWidget(insertAt++, demoThrough_, 0, Qt::AlignVCenter);
-    }
+    if (demo_) setupDemoControls();
     addToolbarChrome();
     toolbar_->hide();
+}
 
+void RegionOverlay::setupDemoControls()
+{
+    const auto addDemoToggle = [this](const char* objectName, const QString& title, wchar_t glyph) {
+        auto* btn = new QToolButton(toolbar_);
+        btn->setObjectName(QString::fromLatin1(objectName));
+        btn->setCheckable(true);
+        btn->setAccessibleName(title);
+        btn->setToolTip(title);
+        btn->setCursor(Qt::PointingHandCursor);
+        themes_.bindIcon(btn, glyph, themes_.toolbarIconSize());
+        btn->setFixedSize(themes_.toolbarButtonSize(), themes_.toolbarButtonSize());
+        btn->setIconSize(QSize(themes_.toolbarIconSize(), themes_.toolbarIconSize()));
+        if (floatingTip_) floatingTip_->bind(btn, [btn] { return btn->accessibleName(); });
+        return btn;
+    };
+    demoLaser_ = addDemoToggle("demoLaser", QStringLiteral("激光笔"), SnowAirIcon::FadePen);
+    connect(demoLaser_, &QToolButton::clicked, this, [this](bool checked) {
+        canvas_->setTool(checked ? std::optional(AnnotationTool::Laser) : std::nullopt);
+    });
+    demoBoardButton_ = addDemoToggle("demoBoard", QStringLiteral("白板 / 黑板"), SnowAirIcon::Artboard);
+    demoBoard_ = preferences_.whiteboard;
+    demoBoardButton_->setChecked(demoBoard_);
+    connect(demoBoardButton_, &QToolButton::clicked, this, [this](bool checked) {
+        demoBoard_ = checked;
+        if (!demoBoard_) {
+            if (demoBoardPopover_) demoBoardPopover_->closePopover();
+        } else {
+            if (!demoBoardPopover_) demoBoardPopover_ = new NestedPropPopover(this);
+            demoBoardPopover_->openSlider(NestedPropPopover::Kind::BoardOpacity, demoBoardButton_,
+                                          toolbarWorkArea(), 20, 100, demoBoardOpacity_,
+                                          QStringLiteral("%"), [this](int opacity) {
+                demoBoardOpacity_ = opacity;
+                update();
+            });
+        }
+        update();
+    });
+    demoThrough_ = addDemoToggle("demoMouseThrough", QStringLiteral("鼠标穿透"), SnowAirIcon::Pierce);
+    connect(demoThrough_, &QToolButton::toggled, this, [this](bool checked) {
+        demoMouseThrough_ = checked;
+        setWindowMouseThrough(*this, checked);
+        update();
+    });
+    // Insert demo controls right before the divider / Save button
+    int insertAt = qMax(0, toolbarLayout_->count() - 4);
+    toolbarLayout_->insertWidget(insertAt++, demoLaser_, 0, Qt::AlignVCenter);
+    toolbarLayout_->insertWidget(insertAt++, demoBoardButton_, 0, Qt::AlignVCenter);
+    toolbarLayout_->insertWidget(insertAt++, demoThrough_, 0, Qt::AlignVCenter);
+}
+
+void RegionOverlay::setupShortcuts()
+{
     const auto& shortcuts = preferences_.overlayShortcuts;
     new QShortcut(shortcuts[int(OverlayShortcut::Cancel)], this, [this] {
-        if (demoBoardPopover_ && demoBoardPopover_->isVisible()) {
-            demoBoardPopover_->closePopover();
-            return;
-        }
-        if (dismissShadowColorPopover() || canvas_->dismissPopovers()) return;
-        if (toolPicker_ && toolPicker_->isVisible()) {
-            toolPicker_->hide();
-            return;
-        }
-        if (dismissQrCard()) return;
+        if (dismissTransientPopovers()) return;
         if (dismissOcr() || dismissTranslation()) {
             placeToolbar();
             scanQrSelection();
@@ -269,20 +286,6 @@ RegionOverlay::RegionOverlay(ThemeManager& themes, QScreen& screen, QImage image
                 if (!pressed_ && !ocr_ && !translation_ && !saveDialog_) canvas_->changeGroup(grouped);
             }, Qt::WidgetWithChildrenShortcut);
             group->setAutoRepeat(false);
-        }
-    }
-    if (demo_) {
-        selectRegion(rect());
-        if (preferences_.demoDefaultTool == 0) {
-            canvas_->setTool(AnnotationTool::Laser);
-        } else if (preferences_.demoDefaultTool == 1) {
-            canvas_->setTool(AnnotationTool::Pen);
-        }
-        if (preferences_.demoEdgeBehavior == 1) {
-            toolbar_->installEventFilter(this);
-            demoEdgeAnim_ = new QPropertyAnimation(toolbar_, "pos", this);
-            demoEdgeAnim_->setDuration(180);
-            demoEdgeAnim_->setEasingCurve(QEasingCurve::OutCubic);
         }
     }
 }
@@ -403,7 +406,7 @@ void RegionOverlay::paintEvent(QPaintEvent*)
         painter.drawImage(rect(), screenImage_);
         if (demoBoard_) {
             const int alpha = qRound(255.0 * qBound(20, demoBoardOpacity_, 100) / 100.0);
-            painter.fillRect(rect(), demoBoardDark_ ? QColor(28, 28, 30, alpha) : QColor(255, 255, 255, alpha));
+            painter.fillRect(rect(), QColor(255, 255, 255, alpha));
         }
         canvas_->paint(painter);
         return;
@@ -570,15 +573,24 @@ void RegionOverlay::mouseMoveEvent(QMouseEvent* event)
     } else updateHover(event->position());
 }
 
+bool RegionOverlay::dismissTransientPopovers()
+{
+    if (demoBoardPopover_ && demoBoardPopover_->isVisible()) {
+        demoBoardPopover_->closePopover();
+        return true;
+    }
+    if (dismissShadowColorPopover() || canvas_->dismissPopovers()) return true;
+    if (toolPicker_ && toolPicker_->isVisible()) {
+        toolPicker_->hide();
+        return true;
+    }
+    return dismissQrCard();
+}
+
 void RegionOverlay::mouseReleaseEvent(QMouseEvent* event)
 {
     if (event->button() == Qt::RightButton && !demo_) {
-        if (dismissShadowColorPopover() || canvas_->dismissPopovers()) return;
-        if (toolPicker_ && toolPicker_->isVisible()) {
-            toolPicker_->hide();
-            return;
-        }
-        if (dismissQrCard()) return;
+        if (dismissTransientPopovers()) return;
         if (dismissOcr() || dismissTranslation()) confirmSelection();
         else if (canvas_->editingText()) canvas_->finishText();
         else if (canvas_->deselect() || cancelAdjustment()) return;

@@ -48,17 +48,17 @@ public:
           settings_(themes_, clipboardHistory_, preferences_, [this](const CapturePreferences& next, SettingsWindow::Change change) {
                         return apply(next, change);
                     },
-                    [this](ActionId action) { runAction(action); },
+                    [this](ActionId action) { runAction(action, true); },
                     [this](bool suspended) { suspendShortcuts(suspended); })
     {
         for (const auto kind : CaptureOutput::kinds) pruneSavedCaptures(kind, preferences_.output(kind).retentionDays);
         updateClipboardMonitor();
-        const auto icon = snowAirIcon(L'\ue636', 24, QColor("#34c759"));
+        const auto icon = snowAirIcon(SnowAirIcon::Logo, 24, QColor("#34c759"));
         applicationMenu_.emplace(icon, [this](QMenu& menu) { populateMenu(menu); }, [this](ApplicationMenu::Activation action) {
             using Activation = ApplicationMenu::Activation;
             if (action != Activation::Capture && showRecordingControls()) return;
             if (action == Activation::Reopen) showSettings();
-            else startCapture();
+            else startCapture(ActionId::Region, true);
         });
         trayAvailable_ = applicationMenu_->isAvailable();
         QApplication::setQuitOnLastWindowClosed(!trayAvailable_);
@@ -75,7 +75,7 @@ public:
             const int index = int(action.id);
             shortcuts_[index].emplace([this, id = action.id] {
                 if (preferences_.pauseHotkeyInFullscreen && isForegroundAppFullscreen()) return;
-                runAction(id);
+                runAction(id, false);
             });
             shortcuts_[index]->setSequence(preferences_.shortcuts[index]);
         }
@@ -91,7 +91,7 @@ private:
         for (const auto& action : ActionRegistry::actions()) {
             if (action.menuGroup != group) menu.addSeparator();
             group = action.menuGroup;
-            auto* item = menu.addAction(action.name, this, [this, id = action.id] { runAction(id); });
+            auto* item = menu.addAction(action.name, this, [this, id = action.id] { runAction(id, true); });
             if (action.supportsGlobalShortcut()) {
                 const auto& seq = preferences_.shortcuts[int(action.id)];
                 if (!seq.isEmpty()) {
@@ -102,7 +102,7 @@ private:
         }
     }
 
-    void runAction(ActionId id)
+    void runAction(ActionId id, bool fromUi = true)
     {
         switch (id) {
         case ActionId::Region:
@@ -111,10 +111,10 @@ private:
         case ActionId::Recording:
         case ActionId::Demo:
         case ActionId::LongCapture:
-            startCapture(id);
+            startCapture(id, fromUi);
             break;
         case ActionId::FocusedWindow:
-            QTimer::singleShot(0, this, [this] { startCapture(ActionId::FocusedWindow); });
+            QTimer::singleShot(0, this, [this, fromUi] { startCapture(ActionId::FocusedWindow, fromUi); });
             break;
         case ActionId::ImageEditor: showImageEditor(); break;
         case ActionId::QuickTranslate:
@@ -220,7 +220,102 @@ private:
         settings_.activateWindow();
     }
 
-    void startCapture(ActionId mode = ActionId::Region)
+    CaptureTarget resolveRepeatTarget() const
+    {
+        const auto stored = CapturePreferences::lastSelection();
+        const auto region = stored.value(QStringLiteral("region")).toRectF();
+        if (region.isEmpty()) return {};
+        QList<QScreen*> matches;
+        const QString serial = stored.value(QStringLiteral("serial")).toString();
+        for (auto* display : QApplication::screens()) {
+            if (display->name() != stored.value(QStringLiteral("screen")).toString()) continue;
+            if (!serial.isEmpty() && display->serialNumber() != serial) continue;
+            matches.append(display);
+        }
+        if (matches.size() > 1 && stored.contains(QStringLiteral("origin"))) {
+            const auto origin = stored.value(QStringLiteral("origin")).toPoint();
+            matches.removeIf([origin](const QScreen* display) { return display->geometry().topLeft() != origin; });
+        }
+        if (matches.size() != 1) return {};
+        auto* display = matches.first();
+        const auto clipped = region.intersected(QRectF(QPointF(), display->size()));
+        if (clipped.width() < 3 || clipped.height() < 3) return {};
+        return {display, clipped};
+    }
+
+    CaptureTarget resolveCaptureTarget(ActionId mode, QString& error) const
+    {
+        if (mode == ActionId::FocusedWindow) {
+            const auto target = focusedCaptureTarget();
+            if (!target.screen) error = QStringLiteral("未找到可截图的前台窗口。请切换到目标应用后再试。");
+            return target;
+        }
+        if (mode == ActionId::Repeat) {
+            if (CapturePreferences::lastSelection().value(QStringLiteral("region")).toRectF().isEmpty()) {
+                error = QStringLiteral("还没有可重复的选区。请先完成一次复制或保存。");
+                return {};
+            }
+            const auto target = resolveRepeatTarget();
+            if (!target.screen) error = QStringLiteral("上一次截图的显示器或选区已不可用。");
+            return target;
+        }
+        CaptureTarget target{QApplication::screenAt(QCursor::pos()), {}};
+        if (!target.screen) {
+            error = QStringLiteral("无法找到鼠标所在的显示器。");
+            return {};
+        }
+        if (mode == ActionId::FullScreen) target.region = QRectF(QPointF(), target.screen->size());
+        return target;
+    }
+
+    void finishSilentCapture(QScreen& screen, QRectF initialRegion, const QImage& screenImage)
+    {
+        const QRectF bounds(QPointF(), screen.size());
+        const QRect pixels = CoordinateMapper::toImagePixels(initialRegion, bounds, screenImage.size());
+        const auto cropped = CoordinateMapper::cropImage(screenImage, pixels, screenImage.rect());
+        const auto shadow = CapturePreferences::currentScreenshotShadow();
+        const ExportContext context{
+            .cornerRadius = preferences_.screenshotCornerRadius,
+            .screen = &screen,
+            .region = initialRegion,
+            .shadowColor = shadow.enabled ? shadow.color : QColor{},
+        };
+        capturing_ = false;
+        if (!ExportService::finishCapture(cropped, preferences_, context)) {
+            showCaptureError(QStringLiteral("静默截图导出失败，请检查保存目录权限。"));
+        }
+    }
+
+    void openRegionOverlay(QScreen& screen, ScreenCapture capture, QRectF initialRegion,
+                           std::optional<CaptureTool> nextTool)
+    {
+        const QPointer<ZiSnapApplication> owner(this);
+        auto* overlay = new RegionOverlay(themes_, screen, std::move(capture.image),
+            std::move(capture.windows), preferences_, [owner] {
+                if (!owner) return;
+                owner->overlay_.clear();
+                owner->capturing_ = false;
+            }, std::move(capture.findElement));
+        overlay_ = overlay;
+        overlay->enableTools([owner](CaptureTool tool, QImage image, QRectF position) {
+            if (owner) owner->openCaptureTool(tool, std::move(image), position);
+        }, [owner] {
+            if (!owner) return;
+            owner->showSettings();
+            owner->settings_.selectTranslationSettings();
+        });
+        if (nextTool) overlay->selectForTool(*nextTool);
+        if (!initialRegion.isEmpty()) overlay->selectRegion(initialRegion);
+        overlay->show();
+#ifdef Q_OS_MACOS
+        if (!nextTool) setScreenshotOverlayLevel(*overlay);
+#endif
+        overlay->raise();
+        overlay->activateWindow();
+        overlay->setFocus();
+    }
+
+    void startCapture(ActionId mode = ActionId::Region, bool fromUi = true)
     {
         if (QApplication::activeModalWidget()) return;
         if (mode == ActionId::Region && overlay_) overlay_->close();
@@ -233,51 +328,12 @@ private:
         std::optional<CaptureTool> nextTool;
         if (mode == ActionId::Recording) nextTool = CaptureTool::Record;
         if (mode == ActionId::LongCapture) nextTool = CaptureTool::Long;
-        CaptureTarget target;
-        if (mode == ActionId::FocusedWindow) {
-            target = focusedCaptureTarget();
-            if (!target.screen) {
-                showCaptureError(QStringLiteral("未找到可截图的前台窗口。请切换到目标应用后再试。"));
-                return;
-            }
-        } else if (mode == ActionId::Repeat) {
-            const auto stored = CapturePreferences::lastSelection();
-            const auto region = stored.value(QStringLiteral("region")).toRectF();
-            if (region.isEmpty()) {
-                showCaptureError(QStringLiteral("还没有可重复的选区。请先完成一次复制或保存。"));
-                return;
-            }
-            QList<QScreen*> matches;
-            const QString serial = stored.value(QStringLiteral("serial")).toString();
-            for (auto* display : QApplication::screens()) {
-                if (display->name() != stored.value(QStringLiteral("screen")).toString()) continue;
-                if (!serial.isEmpty() && display->serialNumber() != serial) continue;
-                matches.append(display);
-            }
-            if (matches.size() > 1 && stored.contains(QStringLiteral("origin"))) {
-                const auto origin = stored.value(QStringLiteral("origin")).toPoint();
-                matches.removeIf([origin](const QScreen* display) { return display->geometry().topLeft() != origin; });
-            }
-            if (matches.size() == 1) {
-                auto* display = matches.first();
-                const auto clipped = region.intersected(QRectF(QPointF(), display->size()));
-                if (clipped.width() >= 3 && clipped.height() >= 3) {
-                    target = {display, clipped};
-                }
-            }
-            if (!target.screen) {
-                showCaptureError(QStringLiteral("上一次截图的显示器或选区已不可用。"));
-                return;
-            }
-        } else {
-            target.screen = QApplication::screenAt(QCursor::pos());
-            if (target.screen && mode == ActionId::FullScreen) {
-                target.region = QRectF(QPointF(), target.screen->size());
-            }
-        }
+
+        QString targetError;
+        const CaptureTarget target = resolveCaptureTarget(mode, targetError);
         const QPointer<QScreen> screen = target.screen;
         if (!screen) {
-            showCaptureError(QStringLiteral("无法找到鼠标所在的显示器。"));
+            showCaptureError(targetError);
             return;
         }
 
@@ -287,9 +343,9 @@ private:
         capturing_ = true;
         const auto request = ++captureRequest_;
         captureTimeout_.start(12000);
+        const bool needsDelay = fromUi || (trayAvailable_ && settings_.isVisible());
         if (trayAvailable_) settings_.hide();
-        // Wait for the tray menu to close before reading the screen.
-        QTimer::singleShot(100, this, [this, screen, initialRegion = target.region, request, nextTool, silentDirect] {
+        auto beginCapture = [this, screen, initialRegion = target.region, request, nextTool, silentDirect] {
             if (request != captureRequest_) return;
             if (!screen) {
                 captureTimeout_.stop();
@@ -297,7 +353,6 @@ private:
                 showCaptureError(QStringLiteral("显示器已断开，请重试。"));
                 return;
             }
-
             const auto includedWindows = !silentDirect && !nextTool ? visiblePinnedImages() : QList<QWidget*>{};
             captureScreen(*screen, *this, !silentDirect && preferences_.snapToWindows,
                 [this, screen, initialRegion, request, nextTool, silentDirect](ScreenCapture capture) {
@@ -309,51 +364,13 @@ private:
                             ? QStringLiteral("显示器已断开，请重试。") : capture.error);
                         return;
                     }
-
-                    if (silentDirect) {
-                        const QRectF bounds(QPointF(), screen->size());
-                        const QRect pixels = CoordinateMapper::toImagePixels(initialRegion, bounds, capture.image.size());
-                        const auto cropped = CoordinateMapper::cropImage(capture.image, pixels, capture.image.rect());
-                        const auto shadow = CapturePreferences::loadScreenshotShadow();
-                        const ExportContext context{
-                            .cornerRadius = preferences_.screenshotCornerRadius,
-                            .screen = screen.data(),
-                            .region = initialRegion,
-                            .shadowColor = shadow.enabled ? shadow.color : QColor{},
-                        };
-                        capturing_ = false;
-                        if (!ExportService::finishCapture(cropped, preferences_, context)) {
-                            showCaptureError(QStringLiteral("静默截图导出失败，请检查保存目录权限。"));
-                        }
-                        return;
-                    }
-
-                    const QPointer<ZiSnapApplication> owner(this);
-                    auto* overlay = new RegionOverlay(themes_, *screen, std::move(capture.image),
-                        std::move(capture.windows), preferences_, [owner] {
-                            if (!owner) return;
-                            owner->overlay_.clear();
-                            owner->capturing_ = false;
-                        }, std::move(capture.findElement));
-                    overlay_ = overlay;
-                    overlay->enableTools([owner](CaptureTool tool, QImage image, QRectF position) {
-                        if (owner) owner->openCaptureTool(tool, std::move(image), position);
-                    }, [owner] {
-                        if (!owner) return;
-                        owner->showSettings();
-                        owner->settings_.selectTranslationSettings();
-                    });
-                    if (nextTool) overlay->selectForTool(*nextTool);
-                    if (!initialRegion.isEmpty()) overlay->selectRegion(initialRegion);
-                    overlay->show();
-#ifdef Q_OS_MACOS
-                    if (!nextTool) setScreenshotOverlayLevel(*overlay);
-#endif
-                    overlay->raise();
-                    overlay->activateWindow();
-                    overlay->setFocus();
+                    if (silentDirect) finishSilentCapture(*screen, initialRegion, capture.image);
+                    else openRegionOverlay(*screen, std::move(capture), initialRegion, nextTool);
                 }, preferences_.snapToElements, includedWindows);
-        });
+        };
+        // Wait for the tray menu or settings window to close before reading the screen.
+        if (needsDelay) QTimer::singleShot(100, this, std::move(beginCapture));
+        else beginCapture();
     }
 
     void showDemo()
@@ -465,7 +482,7 @@ int main(int argc, char* argv[])
     app.setOrganizationDomain(QStringLiteral("zhang1253778.github.io"));
     app.setApplicationName(QStringLiteral("ZiSnap"));
     app.setApplicationVersion(QStringLiteral(ZISNAP_VERSION));
-    app.setWindowIcon(snowAirIcon(L'\ue636', 48, QColor("#34c759")));
+    app.setWindowIcon(snowAirIcon(SnowAirIcon::Logo, 48, QColor("#34c759")));
     ZiSnapApplication controller(app);
     return app.exec();
 }

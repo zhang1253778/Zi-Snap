@@ -731,6 +731,69 @@ private slots:
         QVERIFY(!ExportService::saveImage(unsupported, image, CapturePreferences{}, {}));
         QVERIFY(!QFileInfo::exists(unsupported));
     }
+    void cachesSelectionShadowAcrossSizesAndDprConsistently()
+    {
+        const QColor color(24, 96, 180, 96);
+        for (const int dpr : {1, 2}) {
+            for (const int radius : {0, 10}) {
+                const QSize logical(140, 90);
+                QImage first(logical * dpr, QImage::Format_ARGB32_Premultiplied);
+                first.setDevicePixelRatio(dpr);
+                first.fill(Qt::transparent);
+                {
+                    QPainter p(&first);
+                    ExportService::paintSelectionShadow(p, QRectF(24, 24, 92, 42), radius, color);
+                }
+                // Second call with the same radius/color/dpr hits the 9-slice cache.
+                QImage second(logical * dpr, QImage::Format_ARGB32_Premultiplied);
+                second.setDevicePixelRatio(dpr);
+                second.fill(Qt::transparent);
+                {
+                    QPainter p(&second);
+                    ExportService::paintSelectionShadow(p, QRectF(24, 24, 92, 42), radius, color);
+                }
+                QCOMPARE(second, first);
+                // Interior of the selection must stay completely transparent while the outer margin has shadow.
+                QCOMPARE(first.pixelColor(70 * dpr, 45 * dpr).alpha(), 0);
+                QVERIFY(first.pixelColor(70 * dpr, (24 + 42 + 4) * dpr).alpha() > 0);
+                // Verify horizontal symmetry along the straight bottom edge.
+                QCOMPARE(first.pixelColor(50 * dpr, (24 + 42 + 4) * dpr),
+                         first.pixelColor(90 * dpr, (24 + 42 + 4) * dpr));
+            }
+        }
+    }
+    void enforcesUndoMemoryBudgetWhileKeepingLatestStep()
+    {
+        QImage base(100, 100, QImage::Format_RGB32);
+        base.fill(Qt::white);
+        base.setPixelColor(0, 0, Qt::red);
+        const qint64 oneFrameBytes = base.sizeInBytes();
+        QVERIFY(oneFrameBytes > 0);
+
+        ImageEditDocument doc(base);
+        doc.setHistoryMemoryBudget(oneFrameBytes * 2 + 128);
+        for (int i = 0; i < 4; ++i) QVERIFY(doc.rotateClockwise());
+        QCOMPARE(doc.historyCount(), 2);
+        QCOMPARE(doc.historyBytes(), oneFrameBytes * 2);
+
+        QVERIFY(doc.undo());
+        QCOMPARE(doc.historyCount(), 1);
+        QCOMPARE(doc.historyBytes(), oneFrameBytes);
+        QVERIFY(doc.undo());
+        QCOMPARE(doc.historyCount(), 0);
+        QCOMPARE(doc.historyBytes(), 0);
+        QVERIFY(!doc.undo());
+
+        // Even when a single frame exceeds the budget, the most recent step is always kept.
+        doc.setHistoryMemoryBudget(oneFrameBytes / 4);
+        QVERIFY(doc.rotateClockwise());
+        QVERIFY(doc.rotateClockwise());
+        QCOMPARE(doc.historyCount(), 1);
+        QCOMPARE(doc.historyBytes(), oneFrameBytes);
+        QVERIFY(doc.undo());
+        QCOMPARE(doc.historyCount(), 0);
+        QCOMPARE(doc.historyBytes(), 0);
+    }
 };
 
 } // namespace

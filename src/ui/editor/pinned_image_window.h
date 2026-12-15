@@ -15,7 +15,9 @@
 
 class AnnotationCanvas;
 class CaptureOcrView;
+class NestedPropPopover;
 class QFrame;
+class QToolButton;
 class QWheelEvent;
 class WorkspacePicture;
 
@@ -36,11 +38,17 @@ protected:
 private:
     bool handlePictureEvent(QEvent* event);
     Qt::Edges pinEdgeAt(QPointF pos) const;
+    bool handlePinPress(const QMouseEvent& mouse);
+    void updatePinHoverCursor(QPointF position);
+    bool handlePinDrag(const QMouseEvent& mouse);
     void showPinPill(const QString& text);
     template <typename Op>
     void transformPin(Op operation);
     void setPinEditing(bool editing, bool commit);
     void placePinEditBars();
+    void togglePinOpacityPopover(bool open);
+    bool dismissPinOpacityPopover();
+    void setPinOpacityPercent(int percent);
     void startPinOcr();
     bool dismissPinOcr();
     void placePin(QPoint position, QRect work);
@@ -72,10 +80,13 @@ private:
     Qt::Edges pinResizeEdges_;
     QPoint pinResizeOrigin_;
     qreal pinResizeStartZoom_ = 1.0;
-    QRect pinResizeStartRect_;
     QTimer pinStatusTimer_;
     QPointer<QFrame> pinEditBar_;
     QPointer<QFrame> pinEditOptions_;
+    QPointer<QToolButton> pinEditShadow_;
+    QPointer<QToolButton> pinEditOpacity_;
+    QPointer<NestedPropPopover> pinOpacityPopover_;
+    std::optional<QPoint> pinEditBarPos_;
     QPointer<CaptureOcrView> pinOcr_;
     inline static PinnedImageWindow* focusedPin_ = nullptr;
     QList<QPointer<QWidget>> hiddenPins_;

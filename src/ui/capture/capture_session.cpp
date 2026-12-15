@@ -7,6 +7,7 @@
 #include "theme/theme_manager.h"
 #include "overlay/capture_toolbar_widgets.h"
 #include "common/floating_tip.h"
+#include "common/ui_helpers.h"
 #include "capture/recording_annotation_overlay.h"
 #include "settings/settings_controls.h"
 
@@ -54,10 +55,7 @@ public:
           }))
     {
         setAttribute(Qt::WA_DeleteOnClose);
-        setAttribute(Qt::WA_TranslucentBackground);
-#ifdef Q_OS_MACOS
-        setAttribute(Qt::WA_MacAlwaysShowToolWindow);
-#endif
+        UiHelpers::configureFloatingToolWindow(*this);
         setObjectName(QStringLiteral("recordingControls"));
         setWindowTitle(QStringLiteral("Zi-Snap · 屏幕录制"));
         auto* layout = new QVBoxLayout(this);
@@ -111,7 +109,7 @@ public:
         for (const auto& format : supportedRecordingFormats()) {
             format_->addItem(format.label, int(format.id));
         }
-        const auto preferences = CapturePreferences::load();
+        const auto preferences = CapturePreferences::current();
         format_->setCurrentIndex(format_->findData(int(preferences.recordingFormat)));
         row->addWidget(format_);
 #ifdef Q_OS_MACOS
@@ -127,19 +125,9 @@ public:
 #endif
         row->addWidget(CaptureToolbarWidgets::divider(*bar), 0, Qt::AlignVCenter);
 
-        const auto bindToggleIcon = [&themes](QToolButton* btn, wchar_t glyph, int sz) {
-            const auto refresh = [&themes, btn, glyph, sz] {
-                const auto role = btn->isChecked() ? Role::Active : Role::Toolbar;
-                btn->setIcon(snowAirIcon(glyph, sz, themes.iconColor(role)));
-            };
-            connect(btn, &QToolButton::toggled, btn, [refresh](bool) { refresh(); });
-            connect(&themes, &ThemeManager::themeChanged, btn, refresh);
-            refresh();
-        };
-
         annotate_ = add("recordingAnnotate", QStringLiteral("录屏标注"));
         annotate_->setCheckable(true);
-        bindToggleIcon(annotate_, SnowAirIcon::Pen, 20);
+        themes.bindToggleIcon(annotate_, SnowAirIcon::Pen, 20);
         connect(annotate_, &QToolButton::toggled, this, [this](bool enabled) {
             if (enabled) {
                 if (!annotOverlay_) {
@@ -157,7 +145,7 @@ public:
         mouseThrough_->setCheckable(true);
         mouseThrough_->setChecked(preferences.recordDefaultPierce);
         hideToolbarInRecord_ = preferences.hideToolbarInRecord;
-        bindToggleIcon(mouseThrough_, SnowAirIcon::Pierce, 20);
+        themes.bindToggleIcon(mouseThrough_, SnowAirIcon::Pierce, 20);
         connect(mouseThrough_, &QToolButton::toggled, this, [this](bool enabled) {
             if (annotOverlay_) annotOverlay_->setMouseThrough(enabled);
         });
@@ -168,7 +156,7 @@ public:
         themes.bindIcon(cancel, CaptureToolbar::entry(Item::Cancel).glyph, 22, Role::Cancel);
         connect(cancel, &QToolButton::clicked, this, &QWidget::close);
         finish_ = add("recordingFinish", QStringLiteral("结束并保存"));
-        themes.bindIcon(finish_, L'\ue616', 22, Role::Confirm);
+        themes.bindIcon(finish_, SnowAirIcon::Done, 22, Role::Confirm);
         connect(finish_, &QToolButton::clicked, this, &RecordingControls::saveRecording);
         new QShortcut(QKeySequence(Qt::Key_Escape), this, [this] { close(); });
 
@@ -223,7 +211,7 @@ protected:
             return;
         }
         event->ignore();
-        if (dialogOpen_) return;
+        if (dialogOpen_ || controller_.state() == State::Exporting) return;
         controller_.prepareRecordingExport();
         const QScopedValueRollback dialogOpen(dialogOpen_, true);
         QMessageBox confirm(QMessageBox::Question, QStringLiteral("放弃录制"),
@@ -247,32 +235,7 @@ private:
 
     void placeInitially(QRect work)
     {
-        const auto region = region_.toAlignedRect();
-        constexpr int gap = 12;
-        const int left = qBound(work.left(), region.right() + 1 - width(), qMax(work.left(), work.right() + 1 - width()));
-        const std::array positions{
-            QPoint(left, region.bottom() + 1 + gap),
-            QPoint(left, region.top() - gap - height()),
-            work.topLeft() + QPoint(gap, gap),
-            QPoint(work.right() + 1 - width() - gap, work.bottom() + 1 - height() - gap),
-        };
-        for (const auto& point : positions) {
-            const QRect bounds(point, size());
-            if (work.contains(bounds) && !region.intersects(bounds)) {
-                move(point);
-                return;
-            }
-        }
-        if (!screenExcluded_) {
-            for (auto* display : QApplication::screens()) {
-                const auto area = display->availableGeometry();
-                if (display != screen_ && area.contains(QRect(area.topLeft(), size()))) {
-                    move(area.topLeft());
-                    return;
-                }
-            }
-        }
-        move(work.topLeft() + QPoint(gap, gap));
+        move(UiHelpers::placeFloatingBarOutside(region_.toAlignedRect(), work, size(), screen_, screenExcluded_, 12, false));
     }
 
     RecordingFormat selectedFormat() const
@@ -316,7 +279,7 @@ private:
     {
         using Role = ThemeManager::IconRole;
         const bool active = controller_.state() == State::Capturing;
-        toggle_->setIcon(snowAirIcon(active ? L'\ue645' : L'\ue646', 22,
+        toggle_->setIcon(snowAirIcon(active ? SnowAirIcon::Pause : SnowAirIcon::Play, 22,
                                     themes_.iconColor(active ? Role::Confirm : Role::Toolbar)));
     }
 
@@ -335,8 +298,8 @@ private:
         const auto color = [this](const QToolButton& button) {
             return themes_.iconColor(button.isChecked() ? Role::Confirm : Role::Toolbar);
         };
-        systemAudio_->setIcon(snowAirIcon(L'\ue644', 22, color(*systemAudio_)));
-        microphone_->setIcon(snowAirIcon(microphone_->isChecked() ? L'\ue63b' : L'\ue62a', 22, color(*microphone_)));
+        systemAudio_->setIcon(snowAirIcon(SnowAirIcon::Audio, 22, color(*systemAudio_)));
+        microphone_->setIcon(snowAirIcon(microphone_->isChecked() ? SnowAirIcon::MicOn : SnowAirIcon::MicOff, 22, color(*microphone_)));
     }
 #endif
 
@@ -353,6 +316,7 @@ private:
         const bool idle = state == State::Idle;
         const bool active = state == State::Capturing;
         const bool paused = state == State::Paused;
+        const bool exporting = state == State::Exporting;
         const bool overlap = overlapsSelection();
         const auto action = active ? QStringLiteral("暂停录制") : paused ? QStringLiteral("继续录制") : QStringLiteral("开始录制");
         if (toggle_->accessibleName() != action) {
@@ -360,12 +324,13 @@ private:
             toggle_->setToolTip(action);
             refreshToggleIcon();
         }
-        toggle_->setEnabled(active || ((idle || paused) && !overlap));
+        toggle_->setEnabled(!exporting && (active || ((idle || paused) && !overlap)));
         toggle_->setChecked(active);
-        finish_->setEnabled(state != State::Finished && controller_.hasContent());
+        finish_->setEnabled(!exporting && state != State::Finished && controller_.hasContent());
         format_->setEnabled(idle);
         updateAudioOptions();
-        const auto finishLabel = state == State::ExportFailed ? QStringLiteral("重试或另存为")
+        const auto finishLabel = exporting ? QStringLiteral("正在保存…")
+                               : state == State::ExportFailed ? QStringLiteral("重试或另存为")
                                : state == State::ReadyToExport ? QStringLiteral("保存 %1").arg(controller_.recordingFormatName())
                                                               : QStringLiteral("结束并保存");
         finish_->setAccessibleName(finishLabel);
@@ -392,7 +357,7 @@ private:
 
     void saveRecording()
     {
-        if (dialogOpen_) return;
+        if (dialogOpen_ || controller_.state() == State::Exporting) return;
         controller_.prepareRecordingExport();
         const QScopedValueRollback dialogOpen(dialogOpen_, true);
         const auto missingAudio = controller_.missingAudioTracks();
@@ -408,13 +373,15 @@ private:
         dialog.setDefaultSuffix(suffix);
         constexpr auto kind = CaptureOutputKind::Recording;
         dialog.selectFile(path_.isEmpty()
-            ? CaptureOutput::suggestedPath(kind, CapturePreferences::loadOutput(kind), suffix) : path_);
+            ? CaptureOutput::suggestedPath(kind, CapturePreferences::currentOutput(kind), suffix) : path_);
         if (dialog.exec() != QDialog::Accepted) return;
         path_ = dialog.selectedFiles().first();
-        if (controller_.saveRecording(path_)) {
-            recordSavedCapture(path_, {}, true, kind);
-            close();
-        }
+        const QPointer<RecordingControls> self(this);
+        controller_.saveRecordingAsync(path_, [self](bool ok) {
+            if (!self || !ok) return;
+            recordSavedCapture(self->path_, {}, true, kind);
+            self->close();
+        });
     }
 
     ThemeManager& themes_;

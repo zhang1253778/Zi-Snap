@@ -3,6 +3,7 @@
 #include <QByteArrayView>
 #include <QImage>
 #include <QList>
+#include <QRectF>
 #include <QStringList>
 #include <QStringView>
 
@@ -27,9 +28,16 @@ QImage readMjpegAviThumbnail(const QString& path, QSize pixelLimit);
 class VideoRecording
 {
 public:
+    struct NativeStreamConfig
+    {
+        QRectF region;  // Display-local logical region
+        QRectF display; // Global logical display geometry
+    };
+
     virtual ~VideoRecording() = default;
     virtual bool add(const QImage& frame, qint64 timestampMs) = 0;
     virtual bool save(const QString& path) = 0;
+    virtual void saveAsync(const QString& path, QObject& context, std::function<void(bool)> completed);
     virtual int frames() const = 0;
     virtual QString formatName() const = 0;
     virtual QString suffix() const = 0;
@@ -37,6 +45,10 @@ public:
     virtual void startAudio(QObject&, std::function<void(bool)> completed) { completed(false); }
     virtual void beginAudioSegment(qint64) {}
     virtual void stopAudio() {}
+    virtual bool supportsNativeStream() const { return false; }
+    virtual void startNativeStream(const NativeStreamConfig&, QObject&, std::function<void(bool)> completed) { completed(false); }
+    virtual void beginNativeSegment(qint64) {}
+    virtual void stopNativeStream() {}
 
 protected:
     static bool copyStagedFile(const QString& sourcePath, const QString& destinationPath, QByteArrayView tail = {});

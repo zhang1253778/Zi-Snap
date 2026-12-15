@@ -9,12 +9,11 @@
 #include <memory>
 #include <optional>
 
+namespace CaptureTextHelpers { class CopyFeedback; }
 class QComboBox;
 class DictPopover;
-class FloatingTip;
 class QLabel;
 class QPushButton;
-class QTimer;
 class ThemeManager;
 
 class CaptureTranslationView final : public QScrollArea
@@ -32,7 +31,6 @@ protected:
 private:
     void showResult(TranslationService::ScreenshotResult result);
     void placeControls();
-    void refreshCopyIcon();
 
     ThemeManager& themes_;
     QRect selection_;
@@ -50,8 +48,6 @@ private:
     QPushButton* copy_;
     QComboBox* sourceLanguage_;
     QPointer<DictPopover> dictPopover_;
-    QPointer<FloatingTip> copyTip_;
-    QTimer* copyResetTimer_ = nullptr;
-    bool copyConfirmed_ = false;
+    CaptureTextHelpers::CopyFeedback* copyFeedback_ = nullptr;
     QString text_;
 };

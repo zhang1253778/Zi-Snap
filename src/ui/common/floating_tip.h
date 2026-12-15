@@ -41,6 +41,7 @@ protected:
     void paintEvent(QPaintEvent* event) override;
 
 private:
+    void scheduleShow(QWidget* owner, const QRect& globalRect, const QString& text);
     void showNow();
     QSize measureSize(const QString& text) const;
 

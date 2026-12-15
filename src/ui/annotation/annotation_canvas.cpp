@@ -83,7 +83,7 @@ AnnotationCanvas::AnnotationCanvas(QWidget& surface, const QImage& baseImage, An
       textEditor_(new QLineEdit(&surface)),
       document_(document), screenshotTools_(screenshotTools)
 {
-    (initialDefaults ? *initialDefaults : CapturePreferences::load().initialTools).applyTo(document_);
+    (initialDefaults ? *initialDefaults : CapturePreferences::current().initialTools).applyTo(document_);
     buildControls();
     textEditor_->setObjectName(QStringLiteral("annotationTextEditor"));
     textEditor_->setAccessibleName(QStringLiteral("标注文字"));
@@ -126,7 +126,7 @@ void AnnotationCanvas::addToolButtons(QBoxLayout& toolbar, Qt::ToolButtonStyle s
             buttonTip_->setSuppressed([this] { return toolPicker_ && toolPicker_->isVisible(); });
         }
         connect(toolPicker_, &ToolPickerPopover::entrySelected, this, [this](const QString& id) {
-            setTool(CaptureToolbar::find(id)->annotation);
+            if (const auto* entry = CaptureToolbar::find(id)) setTool(entry->annotation);
         });
     }
     const auto addEntry = [&](const CaptureToolbar::Entry& item) {
@@ -158,7 +158,7 @@ void AnnotationCanvas::addToolButtons(QBoxLayout& toolbar, Qt::ToolButtonStyle s
 
 void AnnotationCanvas::resetDefaults(const CapturePreferences::InitialToolDefaults* initialDefaults)
 {
-    (initialDefaults ? *initialDefaults : CapturePreferences::load().initialTools).applyTo(document_);
+    (initialDefaults ? *initialDefaults : CapturePreferences::current().initialTools).applyTo(document_);
     watermarkColor_ = defaultAnnotationColor;
     if (watermarkOpacity_) {
         const QSignalBlocker block(watermarkOpacity_);
@@ -401,6 +401,27 @@ bool AnnotationCanvas::move(QPointF position, Qt::KeyboardModifiers modifiers)
     }
     surface_.update();
     return true;
+}
+
+bool AnnotationCanvas::handleMouseEvent(QEvent* event)
+{
+    if (!event) return false;
+    switch (event->type()) {
+    case QEvent::MouseButtonPress: {
+        const auto* mouse = static_cast<QMouseEvent*>(event);
+        return mouse->button() == Qt::LeftButton && press(mouse->position());
+    }
+    case QEvent::MouseMove: {
+        const auto* mouse = static_cast<QMouseEvent*>(event);
+        return move(mouse->position(), mouse->modifiers());
+    }
+    case QEvent::MouseButtonRelease: {
+        const auto* mouse = static_cast<QMouseEvent*>(event);
+        return mouse->button() == Qt::LeftButton && release(mouse->position(), mouse->modifiers());
+    }
+    default:
+        return false;
+    }
 }
 
 bool AnnotationCanvas::release(QPointF position, Qt::KeyboardModifiers modifiers)

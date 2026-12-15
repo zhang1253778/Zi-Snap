@@ -87,9 +87,15 @@ private:
     void updateMagnifier();
     void confirmSelection();
     void buildSelectionInfo();
-    void updateShadowSwatch();
+    void updateShadowToggleTip();
+    void openShadowColorPopover(bool hoverTriggered);
+    void scheduleHideShadowColorPopover();
     bool dismissShadowColorPopover();
     void placeSelectionInfo();
+    void setupCanvasAndPopovers();
+    void setupToolbar();
+    void setupDemoControls();
+    void setupShortcuts();
     QToolButton* addToolbarButton(CaptureToolbar::Item item, QAction* action = nullptr);
     void orderToolbar();
     void addToolbarChrome();
@@ -121,6 +127,7 @@ private:
     void useTool(CaptureTool tool);
     QImage selectionImage() const;
     ExportContext exportContext() const;
+    bool dismissTransientPopovers();
     void copySelection();
     void saveSelection();
     void writeSelection(const QString& path);
@@ -155,8 +162,9 @@ private:
     QSpinBox* cornerSize_ = nullptr;
     PropSlider* cornerSlider_ = nullptr;
     QToolButton* shadowToggle_ = nullptr;
-    QToolButton* shadowSwatch_ = nullptr;
     ColorPopover* shadowColorPopover_ = nullptr;
+    QTimer shadowPopoverHideTimer_;
+    bool shadowPopoverHoverMode_ = false;
     CapturePreferences::ScreenshotShadow shadow_;
     AnnotationCanvas* canvas_;
     ToolPickerPopover* toolPicker_ = nullptr;
@@ -179,7 +187,6 @@ private:
     bool demo_;
     bool demoMouseThrough_ = false;
     bool demoBoard_ = false;
-    bool demoBoardDark_ = false;
     int demoBoardOpacity_ = 95;
     QToolButton* demoLaser_ = nullptr;
     QToolButton* demoThrough_ = nullptr;

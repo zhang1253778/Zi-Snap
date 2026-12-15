@@ -11,8 +11,8 @@
 #include <compare>
 #include <optional>
 
+namespace CaptureTextHelpers { class CopyFeedback; }
 class DictPopover;
-class FloatingTip;
 class QFrame;
 class QLabel;
 class QPushButton;
@@ -30,6 +30,7 @@ public:
                    const std::optional<QString>& draft = {});
     bool copyText() const;
     std::optional<QString> draft() const;
+    void placeControls();
 
 signals:
     void recognitionReady(const TextRecognition& result);
@@ -39,7 +40,6 @@ signals:
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
     void enterEvent(QEnterEvent* event) override;
-    void leaveEvent(QEvent* event) override;
     void hideEvent(QHideEvent* event) override;
     void paintEvent(QPaintEvent* event) override;
 
@@ -58,10 +58,9 @@ private:
     void showResult(const TextRecognition& result, const std::optional<QString>& draft = {});
     bool showingReflow() const;
     void setReflow(bool enabled);
-    void placeControls();
     void setComparing(bool enabled);
     void showCopyFeedback(bool selectionOnly);
-    void refreshCopyIcon();
+    void refreshCompareIcon();
 
     ThemeManager& themes_;
     QRect selection_;
@@ -77,11 +76,8 @@ private:
     QVariantAnimation scanning_;
     QList<QTextEdit*> editors_;
     QTextEdit* reflow_ = nullptr;
-    QPointer<QWidget> preview_;
     QPointer<DictPopover> dictPopover_;
-    QPointer<FloatingTip> copyTip_;
-    QTimer* copyResetTimer_ = nullptr;
-    bool copyConfirmed_ = false;
+    CaptureTextHelpers::CopyFeedback* copyFeedback_ = nullptr;
     std::optional<TextPoint> dragStart_;
     bool syncingSelection_ = false;
     QString text_;

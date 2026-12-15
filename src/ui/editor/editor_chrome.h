@@ -1,6 +1,7 @@
 #pragma once
 
 #include "theme/snowair_icons.h"
+#include "theme/theme_manager.h"
 
 #include <QAbstractButton>
 #include <QAction>
@@ -64,15 +65,29 @@ inline void icon(QAbstractButton& button, wchar_t glyph, int size = 20, QAction*
     {
     public:
         Binding(QAbstractButton& button, wchar_t glyph, int size, QAction* action)
-            : QObject(&button), button_(button), glyph_(glyph), size_(size), action_(action)
+            : QObject(&button), button_(button), glyph_(glyph), size_(size), action_(nullptr)
         {
+            setObjectName(QStringLiteral("__editorChromeIconBinding"));
             button_.installEventFilter(this);
-            button_.setIconSize(QSize(size_, size_));
-            if (action_) {
-                QObject::connect(action_, &QAction::toggled, this, [this](bool) { refresh(); });
-            } else {
-                QObject::connect(&button_, &QAbstractButton::toggled, this, [this](bool) { refresh(); });
+            QObject::connect(&button_, &QAbstractButton::toggled, this, [this](bool) { refresh(); });
+            if (auto* manager = ThemeManager::active()) {
+                QObject::connect(manager, &ThemeManager::themeChanged, this, [this] { refresh(); });
             }
+            update(glyph, size, action);
+        }
+
+        void update(wchar_t glyph, int size, QAction* action)
+        {
+            if (action_ != action) {
+                if (action_) QObject::disconnect(action_, nullptr, this, nullptr);
+                action_ = action;
+                if (action_) {
+                    QObject::connect(action_, &QAction::toggled, this, [this](bool) { refresh(); });
+                }
+            }
+            glyph_ = glyph;
+            size_ = size;
+            button_.setIconSize(QSize(size_, size_));
             refresh();
         }
     private:
@@ -84,7 +99,10 @@ inline void icon(QAbstractButton& button, wchar_t glyph, int size = 20, QAction*
         void refresh()
         {
             const bool active = action_ ? action_->isChecked() : button_.isChecked();
-            const QColor col = active ? QColor("#34c759") : button_.palette().color(QPalette::WindowText);
+            const QColor activeColor = ThemeManager::active()
+                ? ThemeManager::active()->iconColor(ThemeManager::IconRole::Active)
+                : QColor("#34c759");
+            const QColor col = active ? activeColor : button_.palette().color(QPalette::WindowText);
             const auto image = snowAirIcon(glyph_, size_, col);
             if (action_) action_->setIcon(image);
             else button_.setIcon(image);
@@ -94,6 +112,10 @@ inline void icon(QAbstractButton& button, wchar_t glyph, int size = 20, QAction*
         int size_;
         QAction* action_;
     };
+    if (auto* existing = button.findChild<QObject*>(QStringLiteral("__editorChromeIconBinding"), Qt::FindDirectChildrenOnly)) {
+        static_cast<Binding*>(existing)->update(glyph, size, action);
+        return;
+    }
     new Binding(button, glyph, size, action);
 }
 

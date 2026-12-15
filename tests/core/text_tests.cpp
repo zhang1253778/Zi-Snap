@@ -395,6 +395,42 @@ private slots:
         QVERIFY(QFile::exists(QDir(dirB).filePath(QStringLiteral("custom_lang.traineddata"))));
         QVERIFY(!ModelManager::components().isEmpty());
     }
+    void passesCustomModelDirectoryToTesseract()
+    {
+        QTemporaryDir programs;
+        QVERIFY(programs.isValid());
+#ifdef Q_OS_WIN
+        const auto executable = programs.filePath("tesseract.exe");
+#else
+        const auto executable = programs.filePath("tesseract");
+#endif
+        QVERIFY(QFile::copy(QStringLiteral(ZISNAP_TEST_OCR_FIXTURE), executable));
+        const QString customDir = temp_.filePath(QStringLiteral("custom-tessdata"));
+        QVERIFY(ModelManager::setDirectory(customDir));
+        QFile model(QDir(customDir).filePath(QStringLiteral("fra.traineddata")));
+        QVERIFY(model.open(QIODevice::WriteOnly));
+        model.write("stub");
+        model.close();
+
+        const auto oldPath = qgetenv("PATH");
+        const auto oldLanguage = qgetenv("ZISNAP_TEST_OCR_LANGUAGE");
+        const auto oldExpected = qgetenv("ZISNAP_TEST_EXPECTED_TESSDATA");
+        const auto restoreEnvironment = qScopeGuard([&] {
+            qputenv("PATH", oldPath);
+            if (oldLanguage.isNull()) qunsetenv("ZISNAP_TEST_OCR_LANGUAGE");
+            else qputenv("ZISNAP_TEST_OCR_LANGUAGE", oldLanguage);
+            if (oldExpected.isNull()) qunsetenv("ZISNAP_TEST_EXPECTED_TESSDATA");
+            else qputenv("ZISNAP_TEST_EXPECTED_TESSDATA", oldExpected);
+        });
+        qputenv("PATH", QFile::encodeName(programs.path() + QDir::listSeparator()) + oldPath);
+        qputenv("ZISNAP_TEST_OCR_LANGUAGE", "fra");
+        qputenv("ZISNAP_TEST_EXPECTED_TESSDATA", QFile::encodeName(QDir(customDir).absolutePath()));
+
+        const OcrService service(nullptr);
+        const auto result = service.recognize(QImage(8, 8, QImage::Format_RGB32), OcrEngine::Tesseract);
+        QVERIFY(result.error.isEmpty());
+        QCOMPARE(result.text, QStringLiteral("texte reconnu"));
+    }
     void comparesReleaseVersionsAndParsesGitHubPayload()
     {
         QVERIFY(UpdateChecker::isNewerVersion(QStringLiteral("1.0.0"), QStringLiteral("v1.0.1")));
@@ -416,6 +452,42 @@ private slots:
 
         const auto invalid = UpdateChecker::parseReleaseJson("not-json", QStringLiteral("1.0.0"));
         QVERIFY(!invalid.error.isEmpty());
+    }
+    void translatesMultipleParagraphsInParallelWhilePreservingOrder()
+    {
+        TranslationNetwork network;
+        network.responses = {
+            {R"([[["段落一"]]])"},
+            {R"([[["段落二"]]])"},
+            {R"([[["段落三"]]])"},
+            {R"([[["段落四"]]])"},
+        };
+        TranslationService service(network);
+        TranslationService::Settings settings;
+        settings.provider = TranslationService::Provider::Online;
+        const TextRecognition ocr{
+            .text = QStringLiteral("First paragraph\n\nSecond paragraph\n\nThird paragraph\n\nFourth paragraph"),
+            .lines = {
+                {QStringLiteral("First paragraph"), QRectF(10, 10, 120, 20)},
+                {QStringLiteral("Second paragraph"), QRectF(10, 60, 120, 20)},
+                {QStringLiteral("Third paragraph"), QRectF(10, 110, 120, 20)},
+                {QStringLiteral("Fourth paragraph"), QRectF(10, 160, 120, 20)},
+            },
+        };
+        TranslationService::ScreenshotResult result;
+        bool done = false;
+        service.translateScreenshot(ocr, settings, {}, {}, [&](auto reply) {
+            result = std::move(reply);
+            done = true;
+        });
+        QTRY_VERIFY(done);
+        QVERIFY(result.error.isEmpty());
+        QCOMPARE(network.requests.size(), 4);
+        QCOMPARE(result.paragraphs.size(), 4);
+        QCOMPARE(result.paragraphs[0].text, QStringLiteral("段落一"));
+        QCOMPARE(result.paragraphs[1].text, QStringLiteral("段落二"));
+        QCOMPARE(result.paragraphs[2].text, QStringLiteral("段落三"));
+        QCOMPARE(result.paragraphs[3].text, QStringLiteral("段落四"));
     }
 };
 

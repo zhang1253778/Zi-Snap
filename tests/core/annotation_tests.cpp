@@ -617,6 +617,49 @@ private slots:
         QVERIFY(doc.undo());
         QVERIFY(doc.annotations().first().bold);
     }
+
+    void rendersTrueGaussianBlurAndTogglesExistingMosaicUndoably()
+    {
+        QImage base(160, 120, QImage::Format_RGB32);
+        for (int y = 0; y < base.height(); ++y) {
+            for (int x = 0; x < base.width(); ++x) {
+                base.setPixelColor(x, y, x < 80 ? QColor(255, 0, 0) : QColor(0, 0, 255));
+            }
+        }
+        AnnotationDocument doc;
+        doc.setGeometry(QRectF(0, 0, 160, 120), QRectF(0, 0, 160, 120));
+        doc.style().blurred = true;
+        doc.style().mosaicBlockSize = 16;
+        doc.size(AnnotationTool::Mosaic) = 32;
+        doc.begin(AnnotationTool::Mosaic, QPointF(40, 60), false);
+        doc.move(QPointF(120, 60));
+        doc.end(QPointF(120, 60), base);
+
+        QCOMPARE(doc.annotations().size(), 1);
+        QVERIFY(doc.annotations().first().blurred);
+        const QImage gaussianRendered = doc.render(base);
+        // Smooth transition across the red/blue boundary at x=80: red monotonically decreases while blue increases.
+        const QColor leftEdge = gaussianRendered.pixelColor(76, 60);
+        const QColor centerEdge = gaussianRendered.pixelColor(80, 60);
+        const QColor rightEdge = gaussianRendered.pixelColor(84, 60);
+        QVERIFY(leftEdge.red() > centerEdge.red() && centerEdge.red() > rightEdge.red());
+        QVERIFY(leftEdge.blue() < centerEdge.blue() && centerEdge.blue() < rightEdge.blue());
+        QVERIFY(centerEdge.red() > 40 && centerEdge.red() < 215);
+        QVERIFY(centerEdge.blue() > 40 && centerEdge.blue() < 215);
+        // Pixels outside the blur brush remain untouched.
+        QCOMPARE(gaussianRendered.pixelColor(10, 10), QColor(255, 0, 0));
+        QCOMPARE(gaussianRendered.pixelColor(150, 110), QColor(0, 0, 255));
+
+        // Live toggle from Gaussian blur to pixel mosaic on an existing annotation is undoable.
+        QVERIFY(doc.setAnnotationBlurred(0, false, base));
+        QVERIFY(!doc.annotations().first().blurred);
+        const QImage mosaicRendered = doc.render(base);
+        QVERIFY(mosaicRendered != gaussianRendered);
+
+        QVERIFY(doc.undo());
+        QVERIFY(doc.annotations().first().blurred);
+        QCOMPARE(doc.render(base), gaussianRendered);
+    }
 };
 
 } // namespace

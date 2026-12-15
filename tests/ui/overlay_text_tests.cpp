@@ -253,6 +253,9 @@ private slots:
         auto* status = overlay_->findChild<QLabel*>(QStringLiteral("captureTranslationStatus"));
         QVERIFY(status);
         QTRY_COMPARE(status->text(), QStringLiteral("译为英语"));
+        auto* controls = overlay_->findChild<QFrame*>(QStringLiteral("captureTranslationControls"));
+        QVERIFY(controls && controls->isVisible());
+        QVERIFY2(controls->geometry().bottom() < 55, "Translation controls must sit above and outside the selection");
         QCOMPARE(server.requests.size(), 1);
         QCOMPARE(server.requests.first().value(QStringLiteral("target")).toString(), QStringLiteral("en"));
         QVERIFY(server.requests.first().value(QStringLiteral("source")).toString().startsWith(QStringLiteral("zh")));
@@ -504,16 +507,11 @@ private slots:
             QCOMPARE(editor->palette().color(QPalette::Base), original.pixelColor(0, 0));
         }
         compare->click();
-        auto* preview = overlay_->findChild<QWidget*>(QStringLiteral("captureOcrOriginal"));
-        QVERIFY(preview && preview->isVisible() && layer->isVisible());
-        const auto comparison = preview->grab().toImage();
-        QCOMPARE(comparison.pixelColor(comparison.rect().center()), original.pixelColor(0, 0));
-        const auto previewPos = preview->pos();
-        const auto handle = preview->rect().center();
-        drag(preview, handle, handle + QPoint(12, 9));
-        QCOMPARE(preview->pos(), previewPos + QPoint(12, 9));
+        QVERIFY(!overlay_->findChild<QWidget*>(QStringLiteral("captureOcrOriginal")));
+        QVERIFY(compare->isChecked() && !layer->isVisible());
+        QVERIFY(view->findChild<QFrame*>(QStringLiteral("captureOcrControls"))->isVisible());
         compare->click();
-        QTRY_VERIFY(!overlay_->findChild<QWidget*>(QStringLiteral("captureOcrOriginal")));
+        QVERIFY(!compare->isChecked() && layer->isVisible());
 
         editor->setFocus();
         QTest::keyClick(editor, Qt::Key_Escape);
@@ -589,6 +587,12 @@ private slots:
         auto* mode = view->findChild<QPushButton*>(QStringLiteral("toggleCaptureOcrReflow"));
         auto* copy = view->findChild<QPushButton*>(QStringLiteral("copyCaptureOcr"));
         QTRY_VERIFY(mode && mode->isVisible());
+        auto* ocrControls = view->findChild<QFrame*>(QStringLiteral("captureOcrControls"));
+        QVERIFY(ocrControls && ocrControls->isVisible());
+        const QRect controlsInOverlay(ocrControls->mapTo(overlay_, QPoint(0, 0)), ocrControls->size());
+        QVERIFY2(controlsInOverlay.bottom() < selection.top(),
+                 "OCR controls must sit above and outside the screenshot selection");
+        QVERIFY(!controlsInOverlay.intersects(selection.toAlignedRect()));
         auto* editor = view->findChild<QTextEdit*>(QStringLiteral("captureOcrPlainText"));
         auto* paragraph = view->findChild<QTextEdit*>(QStringLiteral("captureOcrParagraph"));
         QVERIFY(editor && editor->isHidden() && paragraph && paragraph->isVisible());
@@ -627,12 +631,17 @@ private slots:
         QCOMPARE(QApplication::clipboard()->text(), originalText);
         mode->click();
         QCOMPARE(editor->toPlainText(), draft + u'!');
-        view->findChild<QPushButton*>(QStringLiteral("compareCaptureOcr"))->click();
-        const QPointer<QWidget> preview = overlay_->findChild<QWidget*>(QStringLiteral("captureOcrOriginal"));
-        QVERIFY(preview && preview->isVisible() && editor->isVisible());
+        auto* compareBtn = view->findChild<QPushButton*>(QStringLiteral("compareCaptureOcr"));
+        auto* textLayer = view->findChild<QWidget*>(QStringLiteral("captureOcrText"));
+        compareBtn->click();
+        QVERIFY(!overlay_->findChild<QWidget*>(QStringLiteral("captureOcrOriginal")));
+        QVERIFY(compareBtn->isChecked() && !textLayer->isVisible() && !editor->isVisible());
+        compareBtn->click();
+        QVERIFY(!compareBtn->isChecked() && textLayer->isVisible() && editor->isVisible());
+        QCOMPARE(editor->toPlainText(), draft + u'!');
         editor->setFocus();
         QTest::keyClick(editor, Qt::Key_Escape);
-        QTRY_VERIFY(!overlay_->findChild<QWidget*>(QStringLiteral("captureOcrView")) && !preview);
+        QTRY_VERIFY(!overlay_->findChild<QWidget*>(QStringLiteral("captureOcrView")));
         QVERIFY(overlay_->isVisible());
         QVERIFY(CapturePreferences::lastSelection().isEmpty());
         QTest::keyClick(overlay_, Qt::Key_W);

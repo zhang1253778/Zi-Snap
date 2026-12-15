@@ -21,6 +21,7 @@ class QActionGroup;
 class QBoxLayout;
 class QButtonGroup;
 class QFrame;
+class QHBoxLayout;
 class QLabel;
 class QLineEdit;
 class QSpinBox;
@@ -68,6 +69,7 @@ public:
     bool deselect();
     bool move(QPointF position, Qt::KeyboardModifiers modifiers = Qt::NoModifier);
     bool release(QPointF position, Qt::KeyboardModifiers modifiers = Qt::NoModifier);
+    bool handleMouseEvent(QEvent* event);
     void finishText(bool commit = true);
     bool undo();
     bool redo();
@@ -105,6 +107,15 @@ private:
     void applyWatermark();
     NestedPropPopover* ensureNestedPopover();
     void rebuildToolForms();
+    QToolButton* addFormButton(QHBoxLayout& row, const char* objectName, wchar_t glyph, const QString& tip,
+                               bool active, std::function<void(QToolButton*)> onClick);
+    void buildShapeForms(QHBoxLayout& row);
+    void buildArrowForms(QHBoxLayout& row);
+    void buildLineForms(QHBoxLayout& row);
+    void buildPenForms(QHBoxLayout& row);
+    void buildTextForms(QHBoxLayout& row);
+    void buildNumberForms(QHBoxLayout& row);
+    void buildMosaicForms(QHBoxLayout& row);
     void updateTextStrokeButton();
     QColor currentColor() const;
     void applyColor(const QColor& color);
@@ -115,6 +126,11 @@ private:
     void updateTextEditorStyle(const QColor& color, int pixelSize, bool bold, bool italic);
     void paintSelection(QPainter& painter) const;
     void buildControls();
+    void buildToolActions();
+    void buildColorControls(QWidget* optionsHost);
+    void buildSizeControls(QWidget* optionsHost);
+    void buildWatermarkControls(QWidget* optionsHost);
+    void handleSizeChanged(int value);
     QRect popoverWorkArea() const;
     void refresh();
 
@@ -128,7 +144,6 @@ private:
     QButtonGroup* laserColorButtons_;
     QToolButton* colorButton_;
     QWidget* annotationSizeControls_;
-    QLabel* sizeLabel_;
     QSpinBox* annotationSize_;
     PropSlider* sizeSlider_ = nullptr;
     QToolButton* groupButton_;

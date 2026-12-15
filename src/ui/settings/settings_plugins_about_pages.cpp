@@ -278,7 +278,7 @@ void SettingsWindow::buildAbout()
     page->addSpacing(18);
 
     auto* divider = new QFrame;
-    divider->setObjectName(QStringLiteral("captureToolbarDivider"));
+    divider->setObjectName(QStringLiteral("settingsDivider"));
     divider->setFixedHeight(1);
     page->addWidget(divider);
     page->addSpacing(12);

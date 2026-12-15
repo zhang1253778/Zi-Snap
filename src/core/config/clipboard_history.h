@@ -2,6 +2,7 @@
 
 #include <QColor>
 #include <QDateTime>
+#include <QFuture>
 #include <QImage>
 #include <QObject>
 #include <QStringList>
@@ -40,6 +41,7 @@ class ClipboardHistory final : public QObject
 
 public:
     explicit ClipboardHistory(QString directory);
+    ~ClipboardHistory() override;
     bool isEmpty() const { return entries_.isEmpty(); }
     QList<ClipboardHistoryEntry> entries(const ClipboardHistoryFilter& filter = {}) const;
     QStringList availableTags() const;
@@ -47,6 +49,7 @@ public:
     void captureClipboard();
     void recordText(const QString& text);
     void recordImage(const QImage& image);
+    void recordImageAsync(const QImage& image);
     static QImage thumbnail(const ClipboardHistoryEntry& entry);
     bool restore(const ClipboardHistoryEntry& entry) const;
     bool removeEntry(const QString& path);
@@ -58,7 +61,10 @@ signals:
 private:
     void recordFiles(const QStringList& files);
     void remember(ClipboardHistoryEntry entry, const std::function<bool(const QString&)>& write);
+    void commitStoredEntry(ClipboardHistoryEntry entry);
 
     QString directory_;
     QList<ClipboardHistoryEntry> entries_;
+    QList<QFuture<void>> pendingImageWrites_;
+    quint64 clearGeneration_ = 0;
 };

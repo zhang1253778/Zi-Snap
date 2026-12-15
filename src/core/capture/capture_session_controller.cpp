@@ -6,12 +6,12 @@
 
 CaptureSessionController::CaptureSessionController(Mode mode, QRectF region, QRectF display, int framesPerSecond,
                                                    Dependencies dependencies)
-    : mode_(mode), region_(region), display_(display), fps_(qBound(2, framesPerSecond, 12)),
+    : mode_(mode), region_(region), display_(display), fps_(qBound(2, framesPerSecond, 60)),
       dependencies_(std::move(dependencies)),
       status_(isRecording() ? QStringLiteral("点击开始录制，录制结束后选择保存位置。")
                             : QStringLiteral("点击开始后，在原页面向下滚动。每次保留至少三分之一的重叠。"))
 {
-    timer_.setInterval(isRecording() ? 1000 / fps_ : 330);
+    timer_.setInterval(isRecording() ? 1000 / qMin(fps_, 15) : 330);
     connect(&timer_, &QTimer::timeout, this, &CaptureSessionController::sample);
 }
 
@@ -54,7 +54,8 @@ void CaptureSessionController::togglePause()
         stopSampling();
         transition(State::Paused, isRecording() ? QStringLiteral("录制已暂停。") : QStringLiteral("采集已暂停。"));
     } else if (state_ == State::Paused) {
-        if (writer_ && audioSelected()) startRecordingAudio();
+        if (writer_ && !nativeStreamDisabled_ && writer_->supportsNativeStream()) startNativeRecording();
+        else if (writer_ && audioSelected()) startRecordingAudio();
         else beginSampling();
     }
 }
@@ -63,6 +64,7 @@ void CaptureSessionController::beginSampling()
 {
     if (isRecording() && options_.format != RecordingFormat::Mp4) segmentStartedAt_ = dependencies_.nowMs();
     ++generation_;
+    timer_.setInterval(isRecording() ? 1000 / qMin(fps_, 15) : 330);
     transition(State::Capturing, isRecording() ? QStringLiteral("正在录制画面…")
                                                : QStringLiteral("正在采集。请缓慢向下滚动。"));
     timer_.start();
@@ -77,13 +79,17 @@ void CaptureSessionController::stopSampling()
     ++generation_;
     pendingSince_.reset();
     scrollWait_ = 0;
-    if (writer_) writer_->stopAudio();
+    if (writer_) {
+        if (std::exchange(nativeStreamActive_, false)) writer_->stopNativeStream();
+        writer_->stopAudio();
+    }
 }
 
 void CaptureSessionController::displayChanged(QRectF geometry)
 {
     displayAvailable_ = geometry == display_;
-    if (state_ == State::ReadyToExport || state_ == State::ExportFailed || state_ == State::Finished) return;
+    if (state_ == State::ReadyToExport || state_ == State::Exporting || state_ == State::ExportFailed
+        || state_ == State::Finished) return;
     stopSampling();
     transition(State::Blocked, QStringLiteral("显示器已变化。可以完成并保存已采集的内容。"));
 }
@@ -101,6 +107,12 @@ void CaptureSessionController::sample()
     if (dependencies_.controlsOverlap()) {
         stopSampling();
         transition(State::Paused, QStringLiteral("控制栏进入了选区。请移开后继续。"));
+        return;
+    }
+    if (nativeStreamActive_) {
+        const auto elapsed = recordingElapsedMs();
+        transition(State::Capturing, QStringLiteral("正在录制 · %1 秒 · %2")
+            .arg(elapsed / 1000.0, 0, 'f', 1).arg(writer_->formatName()));
         return;
     }
     if (pendingSince_) {
@@ -131,7 +143,13 @@ void CaptureSessionController::sample()
 void CaptureSessionController::recordFrame(QImage frame)
 {
     if (!writer_) {
-        writer_ = dependencies_.createRecording(options_.format, frame.size(), fps_, options_.systemAudio, options_.microphone);
+        const int targetFps = options_.format == RecordingFormat::Mp4 ? fps_ : qMin(fps_, 15);
+        writer_ = dependencies_.createRecording(options_.format, frame.size(), targetFps, options_.systemAudio, options_.microphone);
+        if (writer_ && !nativeStreamDisabled_ && writer_->supportsNativeStream()) {
+            stopSampling();
+            startNativeRecording();
+            return;
+        }
         if (audioSelected()) {
             stopSampling();
             startRecordingAudio();
@@ -176,6 +194,38 @@ void CaptureSessionController::startRecordingAudio()
         if (generation != generation_) return;
         if (started) beginSampling();
         else audioStartFailed(QStringLiteral("无法启动所选音轨。请检查系统录屏或麦克风权限后重试。"));
+    });
+}
+
+void CaptureSessionController::startNativeRecording()
+{
+    transition(State::StartingAudio, QStringLiteral("正在准备原生录屏流…"));
+    const auto generation = ++generation_;
+    QTimer::singleShot(15000, this, [this, generation] {
+        if (generation == generation_) {
+            nativeStreamDisabled_ = true;
+            if (audioSelected()) startRecordingAudio();
+            else beginSampling();
+        }
+    });
+    const VideoRecording::NativeStreamConfig config{
+        .region = region_.translated(-display_.topLeft()),
+        .display = display_,
+    };
+    writer_->startNativeStream(config, *this, [this, generation](bool started) {
+        if (generation != generation_) return;
+        if (!started) {
+            nativeStreamDisabled_ = true;
+            if (audioSelected()) startRecordingAudio();
+            else beginSampling();
+            return;
+        }
+        nativeStreamActive_ = true;
+        segmentStartedAt_ = dependencies_.nowMs();
+        writer_->beginNativeSegment(recordingTimeMs_);
+        timer_.setInterval(250);
+        transition(State::Capturing, QStringLiteral("正在录制画面…"));
+        timer_.start();
     });
 }
 
@@ -273,7 +323,7 @@ QImage CaptureSessionController::finishLongCapture()
 
 void CaptureSessionController::prepareRecordingExport()
 {
-    if (state_ == State::ReadyToExport || state_ == State::ExportFailed) return;
+    if (state_ == State::ReadyToExport || state_ == State::Exporting || state_ == State::ExportFailed) return;
     stopSampling();
     transition(State::ReadyToExport, QStringLiteral("录制已停止。请选择保存位置。"));
 }
@@ -287,6 +337,30 @@ bool CaptureSessionController::saveRecording(const QString& path)
     writer_.reset();
     transition(State::Finished, {});
     return true;
+}
+
+void CaptureSessionController::saveRecordingAsync(const QString& path, std::function<void(bool)> completed)
+{
+    if (!writer_ || state_ == State::Exporting) {
+        if (completed) completed(false);
+        return;
+    }
+    transition(State::Exporting, QStringLiteral("正在保存 %1…").arg(writer_->formatName()));
+    const auto generation = ++generation_;
+    writer_->saveAsync(path, *this, [this, generation, completed = std::move(completed)](bool ok) {
+        if (generation != generation_) {
+            if (completed) completed(false);
+            return;
+        }
+        if (!ok) {
+            transition(State::ExportFailed, QStringLiteral("保存失败，录制已保留。请选择可写的位置后重试。"));
+            if (completed) completed(false);
+            return;
+        }
+        writer_.reset();
+        transition(State::Finished, {});
+        if (completed) completed(true);
+    });
 }
 
 void CaptureSessionController::discard()

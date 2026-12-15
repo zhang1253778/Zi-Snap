@@ -1,6 +1,7 @@
 #include "workspace_picture.h"
 
 #include "annotation/annotation_canvas.h"
+#include "common/ui_helpers.h"
 #include "config/capture_preferences.h"
 #include "editor/image_workspace.h"
 #include "theme/snowair_icons.h"
@@ -31,7 +32,7 @@ void WorkspacePicture::paintEvent(QPaintEvent* event)
 {
     if (pinBorder) {
         QPainter painter(this);
-        auto preferences = CapturePreferences::load();
+        auto preferences = CapturePreferences::current();
         preferences.pinBorder = true;
         paintPinnedImage(painter, rect(), pixmap(), preferences);
         if (canvas) {
@@ -76,18 +77,7 @@ void WorkspacePicture::paintPinChrome(QPainter& painter) const
         }
     }
     if (!pinPillText.isEmpty()) {
-        auto f = font();
-        f.setPixelSize(12);
-        painter.setFont(f);
-        const QFontMetrics fm(f);
-        const int w = fm.horizontalAdvance(pinPillText) + 14;
-        const int h = fm.height() + 6;
-        const QRectF pill(5, height() - h - 5, w, h);
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(QColor(0, 0, 0, 117));
-        painter.drawRoundedRect(pill, h * 0.5, h * 0.5);
-        painter.setPen(Qt::white);
-        painter.drawText(pill, Qt::AlignCenter, pinPillText);
+        UiHelpers::paintStatusPill(painter, font(), pinPillText, rect(), Qt::AlignLeft | Qt::AlignBottom, 5);
     }
     painter.restore();
 }

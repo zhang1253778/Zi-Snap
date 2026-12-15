@@ -66,6 +66,7 @@ add_library(zisnap_core STATIC
     src/core/capture/capture_media.cpp
     src/core/capture/capture_selection.cpp
     src/core/capture/capture_session_controller.cpp
+    src/core/capture/long_image.cpp
     src/core/config/capture_history.cpp
     src/core/config/capture_output.cpp
     src/core/config/capture_preferences.cpp
