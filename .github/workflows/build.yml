@@ -180,6 +180,7 @@ jobs:
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
           assets=(
@@ -189,10 +190,10 @@ jobs:
             dist/Zi-Snap-windows-x64.zip
             dist/SHA256SUMS.txt
           )
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "${assets[@]}" --clobber
+          if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${assets[@]}" --repo "$GH_REPO" --clobber
           else
-            flags=(--title "Zi-Snap $TAG" --generate-notes)
+            flags=(--repo "$GH_REPO" --title "Zi-Snap $TAG" --generate-notes)
             if [[ "$TAG" == *-* ]]; then
               flags+=(--prerelease)
             fi
