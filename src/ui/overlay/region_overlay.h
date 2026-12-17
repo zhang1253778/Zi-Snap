@@ -184,7 +184,6 @@ private:
     CapturePreferences preferences_;
     int cornerRadius_ = 0;
     bool demo_;
-    bool demoMouseThrough_ = false;
     bool demoBoard_ = false;
     int demoBoardOpacity_ = 95;
     QToolButton* demoLaser_ = nullptr;

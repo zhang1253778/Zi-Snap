@@ -1,5 +1,9 @@
 #include "text/model_manager.h"
 #include "text/ocr_service.h"
+#include "text/offline_model_downloader.h"
+#include "text/offline_translation.h"
+#include "text/ppocr_engine.h"
+#include "text/safe_archive.h"
 #include "text/translation_service.h"
 #include "text/update_checker.h"
 #include "support/core_test_base.h"
@@ -7,14 +11,22 @@
 
 #include <QDir>
 #include <QFile>
+#include <QFont>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QPainter>
 #include <QScopeGuard>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QUrlQuery>
+#include <QtEndian>
+
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <cstring>
 
 namespace {
 
@@ -111,6 +123,17 @@ private slots:
             << QStringLiteral("zh-CN") << QStringLiteral("zh") << QStringLiteral("en") << QStringLiteral("Keep the preview window open.");
         QTest::newRow("saved English target reverses English OCR") << QStringLiteral("OK") << QStringLiteral("en")
             << QStringLiteral("en") << QStringLiteral("zh") << QStringLiteral("确定");
+        QTest::newRow("Chinese tech doc with heavy code identifiers translates to English")
+            << QStringLiteral("复用模块：全部收口在 src/core/text/ocr_service.{h,cpp} (SSOT)，抽离了 "
+                              "OcrService::{dominantBackground, hasStyledMarkup, stripStyledMarkup, renderRichHtml} "
+                              "与 extractVisionSpans()；新增 detectsInlineCodeChipsAndColoredLinksWithoutPollutingLine，"
+                              "ctest --test-dir build-local --output-on-failure 全部通过。12 files changed")
+            << QStringLiteral("zh-CN") << QStringLiteral("auto") << QStringLiteral("en")
+            << QStringLiteral("Reused modules: centralized in src/core/text/ocr_service.{h,cpp}.");
+        QTest::newRow("English prose quoting one Chinese word translates to Chinese")
+            << QStringLiteral("The Chinese greeting 你好 means hello in everyday English conversation.")
+            << QStringLiteral("en") << QStringLiteral("auto") << QStringLiteral("zh")
+            << QStringLiteral("中文问候语“你好”在日常英语对话中表示 hello。");
     }
     void translatesBothDirectionsAutomatically()
     {
@@ -222,6 +245,8 @@ private slots:
         QTest::addColumn<QString>("expected");
         QTest::newRow("reordered") << QStringLiteral(R"({"segments":[{"id":2,"text":"第二段"},{"id":1,"text":"第一段"}]})")
             << 2 << QStringLiteral("第一段\n\n第二段");
+        QTest::newRow("string ids with preface") << QStringLiteral("Result:\n{\"segments\":[{\"id\":\"1\",\"text\":\"第一段\"},{\"id\":\"2\",\"text\":\"第二段\"}]}")
+            << 2 << QStringLiteral("第一段\n\n第二段");
         QTest::newRow("duplicate ids use plain text") << QStringLiteral(R"({"segments":[{"id":1,"text":"第一段"},{"id":1,"text":"第二段"}]})")
             << 0 << QStringLiteral("第一段\n\n第二段");
         QTest::newRow("missing segment keeps OCR") << QStringLiteral(R"({"segments":[{"id":1,"text":"第一段"}]})") << 0 << QString{};
@@ -254,10 +279,145 @@ private slots:
         QCOMPARE(network.requests.constFirst().rawHeader("Authorization"), "Bearer secret");
         const auto request = QJsonDocument::fromJson(network.bodies.constFirst()).object();
         QCOMPARE(request.value(QStringLiteral("model")).toString(), settings.model);
+        QVERIFY(!request.contains(QStringLiteral("enable_thinking")));
         const auto messages = request.value(QStringLiteral("messages")).toArray();
         QVERIFY(messages.at(0).toObject().value(QStringLiteral("content")).toString().contains(settings.prompt));
         const auto input = QJsonDocument::fromJson(messages.at(1).toObject().value(QStringLiteral("content")).toString().toUtf8());
         QCOMPARE(input.object().value(QStringLiteral("segments")).toArray().count(), 2);
+    }
+    void resolvesOpenAiBaseUrlsAndReportsServerErrorDetails()
+    {
+        QCOMPARE(TranslationService::resolveOpenAiEndpoint(QStringLiteral("https://maas.qianwenaiapi.com/compatible-mode/v1")).toString(),
+                 QStringLiteral("https://maas.qianwenaiapi.com/compatible-mode/v1/chat/completions"));
+        QCOMPARE(TranslationService::resolveOpenAiEndpoint(QStringLiteral("https://maas.qianwenaiapi.com/compatible-mode/v1/")).toString(),
+                 QStringLiteral("https://maas.qianwenaiapi.com/compatible-mode/v1/chat/completions"));
+        QCOMPARE(TranslationService::resolveOpenAiEndpoint(QStringLiteral("https://api.openai.com")).toString(),
+                 QStringLiteral("https://api.openai.com/v1/chat/completions"));
+        QCOMPARE(TranslationService::resolveOpenAiEndpoint(QStringLiteral("https://api.openai.com/v1/chat/completions")).toString(),
+                 QStringLiteral("https://api.openai.com/v1/chat/completions"));
+        QCOMPARE(TranslationService::resolveOpenAiEndpoint(QStringLiteral("https://my.azure.com/openai/deployments/d/chat/completions?api-version=2024-02-01")).toString(),
+                 QStringLiteral("https://my.azure.com/openai/deployments/d/chat/completions?api-version=2024-02-01"));
+
+        TranslationNetwork network;
+        const QJsonObject choice{{QStringLiteral("message"),
+                                  QJsonObject{{QStringLiteral("content"), QStringLiteral("<think>reasoning</think>\n你好")}}},
+                                 {QStringLiteral("finish_reason"), QStringLiteral("stop")}};
+        network.responses = {
+            {QJsonDocument(QJsonObject{{QStringLiteral("choices"), QJsonArray{choice}}}).toJson()},
+            {R"({"error":{"message":"The model `qwen3.8-flash` does not exist"}})", 400},
+        };
+        TranslationService service(network);
+        TranslationService::Settings settings;
+        settings.provider = TranslationService::Provider::OpenAI;
+        settings.openAiEndpoint = QStringLiteral("https://maas.qianwenaiapi.com/compatible-mode/v1");
+        settings.model = QStringLiteral("qwen3.8-flash");
+        settings.quickSource = QStringLiteral("en");
+        settings.quickTarget = QStringLiteral("zh");
+
+        QString text;
+        QString error;
+        bool done = false;
+        service.requestQuick(settings, QStringLiteral("Hello"), QStringLiteral("sk-test"), [&](const QString& t, const QString& e) {
+            text = t;
+            error = e;
+            done = true;
+        });
+        QTRY_VERIFY(done);
+        QVERIFY(error.isEmpty());
+        QCOMPARE(text, QStringLiteral("你好"));
+        QCOMPARE(network.requests.constFirst().url().toString(),
+                 QStringLiteral("https://maas.qianwenaiapi.com/compatible-mode/v1/chat/completions"));
+        const auto sentBody = QJsonDocument::fromJson(network.bodies.constFirst()).object();
+        QCOMPARE(sentBody.value(QStringLiteral("enable_thinking")), QJsonValue(false));
+        const auto sentMessages = sentBody.value(QStringLiteral("messages")).toArray();
+        QVERIFY(!TranslationService::defaultOpenAiPrompt().isEmpty());
+        QCOMPARE(settings.prompt, TranslationService::defaultOpenAiPrompt());
+        QVERIFY(sentMessages.at(0).toObject().value(QStringLiteral("content")).toString()
+            .contains(TranslationService::defaultOpenAiPrompt()));
+
+        settings.prompt.clear();
+        QVERIFY(TranslationService::saveSettings(settings));
+        QCOMPARE(TranslationService::loadSettings().prompt, TranslationService::defaultOpenAiPrompt());
+
+        done = false;
+        service.requestQuick(settings, QStringLiteral("Hello"), QStringLiteral("sk-test"), [&](const QString& t, const QString& e) {
+            text = t;
+            error = e;
+            done = true;
+        });
+        QTRY_VERIFY(done);
+        QVERIFY(text.isEmpty());
+        QVERIFY(error.contains(QStringLiteral("HTTP 400")));
+        QVERIFY(error.contains(QStringLiteral("does not exist")));
+    }
+    void appliesOpenAiAdvancedOptionsAndStreamsSse()
+    {
+        using ThinkingMode = TranslationService::ThinkingMode;
+        TranslationService::Settings settings;
+        settings.provider = TranslationService::Provider::OpenAI;
+        settings.openAiEndpoint = QStringLiteral("https://maas.qianwenaiapi.com/compatible-mode/v1");
+        settings.model = QStringLiteral("qwen3.8-flash");
+        settings.thinkingMode = ThinkingMode::On;
+        settings.temperature = 1.2;
+        settings.stream = true;
+        settings.quickSource = QStringLiteral("en");
+        settings.quickTarget = QStringLiteral("zh");
+        QVERIFY(TranslationService::saveSettings(settings));
+
+        const auto loaded = TranslationService::loadSettings();
+        QCOMPARE(loaded.thinkingMode, ThinkingMode::On);
+        QCOMPARE(loaded.temperature, 1.2);
+        QCOMPARE(loaded.stream, true);
+
+        TranslationNetwork network;
+        const QByteArray sseQuick =
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"thinking...\"}}]}\n\n"
+            "data: {\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}\n\n"
+            "data: {\"choices\":[{\"delta\":{\"content\":\"，世界！\"},\"finish_reason\":\"stop\"}]}\n\n"
+            "data: [DONE]\n\n";
+        const QByteArray sseSegments =
+            "data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"segments\\\":[{\\\"id\\\":1,\\\"text\\\":\\\"标题\\\"},\"}}]}\n\n"
+            "data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"id\\\":2,\\\"text\\\":\\\"正文\\\"}]}\"},\"finish_reason\":\"stop\"}]}\n\n"
+            "data: [DONE]\n\n";
+        network.responses = {{sseQuick}, {sseSegments}};
+
+        TranslationService service(network);
+        QString text;
+        QString error;
+        QStringList updates;
+        bool done = false;
+        service.requestQuick(loaded, QStringLiteral("Hello, world!"), QStringLiteral("sk-test"),
+            [&](const QString& t, const QString& e) { text = t; error = e; done = true; },
+            [&](const QString& status) { updates.append(status); });
+        QTRY_VERIFY(done);
+        QVERIFY(error.isEmpty());
+        QCOMPARE(text, QStringLiteral("你好，世界！"));
+        QVERIFY(updates.contains(QStringLiteral("你好")));
+        QVERIFY(updates.contains(QStringLiteral("你好，世界！")));
+        const auto body1 = QJsonDocument::fromJson(network.bodies.at(0)).object();
+        QCOMPARE(body1.value(QStringLiteral("enable_thinking")), QJsonValue(true));
+        QCOMPARE(body1.value(QStringLiteral("temperature")).toDouble(), 1.2);
+        QCOMPARE(body1.value(QStringLiteral("stream")), QJsonValue(true));
+        QCOMPARE(network.requests.at(0).rawHeader("Accept"), "text/event-stream");
+
+        auto screenshotSettings = loaded;
+        screenshotSettings.thinkingMode = ThinkingMode::ServerDefault;
+        screenshotSettings.temperature = -1.0;
+        const TextRecognition original{.text = QStringLiteral("Title\nBody"),
+            .lines = {{QStringLiteral("Title"), QRectF(0, 0, 40, 10)}, {QStringLiteral("Body"), QRectF(0, 30, 50, 10)}}};
+        TranslationService::ScreenshotResult shotResult;
+        done = false;
+        service.translateScreenshot(original, screenshotSettings, QStringLiteral("sk-test"), {},
+            [&](auto reply) { shotResult = std::move(reply); done = true; });
+        QTRY_VERIFY(done);
+        QVERIFY(shotResult.error.isEmpty());
+        QCOMPARE(shotResult.paragraphs.size(), 2);
+        QCOMPARE(shotResult.paragraphs[0].text, QStringLiteral("标题"));
+        QCOMPARE(shotResult.paragraphs[1].text, QStringLiteral("正文"));
+        const auto body2 = QJsonDocument::fromJson(network.bodies.at(1)).object();
+        QVERIFY(!body2.contains(QStringLiteral("enable_thinking")));
+        QVERIFY(!body2.contains(QStringLiteral("temperature")));
+        QCOMPARE(body2.value(QStringLiteral("stream")), QJsonValue(true));
     }
     void groupsOcrLinesByParagraphGeometry()
     {
@@ -278,6 +438,131 @@ private slots:
         QCOMPARE(paragraphs[2].text, QStringLiteral("Right column"));
         QCOMPARE(paragraphs[3].text, QStringLiteral("下一段"));
         QVERIFY(OcrService::paragraphs({lines.front(), {QStringLiteral("Without position"), {}}}).isEmpty());
+    }
+    void preservesListItemsAlignmentAndCodeStyleInParagraphs()
+    {
+        const QList<OcrTextBlock> listLines{
+            {QStringLiteral("• First bullet"), QRectF(40, 20, 180, 22)},
+            {QStringLiteral("• Second bullet"), QRectF(40, 46, 190, 22)},
+            {QStringLiteral("1. Step one"), QRectF(40, 72, 160, 22)},
+            {QStringLiteral("2. Step two"), QRectF(40, 98, 160, 22)},
+        };
+        const auto listParagraphs = OcrService::paragraphs(listLines);
+        QCOMPARE(listParagraphs.size(), 4);
+        QCOMPARE(listParagraphs[0].text, QStringLiteral("• First bullet"));
+        QCOMPARE(listParagraphs[2].text, QStringLiteral("1. Step one"));
+
+        const QList<OcrTextBlock> centeredLines{
+            {QStringLiteral("Centered heading line"), QRectF(60, 20, 200, 24)},
+            {QStringLiteral("short subtitle"), QRectF(100, 48, 120, 24)},
+        };
+        const auto centered = OcrService::paragraphs(centeredLines);
+        QCOMPARE(centered.size(), 1);
+        QCOMPARE(centered.first().alignment, OcrTextAlignment::Center);
+
+        const QList<OcrTextBlock> rightLines{
+            {QStringLiteral("Right aligned amount"), QRectF(60, 20, 200, 24)},
+            {QStringLiteral("USD 99.00"), QRectF(140, 48, 120, 24)},
+        };
+        const auto rightAligned = OcrService::paragraphs(rightLines);
+        QCOMPARE(rightAligned.size(), 1);
+        QCOMPARE(rightAligned.first().alignment, OcrTextAlignment::Right);
+
+        const auto codeBlocks = OcrService::paragraphs({
+            {QStringLiteral("cmake --build build-local"), QRectF(20, 20, 220, 20)},
+            {QStringLiteral("Normal readable sentence"), QRectF(20, 80, 220, 20)},
+            {QStringLiteral("Extraction of common capabilities: Extracted OcrService::analyzeStyle() and helpers."), QRectF(20, 140, 460, 20)},
+        });
+        QCOMPARE(codeBlocks.size(), 3);
+        QVERIFY(codeBlocks[0].monospace);
+        QVERIFY(!codeBlocks[1].monospace);
+        QVERIFY(!codeBlocks[2].monospace);
+    }
+    void detectsInlineCodeChipsAndColoredLinksWithoutPollutingLine()
+    {
+        QImage canvas(640, 120, QImage::Format_RGB32);
+        canvas.fill(QColor(255, 255, 255));
+        QPainter painter(&canvas);
+        painter.setRenderHint(QPainter::TextAntialiasing);
+        QFont font;
+        font.setPixelSize(22);
+        painter.setFont(font);
+
+        const QRect span1(20, 36, 95, 34);
+        const QRect chipRect(120, 34, 150, 38);
+        const QRect span3(276, 36, 110, 34);
+        const QRect linkRect(390, 36, 220, 34);
+
+        painter.setPen(QColor(30, 30, 32));
+        painter.drawText(span1, Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("Use core"));
+        painter.fillRect(chipRect, QColor(240, 242, 246));
+        painter.drawText(chipRect.adjusted(6, 0, -6, 0), Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("OcrService"));
+        painter.drawText(span3, Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("and check"));
+        painter.setPen(QColor(22, 119, 255));
+        painter.drawText(linkRect, Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("CAPABILITY.md"));
+        painter.end();
+
+        OcrTextBlock block;
+        block.text = QStringLiteral("Use core OcrService and check CAPABILITY.md");
+        block.bounds = QRectF(20, 34, 590, 38);
+        block.lineHeight = 28;
+        block.spans = {
+            {QStringLiteral("Use core"), QRectF(span1)},
+            {QStringLiteral(" "), {}},
+            {QStringLiteral("OcrService"), QRectF(chipRect.adjusted(4, 2, -4, -2))},
+            {QStringLiteral(" "), {}},
+            {QStringLiteral("and check"), QRectF(span3)},
+            {QStringLiteral(" "), {}},
+            {QStringLiteral("CAPABILITY.md"), QRectF(linkRect)},
+        };
+
+        const QColor pageBg = OcrService::dominantBackground(canvas);
+        QCOMPARE(pageBg, QColor(255, 255, 255));
+        const auto style = OcrService::analyzeStyle(canvas, block, {}, pageBg);
+        QCOMPARE(style.background, QColor(255, 255, 255));
+        QVERIFY(style.foreground.red() < 90 && style.foreground.blue() < 110);
+        QVERIFY(style.codeBackground.isValid());
+        QVERIFY(style.styledMarkup.contains(QStringLiteral("`OcrService`")));
+        QVERIFY(style.styledMarkup.contains(QStringLiteral("<c#")));
+        QVERIFY(style.styledMarkup.contains(QStringLiteral("CAPABILITY.md</c>")));
+        QCOMPARE(OcrService::stripStyledMarkup(style.styledMarkup), block.text);
+        const QString html = OcrService::renderRichHtml(style.styledMarkup, style);
+        QVERIFY(html.contains(QStringLiteral("<code style=\"background-color:")));
+        QVERIFY(html.contains(QStringLiteral("<span style=\"color:#")));
+    }
+    void analyzesForegroundColorAndFontWeightFromImage()
+    {
+        QImage canvas(420, 200, QImage::Format_RGB32);
+        canvas.fill(QColor(250, 250, 252));
+        QPainter painter(&canvas);
+        painter.setRenderHint(QPainter::TextAntialiasing);
+
+        const QRect blueRect(24, 24, 340, 40);
+        QFont regularFont;
+        regularFont.setPixelSize(28);
+        regularFont.setWeight(QFont::Normal);
+        painter.setFont(regularFont);
+        painter.setPen(QColor(22, 119, 255));
+        painter.drawText(blueRect, Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("Link text sample"));
+
+        const QRect redBoldRect(24, 96, 340, 44);
+        QFont boldFont;
+        boldFont.setPixelSize(28);
+        boldFont.setWeight(QFont::ExtraBold);
+        painter.setFont(boldFont);
+        painter.setPen(QColor(217, 48, 37));
+        painter.drawText(redBoldRect, Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("ERROR HEADING"));
+        painter.end();
+
+        const auto blueStyle = OcrService::analyzeStyle(canvas, {QStringLiteral("Link text sample"), QRectF(blueRect), 28});
+        QCOMPARE(blueStyle.background, QColor(250, 250, 252));
+        QVERIFY(blueStyle.foreground.blue() > blueStyle.foreground.red() + 120);
+        QVERIFY(!blueStyle.bold);
+
+        const auto redStyle = OcrService::analyzeStyle(canvas, {QStringLiteral("ERROR HEADING"), QRectF(redBoldRect), 28});
+        QCOMPARE(redStyle.background, QColor(250, 250, 252));
+        QVERIFY(redStyle.foreground.red() > redStyle.foreground.blue() + 120);
+        QVERIFY(redStyle.bold);
     }
     void ocrAutomaticallyTriesNativeThenTesseract()
     {
@@ -362,7 +647,10 @@ private slots:
         qputenv("PATH", QFile::encodeName(programs.path() + QDir::listSeparator()) + oldPath);
         qputenv("ZISNAP_TEST_OCR_LANGUAGE", language);
         const OcrService service(nullptr);
-        const auto status = service.engines().first();
+        const auto engines = service.engines();
+        const auto it = std::ranges::find(engines, OcrEngine::Tesseract, &OcrEngineStatus::engine);
+        QVERIFY(it != engines.end());
+        const auto status = *it;
         QCOMPARE(status.engine, OcrEngine::Tesseract);
         QCOMPARE(status.available, expectedError.isEmpty());
         const auto result = service.recognize(QImage(8, 8, QImage::Format_RGB32), OcrEngine::Tesseract);
@@ -393,6 +681,10 @@ private slots:
         QVERIFY2(ModelManager::migrateDirectory(dirB, &error), qPrintable(error));
         QCOMPARE(ModelManager::directory(), QDir::cleanPath(dirB));
         QVERIFY(QFile::exists(QDir(dirB).filePath(QStringLiteral("custom_lang.traineddata"))));
+        // Reject migrating into a subdirectory of the current model directory.
+        QString cycleError;
+        QVERIFY(!ModelManager::migrateDirectory(QDir(dirB).filePath(QStringLiteral("nested/sub")), &cycleError));
+        QVERIFY(!cycleError.isEmpty());
         QVERIFY(!ModelManager::components().isEmpty());
     }
     void passesCustomModelDirectoryToTesseract()
@@ -452,6 +744,18 @@ private slots:
 
         const auto invalid = UpdateChecker::parseReleaseJson("not-json", QStringLiteral("1.0.0"));
         QVERIFY(!invalid.error.isEmpty());
+
+        // Reject untrusted or non-HTTPS release URLs and fall back to the official releases page.
+        for (const char* badUrl : {"file:///etc/passwd", "javascript:alert(1)",
+                                   "http://github.com/zhang1253778/Zi-Snap/releases",
+                                   "https://evil.example.com/zhang1253778/Zi-Snap/releases"}) {
+            const QByteArray malicious = QByteArray("{\"tag_name\":\"v9.9.9\",\"html_url\":\"") + badUrl + "\"}";
+            const auto parsed = UpdateChecker::parseReleaseJson(malicious, QStringLiteral("1.0.0"));
+            QVERIFY(parsed.error.isEmpty());
+            QCOMPARE(parsed.url, UpdateChecker::releasesPageUrl().toString());
+        }
+        QVERIFY(UpdateChecker::isSafeReleaseUrl(QUrl(QStringLiteral("https://github.com/zhang1253778/Zi-Snap/releases/tag/v1.0.0"))));
+        QVERIFY(!UpdateChecker::isSafeReleaseUrl(QUrl(QStringLiteral("file:///tmp/x"))));
     }
     void translatesMultipleParagraphsInParallelWhilePreservingOrder()
     {
@@ -488,6 +792,317 @@ private slots:
         QCOMPARE(result.paragraphs[1].text, QStringLiteral("段落二"));
         QCOMPARE(result.paragraphs[2].text, QStringLiteral("段落三"));
         QCOMPARE(result.paragraphs[3].text, QStringLiteral("段落四"));
+    }
+
+    void validatesPpOcrAndOfflineTranslationManagersAndSettings()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        QVERIFY(ModelManager::setDirectory(temp.path()));
+
+        QCOMPARE(PpOcrEngine::variants().size(), 2);
+        QCOMPARE(PpOcrEngine::clampVariant(0), PpOcrVariant::Tiny);
+        QCOMPARE(PpOcrEngine::clampVariant(1), PpOcrVariant::Small);
+        QCOMPARE(OcrService::engineName(OcrEngine::PpOcr), QStringLiteral("PP-OCRv6（离线增强）"));
+        QVERIFY(!PpOcrEngine::isInstalled(PpOcrVariant::Tiny));
+        QVERIFY(!PpOcrEngine::isAnyInstalled());
+        QVERIFY(!PpOcrEngine::backend().unavailableReason().isEmpty());
+
+        // Simulate installed runtime + Tiny pack and verify detection, migration, and uninstall.
+        QVERIFY(QDir().mkpath(QFileInfo(PpOcrEngine::runtimePath()).absolutePath()));
+        QFile runtime(PpOcrEngine::runtimePath());
+        QVERIFY(runtime.open(QIODevice::WriteOnly));
+        runtime.write(QByteArray(120 * 1024, 'x'));
+        runtime.close();
+        QVERIFY(PpOcrEngine::isRuntimeInstalled());
+
+        const QString tinyDir = PpOcrEngine::modelDirectory(PpOcrVariant::Tiny);
+        QVERIFY(QDir().mkpath(tinyDir));
+        for (const auto* name : {"det.lwm", "cls.lwm", "rec.lwm", "ppocr_keys.txt"}) {
+            QFile f(QDir(tinyDir).filePath(QString::fromLatin1(name)));
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("data");
+            f.close();
+        }
+        QFile marker(QDir(tinyDir).filePath(QStringLiteral("pack.id")));
+        QVERIFY(marker.open(QIODevice::WriteOnly));
+        marker.write("ppocrv6-tiny-1.2.0");
+        marker.close();
+        QVERIFY(PpOcrEngine::isModelInstalled(PpOcrVariant::Tiny));
+        QVERIFY(PpOcrEngine::isInstalled(PpOcrVariant::Tiny));
+        QVERIFY(!PpOcrEngine::isInstalled(PpOcrVariant::Small));
+
+        QTemporaryDir migrated;
+        QVERIFY(migrated.isValid());
+        QString migrateErr;
+        QVERIFY(ModelManager::migrateDirectory(migrated.path(), &migrateErr));
+        QVERIFY(PpOcrEngine::isInstalled(PpOcrVariant::Tiny));
+
+        QVERIFY(PpOcrEngine::uninstall(PpOcrVariant::Tiny));
+        QVERIFY(!PpOcrEngine::isInstalled(PpOcrVariant::Tiny));
+        QVERIFY(!PpOcrEngine::isRuntimeInstalled());
+
+        // Offline translation packs, pair resolution, and provider persistence.
+        QCOMPARE(OfflineTranslation::packs().size(), 8);
+        QCOMPARE(OfflineTranslation::resolvePairIds(QStringLiteral("zh"), QStringLiteral("en")),
+                 QStringList{QStringLiteral("zh-en")});
+        QCOMPARE(OfflineTranslation::resolvePairIds(QStringLiteral("en"), QStringLiteral("ja")),
+                 QStringList{QStringLiteral("en-ja")});
+        QCOMPARE(OfflineTranslation::resolvePairIds(QStringLiteral("zh-CN"), QStringLiteral("ja")),
+                 (QStringList{QStringLiteral("zh-en"), QStringLiteral("en-ja")}));
+        QVERIFY(OfflineTranslation::resolvePairIds(QStringLiteral("en"), QStringLiteral("en")).isEmpty());
+        QVERIFY(!OfflineTranslation::isAnyPackInstalled());
+
+        TranslationService::Settings settings;
+        settings.provider = TranslationService::Provider::Offline;
+        QVERIFY(!TranslationService::configurationError(settings).isEmpty());
+        QVERIFY(TranslationService::saveSettings(settings));
+        QCOMPARE(TranslationService::loadSettings().provider, TranslationService::Provider::Offline);
+    }
+
+    void extractsSafeArchivesAndBlocksTraversalSymlinksAndTampering()
+    {
+        auto crc32 = [](const QByteArray& data) -> uint32_t {
+            uint32_t c = 0xFFFFFFFFu;
+            for (unsigned char b : data) {
+                c ^= b;
+                for (int k = 0; k < 8; ++k) c = (c & 1u) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+            }
+            return ~c;
+        };
+        auto rawDeflate = [](const QByteArray& data) -> QByteArray {
+            const QByteArray z = qCompress(data, 6);
+            return z.mid(6, z.size() - 10);
+        };
+        auto makeGzip = [&](const QByteArray& payload) -> QByteArray {
+            QByteArray gz;
+            gz.append("\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03", 10);
+            gz.append(rawDeflate(payload));
+            char tail[8]{};
+            qToLittleEndian<quint32>(crc32(payload), tail);
+            qToLittleEndian<quint32>(quint32(payload.size()), tail + 4);
+            gz.append(tail, 8);
+            return gz;
+        };
+        struct ZipItem { QByteArray name; QByteArray data; bool deflate = true; bool symlink = false; };
+        auto makeZip = [&](const QList<ZipItem>& items) -> QByteArray {
+            QByteArray out;
+            QByteArray central;
+            for (const auto& item : items) {
+                const QByteArray body = item.deflate ? rawDeflate(item.data) : item.data;
+                const quint32 offset = quint32(out.size());
+                const quint16 method = item.deflate ? 8 : 0;
+                const quint32 crc = crc32(item.data);
+                QByteArray lh(30, '\0');
+                qToLittleEndian<quint32>(0x04034B50u, lh.data());
+                qToLittleEndian<quint16>(20, lh.data() + 4);
+                qToLittleEndian<quint16>(method, lh.data() + 8);
+                qToLittleEndian<quint32>(crc, lh.data() + 14);
+                qToLittleEndian<quint32>(quint32(body.size()), lh.data() + 18);
+                qToLittleEndian<quint32>(quint32(item.data.size()), lh.data() + 22);
+                qToLittleEndian<quint16>(quint16(item.name.size()), lh.data() + 26);
+                out.append(lh).append(item.name).append(body);
+
+                QByteArray cd(46, '\0');
+                qToLittleEndian<quint32>(0x02014B50u, cd.data());
+                qToLittleEndian<quint16>((3u << 8) | 20u, cd.data() + 4); // Unix
+                qToLittleEndian<quint16>(20, cd.data() + 6);
+                qToLittleEndian<quint16>(method, cd.data() + 10);
+                qToLittleEndian<quint32>(crc, cd.data() + 16);
+                qToLittleEndian<quint32>(quint32(body.size()), cd.data() + 20);
+                qToLittleEndian<quint32>(quint32(item.data.size()), cd.data() + 24);
+                qToLittleEndian<quint16>(quint16(item.name.size()), cd.data() + 28);
+                const quint32 extAttr = item.symlink ? (0120777u << 16) : (0100644u << 16);
+                qToLittleEndian<quint32>(extAttr, cd.data() + 38);
+                qToLittleEndian<quint32>(offset, cd.data() + 42);
+                central.append(cd).append(item.name);
+            }
+            const quint32 cdOffset = quint32(out.size());
+            out.append(central);
+            QByteArray eocd(22, '\0');
+            qToLittleEndian<quint32>(0x06054B50u, eocd.data());
+            qToLittleEndian<quint16>(quint16(items.size()), eocd.data() + 8);
+            qToLittleEndian<quint16>(quint16(items.size()), eocd.data() + 10);
+            qToLittleEndian<quint32>(quint32(central.size()), eocd.data() + 12);
+            qToLittleEndian<quint32>(cdOffset, eocd.data() + 16);
+            out.append(eocd);
+            return out;
+        };
+        auto makeTarEntry = [](const QByteArray& name, const QByteArray& data, char typeFlag = '0') -> QByteArray {
+            QByteArray hdr(512, '\0');
+            std::memcpy(hdr.data(), name.constData(), size_t(std::min<qsizetype>(name.size(), 99)));
+            std::memcpy(hdr.data() + 100, "0000644\0", 8);
+            std::memcpy(hdr.data() + 108, "0000000\0", 8);
+            std::memcpy(hdr.data() + 116, "0000000\0", 8);
+            const QByteArray sz = QByteArray::number(data.size(), 8).rightJustified(11, '0');
+            std::memcpy(hdr.data() + 124, sz.constData(), 11);
+            std::memcpy(hdr.data() + 136, "00000000000\0", 12);
+            std::memset(hdr.data() + 148, ' ', 8);
+            hdr[156] = typeFlag;
+            std::memcpy(hdr.data() + 257, "ustar\0", 6);
+            std::memcpy(hdr.data() + 263, "00", 2);
+            unsigned sum = 0;
+            for (unsigned char b : hdr) sum += b;
+            const QByteArray chk = QByteArray::number(sum, 8).rightJustified(6, '0');
+            std::memcpy(hdr.data() + 148, chk.constData(), 6);
+            hdr[154] = '\0';
+            hdr[155] = ' ';
+            QByteArray out = hdr + data;
+            if (const int rem = int(data.size() % 512); rem != 0) out.append(512 - rem, '\0');
+            return out;
+        };
+
+        // 1. GZIP round-trip + size cap enforcement
+        const QByteArray sampleData = QByteArray("Zi-Snap offline model payload ").repeated(400);
+        const QString gzPath = temp_.filePath(QStringLiteral("sample.bin.gz"));
+        {
+            QFile f(gzPath);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(makeGzip(sampleData));
+        }
+        const QString gzOut = temp_.filePath(QStringLiteral("sample.bin"));
+        QString err;
+        QVERIFY2(OfflineModelDownloader::extractGzip(gzPath, gzOut, &err), qPrintable(err));
+        {
+            QFile f(gzOut);
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            QCOMPARE(f.readAll(), sampleData);
+        }
+        // Bomb/size-limit check
+        SafeArchive::ExtractOptions tinyLimit;
+        tinyLimit.maxTotalBytes = 128;
+        QVERIFY(!SafeArchive::extractGzip(gzPath, temp_.filePath(QStringLiteral("bomb.bin")), tinyLimit, &err));
+
+        // 2. ZIP Deflate + Stored + symlink skip + Zip-Slip rejection + prefix flat extraction
+        const QString goodZip = temp_.filePath(QStringLiteral("good.zip"));
+        {
+            QFile f(goodZip);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(makeZip({
+                {"runtimes/osx-arm64/native/libdemo.dylib", sampleData, true, false},
+                {"runtimes/osx-arm64/native/stored.txt", "hello-stored", false, false},
+                {"runtimes/osx-arm64/native/link.so", "/etc/passwd", false, true},
+            }));
+        }
+        const QString zipDir = temp_.filePath(QStringLiteral("zip-out"));
+        QVERIFY2(OfflineModelDownloader::extractZip(goodZip, zipDir, &err), qPrintable(err));
+        QVERIFY(QFileInfo(QDir(zipDir).filePath(QStringLiteral("runtimes/osx-arm64/native/libdemo.dylib"))).isFile());
+        QVERIFY(QFileInfo(QDir(zipDir).filePath(QStringLiteral("runtimes/osx-arm64/native/stored.txt"))).isFile());
+        QVERIFY(!QFileInfo::exists(QDir(zipDir).filePath(QStringLiteral("runtimes/osx-arm64/native/link.so"))));
+
+        const QString flatDir = temp_.filePath(QStringLiteral("zip-flat"));
+        QVERIFY2(OfflineModelDownloader::extractZipPrefixFlat(goodZip, QStringLiteral("runtimes/osx-arm64/native/*"), flatDir, &err),
+                 qPrintable(err));
+        QVERIFY(QFileInfo(QDir(flatDir).filePath(QStringLiteral("libdemo.dylib"))).isFile());
+        QVERIFY(QFileInfo(QDir(flatDir).filePath(QStringLiteral("stored.txt"))).isFile());
+        QVERIFY(!QFileInfo::exists(QDir(flatDir).filePath(QStringLiteral("link.so"))));
+
+        const QString evilZip = temp_.filePath(QStringLiteral("evil.zip"));
+        {
+            QFile f(evilZip);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(makeZip({{"../escape.txt", "pwned", true, false}}));
+        }
+        QVERIFY(!OfflineModelDownloader::extractZip(evilZip, temp_.filePath(QStringLiteral("zip-evil-out")), &err));
+        QVERIFY(!QFileInfo::exists(temp_.filePath(QStringLiteral("escape.txt"))));
+
+        // 3. TAR.GZ extraction + symlink skip + path traversal rejection + cancellation
+        const QString goodTarGz = temp_.filePath(QStringLiteral("good.tar.gz"));
+        {
+            QByteArray tar;
+            tar.append(makeTarEntry("pkg/model.bin", sampleData, '0'));
+            tar.append(makeTarEntry("pkg/evil_link", "/etc/passwd", '2'));
+            tar.append(1024, '\0');
+            QFile f(goodTarGz);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(makeGzip(tar));
+        }
+        const QString tarOut = temp_.filePath(QStringLiteral("tar-out"));
+        QVERIFY2(OfflineModelDownloader::extractTarGz(goodTarGz, tarOut, &err), qPrintable(err));
+        QCOMPARE(QFileInfo(QDir(tarOut).filePath(QStringLiteral("pkg/model.bin"))).size(), sampleData.size());
+        QVERIFY(!QFileInfo::exists(QDir(tarOut).filePath(QStringLiteral("pkg/evil_link"))));
+
+        std::atomic<bool> alreadyCancelled{true};
+        QVERIFY(!OfflineModelDownloader::extractTarGz(goodTarGz, temp_.filePath(QStringLiteral("tar-cancelled")), &err, &alreadyCancelled));
+
+        const QString evilTarGz = temp_.filePath(QStringLiteral("evil.tar.gz"));
+        {
+            QByteArray tar = makeTarEntry("../../outside.txt", "bad", '0') + QByteArray(1024, '\0');
+            QFile f(evilTarGz);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(makeGzip(tar));
+        }
+        QVERIFY(!OfflineModelDownloader::extractTarGz(evilTarGz, temp_.filePath(QStringLiteral("tar-evil-out")), &err));
+
+        // 4. Downloader security policies: HTTPS enforcement, no third-party proxy by default, SHA-256 sidecar & binary verification
+        QCOMPARE(OfflineModelDownloader::githubMirrors(QStringLiteral("https://github.com/org/repo/a.zip")).size(), 1);
+        QVERIFY(OfflineModelDownloader::githubMirrors(QStringLiteral("https://github.com/org/repo/a.zip"), true).size() > 1);
+        std::atomic<bool> notCancelled{false};
+        QString dlErr;
+        QVERIFY(!OfflineModelDownloader::downloadFile(
+            QStringLiteral("http://example.com/file.bin"), temp_.filePath(QStringLiteral("insecure.bin")),
+            notCancelled, {}, &dlErr));
+        QVERIFY(dlErr.contains(QStringLiteral("HTTPS")));
+
+        const QString binPath = temp_.filePath(QStringLiteral("fake_runtime.bin"));
+        {
+            QByteArray binary(70 * 1024, '\0');
+#if defined(Q_OS_MACOS)
+            binary[0] = char(0xCF); binary[1] = char(0xFA); binary[2] = char(0xED); binary[3] = char(0xFE);
+#elif defined(Q_OS_WIN)
+            binary[0] = 'M'; binary[1] = 'Z';
+#else
+            binary[0] = 0x7F; binary[1] = 'E'; binary[2] = 'L'; binary[3] = 'F';
+#endif
+            QFile f(binPath);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(binary);
+        }
+        QVERIFY2(OfflineModelDownloader::writeSha256Sidecar(binPath, &err), qPrintable(err));
+        QVERIFY2(OfflineModelDownloader::verifyNativeLibraryBinary(binPath, &err), qPrintable(err));
+        // Tamper one byte and confirm sidecar verification catches it.
+        {
+            QFile f(binPath);
+            QVERIFY(f.open(QIODevice::ReadWrite));
+            QVERIFY(f.seek(100));
+            f.write("Z", 1);
+        }
+        QVERIFY(!OfflineModelDownloader::verifyNativeLibraryBinary(binPath, &err));
+
+        // 5. Stale temp file cleanup removes _pkg / .part / .tmp / .staging while preserving valid files.
+        const QString cleanRoot = temp_.filePath(QStringLiteral("model-clean"));
+        QVERIFY(ModelManager::setDirectory(cleanRoot));
+        QVERIFY(QDir().mkpath(QDir(cleanRoot).filePath(QStringLiteral("ppocr/runtime/_pkg"))));
+        const QString stalePart = QDir(cleanRoot).filePath(QStringLiteral("ppocr/model.zip.part"));
+        const QString keepFile = QDir(cleanRoot).filePath(QStringLiteral("ppocr/keep.txt"));
+        for (const QString& p : {stalePart, keepFile}) {
+            QFile f(p);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("x");
+        }
+        QVERIFY(ModelManager::cleanupStaleTempFiles() >= 2);
+        QVERIFY(!QDir(QDir(cleanRoot).filePath(QStringLiteral("ppocr/runtime/_pkg"))).exists());
+        QVERIFY(!QFileInfo::exists(stalePart));
+        QVERIFY(QFileInfo::exists(keepFile));
+
+        // 6. TranslationService rejects oversized HTTP responses cleanly.
+        TranslationNetwork oversizedNet;
+        oversizedNet.responses = {{QByteArray(5 * 1024 * 1024, 'a')}};
+        TranslationService service(oversizedNet);
+        TranslationService::Settings settings;
+        settings.provider = TranslationService::Provider::LibreTranslate;
+        settings.endpoint = QStringLiteral("https://translate.example.com/translate");
+        settings.quickSource = QStringLiteral("en");
+        settings.quickTarget = QStringLiteral("zh");
+        QString trError;
+        bool trDone = false;
+        service.requestQuick(settings, QStringLiteral("hello"), {},
+                             [&](const QString&, const QString& e) {
+                                 trError = e;
+                                 trDone = true;
+                             });
+        QTRY_VERIFY(trDone);
+        QVERIFY(!trError.isEmpty());
     }
 };
 

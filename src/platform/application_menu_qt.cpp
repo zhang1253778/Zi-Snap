@@ -2,6 +2,7 @@
 
 #include <QMenu>
 #include <QSystemTrayIcon>
+#include <QWidget>
 
 #include <utility>
 
@@ -31,6 +32,16 @@ ApplicationMenu::~ApplicationMenu() = default;
 
 bool ApplicationMenu::isAvailable() const { return QSystemTrayIcon::isSystemTrayAvailable(); }
 bool ApplicationMenu::showSettingsAtStartup() const { return !isAvailable(); }
+void ApplicationMenu::setDockIconVisible(bool) {}
+void ApplicationMenu::activateApplication() {}
+
+void ApplicationMenu::bringWindowToFront(QWidget& window)
+{
+    if (window.isMinimized()) window.showNormal();
+    else if (!window.isVisible()) window.show();
+    window.raise();
+    window.activateWindow();
+}
 
 void configureBundlePluginPath() {}
 
@@ -38,6 +49,8 @@ QString deployedPlatformPlugin()
 {
 #ifdef Q_OS_WIN
     return QStringLiteral("platforms/qwindows.dll");
+#elif defined(Q_OS_LINUX)
+    return QStringLiteral("platforms/libqxcb.so");
 #else
     return {};
 #endif

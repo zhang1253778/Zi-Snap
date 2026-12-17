@@ -1,9 +1,11 @@
 #include "actions/action_registry.h"
 #include "actions/capture_toolbar.h"
+#include "config/app_logger.h"
 #include "config/capture_history.h"
 #include "config/capture_output.h"
 #include "config/capture_preferences.h"
 #include "config/clipboard_history.h"
+#include "config/single_instance_guard.h"
 #include "imaging/image_io.h"
 #include "support/core_test_base.h"
 
@@ -12,10 +14,12 @@
 #include <QFile>
 #include <QGuiApplication>
 #include <QMimeData>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QtEndian>
 
 namespace {
 
@@ -587,6 +591,98 @@ private slots:
         QVERIFY(QFileInfo::exists(saved.path + QStringLiteral(".thumb")));
         QVERIFY(history.restore(saved));
         QCOMPARE(QGuiApplication::clipboard()->image().convertToFormat(image.format()), image);
+    }
+    void enforcesSingleInstanceAndReleasesLockOnDestroy()
+    {
+        const auto lockDir = temp_.filePath(QStringLiteral("single-instance"));
+        const QString key = QStringLiteral("io.github.zhang1253778.zisnap.test.instance");
+        {
+            SingleInstanceGuard primary(key, lockDir);
+            QVERIFY(primary.tryAcquire());
+            QVERIFY(primary.isPrimary());
+
+            SingleInstanceGuard secondary(key, lockDir);
+            QVERIFY(!secondary.tryAcquire(QByteArrayLiteral("activate")));
+            QVERIFY(!secondary.isPrimary());
+        }
+        // Once primary exits, a subsequent instance acquires the lock cleanly.
+        SingleInstanceGuard nextPrimary(key, lockDir);
+        QVERIFY(nextPrimary.tryAcquire());
+        QVERIFY(nextPrimary.isPrimary());
+    }
+    void writesRollingSanitizedLogsAndExportsDiagnostics()
+    {
+        const QString sanitized = AppLogger::sanitizeMessage(
+            QStringLiteral("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secret123 sk-test1234567890abcdef api_key=mySecretToken99"));
+        QVERIFY(!sanitized.contains(QStringLiteral("secret123")));
+        QVERIFY(!sanitized.contains(QStringLiteral("sk-test1234567890abcdef")));
+        QVERIFY(!sanitized.contains(QStringLiteral("mySecretToken99")));
+
+        const QString logDir = temp_.filePath(QStringLiteral("logs"));
+        AppLogger::install(logDir, 1024, 2);
+        const auto guard = qScopeGuard([] { AppLogger::uninstall(); });
+        QVERIFY(AppLogger::isInstalled());
+
+        for (int i = 0; i < 30; ++i) {
+            qCInfo(logApp) << "Diagnostic log entry" << i << "Bearer supersecrettoken99999999" << QString(64, u'x');
+        }
+        QVERIFY(QFileInfo::exists(AppLogger::currentLogPath()));
+        QVERIFY(QFileInfo::exists(AppLogger::currentLogPath() + QStringLiteral(".1")));
+
+        const QString reportPath = temp_.filePath(QStringLiteral("diag.txt"));
+        QString err;
+        QVERIFY2(AppLogger::exportDiagnostics(reportPath, &err), qPrintable(err));
+        QFile report(reportPath);
+        QVERIFY(report.open(QIODevice::ReadOnly));
+        const QString content = QString::fromUtf8(report.readAll());
+        QVERIFY(content.contains(QStringLiteral("Zi-Snap Diagnostics Report")));
+        QVERIFY(content.contains(QStringLiteral("Diagnostic log entry")));
+        QVERIFY(!content.contains(QStringLiteral("supersecrettoken99999999")));
+    }
+    void enforcesClipboardDiskBudgetCleansOrphansAndSkipsConcealedFormats()
+    {
+        const auto dir = temp_.filePath(QStringLiteral("clipboard-budget"));
+        QVERIFY(QDir().mkpath(dir));
+        // Place orphaned sidecars and verify constructor removes them.
+        const QString orphanStem = QString(64, u'b') + QStringLiteral(".txt");
+        const QString orphanTags = QDir(dir).filePath(orphanStem + QStringLiteral(".tags"));
+        {
+            QFile f(orphanTags);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("[\"stale\"]");
+        }
+        ClipboardHistory history(dir);
+        QVERIFY(!QFileInfo::exists(orphanTags));
+
+        // Concealed Windows/Linux password-manager formats must be ignored.
+        auto* clipboard = QGuiApplication::clipboard();
+        {
+            auto* mime = new QMimeData;
+            mime->setText(QStringLiteral("top-secret-password-1"));
+            QByteArray zero(4, '\0');
+            mime->setData(QStringLiteral("application/x-qt-windows-mime;value=\"CanIncludeInClipboardHistory\""), zero);
+            clipboard->setMimeData(mime);
+            history.captureClipboard();
+            QVERIFY(history.isEmpty());
+        }
+        {
+            auto* mime = new QMimeData;
+            mime->setText(QStringLiteral("top-secret-password-2"));
+            mime->setData(QStringLiteral("x-kde-passwordManagerHint"), QByteArrayLiteral("secret"));
+            clipboard->setMimeData(mime);
+            history.captureClipboard();
+            QVERIFY(history.isEmpty());
+        }
+
+        // Disk byte budget evicts oldest entries while keeping at least the newest entry.
+        history.setDiskByteBudget(400);
+        history.recordText(QString(250, u'a'));
+        QTest::qWait(10);
+        history.recordText(QString(250, u'b'));
+        QTest::qWait(10);
+        history.recordText(QString(250, u'c'));
+        QCOMPARE(history.entries().size(), 1);
+        QCOMPARE(history.entries().first().text, QString(250, u'c'));
     }
 };
 

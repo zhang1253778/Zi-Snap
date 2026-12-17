@@ -64,16 +64,6 @@ void EditorImageFiles::choose(QWidget& owner, std::function<void(const QStringLi
     dialog->open();
 }
 
-void EditorImageFiles::chooseSingle(QWidget& owner, const QString& title, std::function<void(const QString&)> selected)
-{
-    auto* dialog = new QFileDialog(&owner, title, screenshotDirectory());
-    dialog->setAttribute(Qt::WA_DeleteOnClose);
-    dialog->setFileMode(QFileDialog::ExistingFile);
-    dialog->setNameFilter(ImageIO::openFilter());
-    QObject::connect(dialog, &QFileDialog::fileSelected, &owner, std::move(selected));
-    dialog->open();
-}
-
 QFileDialog* EditorImageFiles::imageSaveDialog(QWidget& owner, const QString& title, const CaptureOutputSettings& output)
 {
     auto* dialog = new ImageSaveDialog(owner, title);

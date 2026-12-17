@@ -1,4 +1,5 @@
 #include "recording_backends.h"
+#include "config/app_logger.h"
 
 #include <QApplication>
 #include <QGuiApplication>
@@ -79,7 +80,8 @@ struct Mp4Recording::State
     bool wantsMicrophone = false;
     bool wroteSystemAudio = false;
     bool wroteMicrophone = false;
-    bool finished = false;
+    bool cancelling = false;
+    std::atomic<bool> finished{false};
 };
 
 @interface ZiSnapStreamOutput : NSObject <SCStreamOutput> {
@@ -92,7 +94,9 @@ struct Mp4Recording::State
 - (void)stream:(SCStream*)stream didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer ofType:(SCStreamOutputType)type
 {
     const auto state = recording.lock();
-    if (!state || stream != state->writingStream || !CMSampleBufferDataIsReady(sampleBuffer)) return;
+    if (!state || state->cancelling || state->finished.load(std::memory_order_acquire)
+        || !state->writer || state->writer.status != AVAssetWriterStatusWriting
+        || stream != state->writingStream || !CMSampleBufferDataIsReady(sampleBuffer)) return;
     const CMTime pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer);
     if (!CMTIME_IS_NUMERIC(pts) || CMTimeCompare(pts, state->hostOrigin) < 0) return;
 
@@ -121,9 +125,9 @@ struct Mp4Recording::State
     if (!input || !input.readyForMoreMediaData) return;
 
     CMItemCount count = 0;
-    CMSampleBufferGetSampleTimingInfoArray(sampleBuffer, 0, nullptr, &count);
+    if (CMSampleBufferGetSampleTimingInfoArray(sampleBuffer, 0, nullptr, &count) != noErr || count <= 0) return;
     std::vector<CMSampleTimingInfo> timing(static_cast<size_t>(count));
-    CMSampleBufferGetSampleTimingInfoArray(sampleBuffer, count, timing.data(), &count);
+    if (CMSampleBufferGetSampleTimingInfoArray(sampleBuffer, count, timing.data(), &count) != noErr || count <= 0) return;
     const auto base = CMTimeMake(state->timelineOriginMs, 1000);
     for (auto& sample : timing) {
         if (CMTIME_IS_NUMERIC(sample.presentationTimeStamp))
@@ -152,7 +156,11 @@ namespace {
 void finishStreamStop(std::shared_ptr<Mp4Recording::State> state, SCStream* stream)
 {
     state->transitioningStream = stream;
-    [stream stopCaptureWithCompletionHandler:^(NSError*) {
+    [stream stopCaptureWithCompletionHandler:^(NSError* stopError) {
+        if (stopError) {
+            qCWarning(logMedia) << "SCStream stopCapture failed:"
+                                << QString::fromNSString(stopError.localizedDescription);
+        }
         dispatch_async(dispatch_get_main_queue(), ^{
             state->transitioningStream = nil;
             state->streamOutput = nil;
@@ -233,18 +241,25 @@ void openCaptureStream(std::shared_ptr<Mp4Recording::State> state, SCShareableCo
     auto* stream = [[SCStream alloc] initWithFilter:filter configuration:config delegate:nil];
     auto* output = [[ZiSnapStreamOutput alloc] init];
     output->recording = state;
-    if (![stream addStreamOutput:output type:SCStreamOutputTypeScreen sampleHandlerQueue:state->mediaQueue error:nil]) {
+    NSError* outputError = nil;
+    if (![stream addStreamOutput:output type:SCStreamOutputTypeScreen sampleHandlerQueue:state->mediaQueue error:&outputError]) {
+        qCWarning(logMedia) << "SCStream addStreamOutput(Screen) failed:"
+                            << (outputError ? QString::fromNSString(outputError.localizedDescription) : QStringLiteral("unknown"));
         completed(false);
         return;
     }
     if (state->wantsSystemAudio && ![stream addStreamOutput:output type:SCStreamOutputTypeAudio
-                                                       sampleHandlerQueue:state->mediaQueue error:nil]) {
+                                                       sampleHandlerQueue:state->mediaQueue error:&outputError]) {
+        qCWarning(logMedia) << "SCStream addStreamOutput(Audio) failed:"
+                            << (outputError ? QString::fromNSString(outputError.localizedDescription) : QStringLiteral("unknown"));
         completed(false);
         return;
     }
     if (@available(macOS 15.0, *)) {
         if (state->wantsMicrophone && ![stream addStreamOutput:output type:SCStreamOutputTypeMicrophone
-                                                          sampleHandlerQueue:state->mediaQueue error:nil]) {
+                                                          sampleHandlerQueue:state->mediaQueue error:&outputError]) {
+            qCWarning(logMedia) << "SCStream addStreamOutput(Microphone) failed:"
+                                << (outputError ? QString::fromNSString(outputError.localizedDescription) : QStringLiteral("unknown"));
             completed(false);
             return;
         }
@@ -315,6 +330,11 @@ Mp4Recording::Mp4Recording(QSize size, int fps, bool systemAudio, bool microphon
     NSError* error = nil;
     const auto url = [NSURL fileURLWithPath:state_->stagingPath.toNSString()];
     state_->writer = [[AVAssetWriter alloc] initWithURL:url fileType:AVFileTypeMPEG4 error:&error];
+    if (!state_->writer || error) {
+        qCWarning(logMedia) << "AVAssetWriter init failed:"
+                            << (error ? QString::fromNSString(error.localizedDescription) : QStringLiteral("nil writer"));
+        return;
+    }
     const qint64 pixelsPerSec = qint64(videoSize_.width()) * videoSize_.height() * fps_;
     const qint64 bitRate = qBound(qint64(1'000'000), pixelsPerSec / 6, qint64(30'000'000));
     NSDictionary* videoSettings = @{
@@ -340,6 +360,10 @@ Mp4Recording::Mp4Recording(QSize size, int fps, bool systemAudio, bool microphon
         || ![state_->writer canAddInput:state_->videoInput]) return;
     [state_->writer addInput:state_->videoInput];
     ready_ = [state_->writer startWriting];
+    if (!ready_) {
+        qCWarning(logMedia) << "AVAssetWriter startWriting failed:"
+                            << (state_->writer.error ? QString::fromNSString(state_->writer.error.localizedDescription) : QStringLiteral("unknown"));
+    }
     if (ready_) [state_->writer startSessionAtSourceTime:kCMTimeZero];
 }
 
@@ -348,8 +372,14 @@ Mp4Recording::~Mp4Recording()
     stopAudio();
     const auto state = state_;
     dispatch_group_notify(state->streamTransition, state->mediaQueue, ^{
-        if (state->writer.status == AVAssetWriterStatusWriting && !state->finished) {
-            [state->writer cancelWriting];
+        state->cancelling = true;
+        if (state->writer && state->writer.status == AVAssetWriterStatusWriting
+            && !state->finished.load(std::memory_order_acquire)) {
+            state->finished.store(true, std::memory_order_release);
+            @try {
+                [state->writer cancelWriting];
+            } @catch (NSException*) {
+            }
         }
     });
 }
@@ -459,17 +489,31 @@ QStringList Mp4Recording::missingAudioTracks() const
 
 bool Mp4Recording::add(const QImage& frame, qint64 timestampMs)
 {
-    if (!ready_ || state_->finished || frame.size() != size_ || !state_->videoInput.readyForMoreMediaData) return false;
+    if (!ready_ || state_->finished.load(std::memory_order_acquire) || frame.size() != size_) return false;
 
     const auto source = frame.format() == QImage::Format_ARGB32 ? frame : frame.convertToFormat(QImage::Format_ARGB32);
     CVPixelBufferRef buffer = nullptr;
-    if (CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, state_->adaptor.pixelBufferPool, &buffer)
-        != kCVReturnSuccess) return false;
-    CVPixelBufferLockBaseAddress(buffer, 0);
+    if (!state_->adaptor || !state_->adaptor.pixelBufferPool
+        || CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, state_->adaptor.pixelBufferPool, &buffer)
+            != kCVReturnSuccess
+        || !buffer) {
+        return false;
+    }
+    if (CVPixelBufferLockBaseAddress(buffer, 0) != kCVReturnSuccess) {
+        CVPixelBufferRelease(buffer);
+        return false;
+    }
     auto* destination = static_cast<uchar*>(CVPixelBufferGetBaseAddress(buffer));
     const auto stride = CVPixelBufferGetBytesPerRow(buffer);
+    const auto bufferHeight = CVPixelBufferGetHeight(buffer);
     const size_t rowBytes = size_t(source.width()) * 4;
     const bool padRight = videoSize_.width() > source.width();
+    const size_t minRowBytes = rowBytes + (padRight ? 4 : 0);
+    if (!destination || stride < minRowBytes || bufferHeight < size_t(videoSize_.height())) {
+        CVPixelBufferUnlockBaseAddress(buffer, 0);
+        CVPixelBufferRelease(buffer);
+        return false;
+    }
     for (int y = 0; y < source.height(); ++y) {
         uchar* row = destination + size_t(y) * stride;
         std::memcpy(row, source.constScanLine(y), rowBytes);
@@ -488,6 +532,11 @@ bool Mp4Recording::add(const QImage& frame, qint64 timestampMs)
 
     __block bool appended = false;
     dispatch_sync(state_->mediaQueue, ^{
+        if (state_->cancelling || state_->finished.load(std::memory_order_acquire)
+            || !state_->writer || state_->writer.status != AVAssetWriterStatusWriting
+            || !state_->videoInput || !state_->videoInput.readyForMoreMediaData) {
+            return;
+        }
         const qint64 nextTs = qMax(timestampMs, state_->lastVideoTimestampMs + 1);
         appended = [state_->adaptor appendPixelBuffer:buffer withPresentationTime:CMTimeMake(nextTs, 1000)];
         if (appended) {
@@ -502,24 +551,44 @@ bool Mp4Recording::add(const QImage& frame, qint64 timestampMs)
 bool Mp4Recording::save(const QString& path)
 {
     if (!ready_ || frames() == 0) return false;
-    if (!state_->finished) {
+    if (!state_->finished.load(std::memory_order_acquire)) {
         stopAudio();
         __block qint64 lastTs = 0;
         __block qint64 lastAudioTs = -1;
+        __block bool canFinalize = false;
         dispatch_sync(state_->mediaQueue, ^{
+            if (state_->finished.load(std::memory_order_acquire) || state_->cancelling
+                || !state_->writer || state_->writer.status != AVAssetWriterStatusWriting) {
+                return;
+            }
             lastTs = state_->lastVideoTimestampMs;
             lastAudioTs = state_->lastAudioTimestampMs;
-            state_->finished = true;
+            state_->finished.store(true, std::memory_order_release);
+            canFinalize = true;
         });
-        [state_->videoInput markAsFinished];
-        [state_->systemAudioInput markAsFinished];
-        [state_->microphoneInput markAsFinished];
-        const qint64 endTs = qMax(lastTs + 1000 / fps_, lastAudioTs);
-        [state_->writer endSessionAtSourceTime:CMTimeMake(endTs, 1000)];
+        if (!canFinalize) {
+            if (!state_->writer || state_->writer.status != AVAssetWriterStatusCompleted) return false;
+            return copyStagedFile(state_->stagingPath, path);
+        }
         const auto completed = dispatch_semaphore_create(0);
-        [state_->writer finishWritingWithCompletionHandler:^{ dispatch_semaphore_signal(completed); }];
-        dispatch_semaphore_wait(completed, DISPATCH_TIME_FOREVER);
+        bool startedFinish = false;
+        @try {
+            if (state_->videoInput) [state_->videoInput markAsFinished];
+            if (state_->systemAudioInput) [state_->systemAudioInput markAsFinished];
+            if (state_->microphoneInput) [state_->microphoneInput markAsFinished];
+            const qint64 endTs = qMax(lastTs + 1000 / fps_, lastAudioTs);
+            [state_->writer endSessionAtSourceTime:CMTimeMake(endTs, 1000)];
+            [state_->writer finishWritingWithCompletionHandler:^{ dispatch_semaphore_signal(completed); }];
+            startedFinish = true;
+        } @catch (NSException*) {
+            return false;
+        }
+        if (!startedFinish) return false;
+        const dispatch_time_t timeout = dispatch_time(DISPATCH_TIME_NOW, 30LL * NSEC_PER_SEC);
+        if (dispatch_semaphore_wait(completed, timeout) != 0) return false;
         if (state_->writer.status != AVAssetWriterStatusCompleted) return false;
+    } else if (!state_->writer || state_->writer.status != AVAssetWriterStatusCompleted) {
+        return false;
     }
     return copyStagedFile(state_->stagingPath, path);
 }
@@ -527,10 +596,14 @@ bool Mp4Recording::save(const QString& path)
 void Mp4Recording::saveAsync(const QString& path, QObject& context, std::function<void(bool)> completed)
 {
     const QPointer<QObject> recipient(&context);
-    const auto deliver = [recipient, completed = std::move(completed)](bool ok) {
-        if (!recipient) return;
-        QMetaObject::invokeMethod(recipient.data(), [recipient, ok, completed] {
-            if (recipient && completed) completed(ok);
+    auto callback = std::make_shared<std::function<void(bool)>>(std::move(completed));
+    auto delivered = std::make_shared<std::atomic<bool>>(false);
+    const auto deliver = [recipient, callback, delivered](bool ok) {
+        if (delivered->exchange(true, std::memory_order_acq_rel)) return;
+        auto* app = QCoreApplication::instance();
+        if (!app) return;
+        QMetaObject::invokeMethod(app, [recipient, callback, ok] {
+            if (recipient && *callback) (*callback)(ok);
         }, Qt::QueuedConnection);
     };
     if (!ready_ || frames() == 0) {
@@ -538,8 +611,8 @@ void Mp4Recording::saveAsync(const QString& path, QObject& context, std::functio
         return;
     }
     const auto state = state_;
-    if (state->finished) {
-        if (state->writer.status != AVAssetWriterStatusCompleted) {
+    if (state->finished.load(std::memory_order_acquire)) {
+        if (!state->writer || state->writer.status != AVAssetWriterStatusCompleted) {
             deliver(false);
             return;
         }
@@ -552,23 +625,50 @@ void Mp4Recording::saveAsync(const QString& path, QObject& context, std::functio
     stopAudio();
     const int fps = fps_;
     dispatch_group_notify(state->streamTransition, state->mediaQueue, ^{
-        const qint64 lastTs = state->lastVideoTimestampMs;
-        const qint64 lastAudioTs = state->lastAudioTimestampMs;
-        state->finished = true;
-        [state->videoInput markAsFinished];
-        [state->systemAudioInput markAsFinished];
-        [state->microphoneInput markAsFinished];
-        const qint64 endTs = qMax(lastTs + 1000 / fps, lastAudioTs);
-        [state->writer endSessionAtSourceTime:CMTimeMake(endTs, 1000)];
-        [state->writer finishWritingWithCompletionHandler:^{
-            if (state->writer.status != AVAssetWriterStatusCompleted) {
+        if (state->cancelling) {
+            deliver(false);
+            return;
+        }
+        if (state->finished.load(std::memory_order_acquire)) {
+            if (!state->writer || state->writer.status != AVAssetWriterStatusCompleted) {
                 deliver(false);
                 return;
             }
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
                 deliver(copyStagedFile(state->stagingPath, path));
             });
-        }];
+            return;
+        }
+        if (!state->writer || state->writer.status != AVAssetWriterStatusWriting) {
+            state->finished.store(true, std::memory_order_release);
+            deliver(false);
+            return;
+        }
+        const qint64 lastTs = state->lastVideoTimestampMs;
+        const qint64 lastAudioTs = state->lastAudioTimestampMs;
+        state->finished.store(true, std::memory_order_release);
+        @try {
+            if (state->videoInput) [state->videoInput markAsFinished];
+            if (state->systemAudioInput) [state->systemAudioInput markAsFinished];
+            if (state->microphoneInput) [state->microphoneInput markAsFinished];
+            const qint64 endTs = qMax(lastTs + 1000 / fps, lastAudioTs);
+            [state->writer endSessionAtSourceTime:CMTimeMake(endTs, 1000)];
+            [state->writer finishWritingWithCompletionHandler:^{
+                if (!state->writer || state->writer.status != AVAssetWriterStatusCompleted) {
+                    qCWarning(logMedia) << "AVAssetWriter finishWriting failed:"
+                                        << (state->writer && state->writer.error
+                                                ? QString::fromNSString(state->writer.error.localizedDescription)
+                                                : QStringLiteral("status=%1").arg(state->writer ? int(state->writer.status) : -1));
+                    deliver(false);
+                    return;
+                }
+                dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                    deliver(copyStagedFile(state->stagingPath, path));
+                });
+            }];
+        } @catch (NSException*) {
+            deliver(false);
+        }
     });
 }
 

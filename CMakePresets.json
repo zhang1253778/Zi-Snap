@@ -31,6 +31,16 @@
       }
     },
     {
+      "name": "macos-conda-asan",
+      "displayName": "macOS · Conda Debug with ASan + UBSan",
+      "inherits": "macos-conda",
+      "binaryDir": "${sourceDir}/build/macos-conda-asan",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "ZISNAP_ENABLE_SANITIZERS": true
+      }
+    },
+    {
       "name": "macos-release",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/macos-release",
@@ -74,6 +84,10 @@
       "configurePreset": "macos-conda-release"
     },
     {
+      "name": "macos-conda-asan",
+      "configurePreset": "macos-conda-asan"
+    },
+    {
       "name": "macos-release",
       "configurePreset": "macos-release"
     },
@@ -92,6 +106,11 @@
     {
       "name": "macos-conda-release",
       "configurePreset": "macos-conda-release",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "macos-conda-asan",
+      "configurePreset": "macos-conda-asan",
       "output": { "outputOnFailure": true }
     },
     {

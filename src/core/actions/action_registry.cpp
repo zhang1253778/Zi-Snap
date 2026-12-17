@@ -45,12 +45,12 @@ GlobalShortcutSequences ActionRegistry::defaultShortcuts()
 const std::array<OverlayShortcutInfo, int(OverlayShortcut::Count)>& ActionRegistry::overlayShortcuts()
 {
     static const std::array<OverlayShortcutInfo, int(OverlayShortcut::Count)> shortcuts{{
-        {QStringLiteral("取消截图"), QKeySequence(Qt::Key_Escape), QKeySequence::PortableText},
-        {QStringLiteral("复制选区"), QKeySequence(Qt::Key_Return), QKeySequence::PortableText},
+        {QStringLiteral("取消截图"), QKeySequence(Qt::Key_Escape)},
+        {QStringLiteral("复制选区"), QKeySequence(Qt::Key_Return)},
         {QStringLiteral("撤销标注"), QKeySequence(QKeySequence::Undo)},
         {QStringLiteral("重做标注"), QKeySequence(QKeySequence::Redo)},
         {QStringLiteral("保存选区"), QKeySequence(QKeySequence::Save)},
-        {QStringLiteral("切换色值格式（放大镜）"), QKeySequence(Qt::Key_Tab), QKeySequence::PortableText},
+        {QStringLiteral("切换色值格式（放大镜）"), QKeySequence(Qt::Key_Tab)},
         {QStringLiteral("复制色值（放大镜）"), QKeySequence(QKeySequence::Copy)},
         {QStringLiteral("文字识别（截图）"), QKeySequence(Qt::Key_W)},
         {QStringLiteral("手动识别二维码（截图）"), QKeySequence(Qt::Key_Q)},

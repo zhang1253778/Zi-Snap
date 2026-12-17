@@ -40,6 +40,10 @@ public:
         bool operator==(const Properties&) const = default;
     };
 
+    static constexpr int kDefaultHistoryLimit = 50;
+    static constexpr qint64 kDefaultHistoryMemoryBudget = 384LL * 1024 * 1024;
+    static constexpr qint64 kMaxRenderPixels = 70'000'000;
+
     static const std::array<LayoutOption, 4>& layouts();
     const Properties& properties() const { return state_.properties; }
     Layout layout() const { return state_.layout; }
@@ -62,6 +66,9 @@ public:
     void finishMove();
     bool canUndo() const { return !undo_.isEmpty(); }
     bool canRedo() const { return !redo_.isEmpty(); }
+    qsizetype historyCount() const { return undo_.size(); }
+    qint64 historyBytes() const;
+    void setHistoryMemoryBudget(qint64 bytes);
     bool undo();
     bool redo();
 
@@ -79,10 +86,12 @@ private:
     void arrange(Layout layout, const QSet<quint64>& selection = {});
     QRectF fitInCanvas(QRectF bounds) const;
     void remember(State before);
+    void trimHistory();
 
     State state_;
     QList<State> undo_;
     QList<State> redo_;
     std::optional<State> beforeMove_;
+    qint64 historyMemoryBudget_ = kDefaultHistoryMemoryBudget;
     quint64 nextId_ = 1;
 };

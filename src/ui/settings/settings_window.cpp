@@ -37,10 +37,10 @@ struct PageInfo {
     wchar_t icon;
 };
 
-constexpr std::array<PageInfo, 8> pageInfo{{
+constexpr std::array<PageInfo, 7> pageInfo{{
     {"全局热键", SnowAirIcon::Hotkey}, {"快捷翻译", SnowAirIcon::Quick}, {"系统按键", SnowAirIcon::SystemKeys},
     {"外观设置", SnowAirIcon::Appearance}, {"功能设置", SnowAirIcon::Function}, {"历史记录", SnowAirIcon::Folder},
-    {"插件集成", SnowAirIcon::Plugin}, {"关于", SnowAirIcon::Logo},
+    {"关于", SnowAirIcon::Logo},
 }};
 
 } // namespace
@@ -88,7 +88,10 @@ void SettingsWindow::updateResetButtons()
         const TranslationService::Settings defaults;
         atDefaults = atDefaults && saved.provider == defaults.provider && saved.screenshotSource == defaults.screenshotSource
             && saved.target == defaults.target
-            && saved.quickSource == defaults.quickSource && saved.quickTarget == defaults.quickTarget;
+            && saved.quickSource == defaults.quickSource && saved.quickTarget == defaults.quickTarget
+            && saved.thinkingMode == defaults.thinkingMode
+            && qFuzzyCompare(saved.temperature + 2.0, defaults.temperature + 2.0)
+            && saved.stream == defaults.stream;
     }
     resetFeatures_->setEnabled(atDefaults == false);
     resetToolbar_->setEnabled(!preferences_.atDefaults(appearanceTabs_->currentIndex() == 0
@@ -237,12 +240,11 @@ SettingsWindow::SettingsWindow(ThemeManager& themes, ClipboardHistory& clipboard
     auto* recognition = addScrollPage(*featurePages_, {});
     buildOcrSettings(*recognition);
     buildTranslationSettings(*recognition);
+    buildOfflineModelStorage(*recognition);
     recognition->addStretch();
 
     buildOther(*addScrollPage(*featurePages_, {}), themes);
     buildHistory(themes, clipboardHistory);
-    pluginsPage_ = pages_->count();
-    buildPlugins();
     buildAbout();
 
     connect(navigation_, &QButtonGroup::idToggled, this, [this](int page, bool checked) {
@@ -250,7 +252,6 @@ SettingsWindow::SettingsWindow(ThemeManager& themes, ClipboardHistory& clipboard
         endShortcutRecording();
         pages_->setCurrentIndex(page);
         if (page == featuresPage_) featureTabs_->setCurrentIndex(Basic);
-        if (page == pluginsPage_) refreshOcrEngines();
     });
     connect(theme_, &QComboBox::currentIndexChanged, this, [this] {
         auto next = preferences_;
@@ -278,6 +279,22 @@ SettingsWindow::SettingsWindow(ThemeManager& themes, ClipboardHistory& clipboard
     connect(whiteboard_, &QCheckBox::toggled, this, updateFeatures);
     connect(toolbarAlignment_, &QComboBox::currentIndexChanged, this, updateFeatures);
     refreshControls();
+}
+
+SettingsWindow::~SettingsWindow()
+{
+    alive_->store(false);
+    if (ppOcrCancel_) ppOcrCancel_->store(true);
+    if (offlineTranslationCancel_) offlineTranslationCancel_->store(true);
+    ppOcrWatcher_.disconnect(this);
+    offlineTranslationWatcher_.disconnect(this);
+    modelMigrationWatcher_.disconnect(this);
+    ocrEngines_.disconnect(this);
+    if (ppOcrWatcher_.isRunning()) ppOcrWatcher_.waitForFinished();
+    if (offlineTranslationWatcher_.isRunning()) offlineTranslationWatcher_.waitForFinished();
+    if (modelMigrationWatcher_.isRunning()) modelMigrationWatcher_.waitForFinished();
+    if (ocrEngines_.isRunning()) ocrEngines_.waitForFinished();
+    endShortcutRecording();
 }
 
 void SettingsWindow::buildHistory(ThemeManager& themes, ClipboardHistory& clipboardHistory)
@@ -341,7 +358,7 @@ void SettingsWindow::buildHistory(ThemeManager& themes, ClipboardHistory& clipbo
         return historyTabs_->currentIndex() == int(Category::Recording)
             ? CaptureOutputKind::Recording : CaptureOutputKind::Screenshot;
     };
-    const auto updateDirectoryBar = [this, dirBar, dirLabel, dirPath, clipboardOption, clipboardTab, currentKind] {
+    const auto updateDirectoryBar = [this, dirBar, dirLabel, dirPath, clipboardOption, currentKind] {
         const bool isClipboard = historyTabs_->currentIndex() == clipboardTab;
         dirBar->setVisible(!isClipboard);
         clipboardOption->setVisible(isClipboard);
@@ -371,7 +388,7 @@ void SettingsWindow::buildHistory(ThemeManager& themes, ClipboardHistory& clipbo
         next.output(kind).directory = QDir::cleanPath(selected);
         apply(next);
     });
-    connect(openDir, &QPushButton::clicked, this, [this, openDir, clipboardTab] {
+    connect(openDir, &QPushButton::clicked, this, [this, openDir] {
         if (historyPages_->currentIndex() != clipboardTab) {
             static_cast<CaptureHistoryPage*>(historyPages_->currentWidget())->openOutputDirectory(*openDir);
         }
@@ -403,7 +420,7 @@ void SettingsWindow::selectTranslationSettings()
 void SettingsWindow::showEvent(QShowEvent* event)
 {
     QWidget::showEvent(event);
-    if (pages_->currentIndex() == pluginsPage_ || (pages_->currentIndex() == featuresPage_ && featureTabs_->currentIndex() == Recognition)) refreshOcrEngines();
+    if (pages_->currentIndex() == featuresPage_ && featureTabs_->currentIndex() == Recognition) refreshOcrEngines();
 }
 
 void SettingsWindow::showMessage(const QString& error)

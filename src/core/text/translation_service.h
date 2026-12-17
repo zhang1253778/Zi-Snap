@@ -5,6 +5,7 @@
 #include <QList>
 #include <QObject>
 #include <QStringList>
+#include <QUrl>
 
 #include <functional>
 
@@ -15,7 +16,8 @@ class TranslationService final : public QObject
 public:
     using Completed = std::function<void(const QString& text, const QString& error)>;
     using Progress = std::function<void(const QString&)>;
-    enum class Provider { Online = 0, LibreTranslate = 1, OpenAI = 2 };
+    enum class Provider { Online = 0, LibreTranslate = 1, OpenAI = 2, Offline = 3 };
+    enum class ThinkingMode { AutoOff = 0, On = 1, ServerDefault = 2 };
     struct ProviderOption { QString name; Provider provider; };
     struct TargetLanguage { QString name; QString code; };
     struct Settings {
@@ -27,7 +29,10 @@ public:
         QString screenshotSource = QStringLiteral("auto");
         QString openAiEndpoint;
         QString model;
-        QString prompt;
+        QString prompt = TranslationService::defaultOpenAiPrompt();
+        ThinkingMode thinkingMode = ThinkingMode::AutoOff;
+        double temperature = 0.3;
+        bool stream = false;
 
         QString activeEndpoint() const;
     };
@@ -46,9 +51,11 @@ public:
     static QString providerName(Provider provider);
     static const QList<TargetLanguage>& sourceLanguages();
     static const QList<TargetLanguage>& targetLanguages();
+    static QString defaultOpenAiPrompt();
     static Settings loadSettings();
     static bool saveSettings(const Settings& settings);
     static QString endpointError(const QString& endpoint);
+    static QUrl resolveOpenAiEndpoint(const QString& endpoint);
     static QString configurationError(const Settings& settings);
     void requestQuick(const Settings& settings, const QString& source, const QString& key, Completed completed,
                       Progress progress = {});
@@ -56,7 +63,8 @@ public:
                            QString key, Progress progress, ScreenshotCompleted completed,
                            std::function<void(const TextRecognition&)> recognized = {});
     void translateScreenshot(const TextRecognition& recognition, const Settings& settings, const QString& key,
-                             Progress progress, ScreenshotCompleted completed);
+                             Progress progress, ScreenshotCompleted completed,
+                             const QImage& sourceImage = {}, const QRect& sourceRegion = {});
 
 private:
     struct Output {

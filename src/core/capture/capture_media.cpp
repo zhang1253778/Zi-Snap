@@ -4,6 +4,7 @@
 #include "imaging/image_io.h"
 
 #include <QBuffer>
+#include <QCoreApplication>
 #include <QDataStream>
 #include <QFile>
 #include <QFuture>
@@ -204,8 +205,9 @@ public:
         const QPointer<QObject> recipient(&context);
         saveFuture_ = QtConcurrent::run([this, path, recipient, completed = std::move(completed)]() mutable {
             const bool ok = save(path);
-            if (!recipient) return;
-            QMetaObject::invokeMethod(recipient.data(), [recipient, ok, completed = std::move(completed)] {
+            auto* app = QCoreApplication::instance();
+            if (!app) return;
+            QMetaObject::invokeMethod(app, [recipient, ok, completed = std::move(completed)] {
                 if (recipient && completed) completed(ok);
             }, Qt::QueuedConnection);
         });

@@ -101,7 +101,6 @@ PopupMenu::PopupMenu(QList<Item> items, QWidget* parent, PopupMenu* parentMenu)
                 items_[i].sliderValue = value;
                 if (items_[i].onSlide) items_[i].onSlide(value);
             });
-            sliders_.append(slider);
         }
         y += h;
     }
@@ -123,11 +122,6 @@ int PopupMenu::findRow(const QString& text) const
         if (!items_[i].separator && items_[i].text == text) return i;
     }
     return -1;
-}
-
-QRect PopupMenu::rowRect(int index) const
-{
-    return (index >= 0 && index < rowRects_.size()) ? rowRects_[index] : QRect{};
 }
 
 void PopupMenu::triggerRow(int index)

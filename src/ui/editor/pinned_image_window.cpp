@@ -4,6 +4,7 @@
 #include "annotation/annotation_popovers.h"
 #include "common/popup_menu.h"
 #include "common/ui_helpers.h"
+#include "config/app_logger.h"
 #include "config/capture_preferences.h"
 #include "editor/editor_chrome.h"
 #include "editor/editor_image_files.h"
@@ -21,7 +22,6 @@
 #include <QCloseEvent>
 #include <QContextMenuEvent>
 #include <QCoreApplication>
-#include <QFileDialog>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QMouseEvent>
@@ -59,6 +59,7 @@ PinnedImageWindow::PinnedImageWindow(ImageEditDocument document, QRectF screenRe
 {
     setAttribute(Qt::WA_DeleteOnClose);
     setAttribute(Qt::WA_TranslucentBackground);
+    setAttribute(Qt::WA_ShowWithoutActivating);
 #ifdef Q_OS_MACOS
     setAttribute(Qt::WA_MacAlwaysShowToolWindow);
 #endif
@@ -737,8 +738,17 @@ void PinnedImageWindow::refreshPin()
         const auto crop = CoordinateMapper::centeredCrop(preview.size(), size, thumbnail ? 1 : cropZoom_);
         if (crop != preview.rect()) preview = CoordinateMapper::cropImage(preview, crop, preview.rect());
     }
-    preview = preview.scaled(size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    constexpr qint64 kMaxPreviewPixels = 16'000'000;
+    QSize targetPixels = size;
+    const qint64 requestedPixels = qint64(targetPixels.width()) * targetPixels.height();
+    if (requestedPixels > kMaxPreviewPixels) {
+        const qreal scale = std::sqrt(double(kMaxPreviewPixels) / double(requestedPixels));
+        targetPixels = QSize(qMax(1, qRound(targetPixels.width() * scale)),
+                             qMax(1, qRound(targetPixels.height() * scale)));
+    }
+    preview = preview.scaled(targetPixels, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
     preview.setDevicePixelRatio(1);
+    picture_->setScaledContents(targetPixels != size);
     picture_->setPixmap(QPixmap::fromImage(std::move(preview)));
     picture_->setFixedSize(size);
     const int margin = shadowMargin();
@@ -765,6 +775,10 @@ void PinnedImageWindow::save()
 {
     if (document_.image().isNull() || (canvas_ && canvas_->dragging())) return;
     EditorImageFiles::saveImage(*this, [this] { return renderedImage(); }, true, [this](bool saved) {
-        if (!saved) picture_->setToolTip(QStringLiteral("无法保存图片"));
+        if (!saved) {
+            qCWarning(logCapture) << "Pinned image save failed";
+            picture_->setToolTip(QStringLiteral("无法保存图片"));
+            showPinPill(QStringLiteral("保存失败"));
+        }
     });
 }

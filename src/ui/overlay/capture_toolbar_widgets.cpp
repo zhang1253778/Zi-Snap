@@ -16,7 +16,6 @@
 
 namespace {
 
-constexpr int buttonSize = 34;
 constexpr int iconSize = 24;
 constexpr int itemSpacing = 8;
 

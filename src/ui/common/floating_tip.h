@@ -30,7 +30,6 @@ public:
 
     void bind(QWidget* target, const QString& text);
     void bind(QWidget* target, std::function<QString()> textProvider);
-    void unbind(QWidget* target);
 
     void showAbove(QWidget* anchor, const QString& text);
     void showAt(QWidget* owner, QPoint globalAnchor, const QString& text);

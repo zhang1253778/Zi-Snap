@@ -579,11 +579,6 @@ void SegmentedTabBar::setTabDropdown(int index, bool enabled)
     update();
 }
 
-bool SegmentedTabBar::tabHasDropdown(int index) const
-{
-    return dropdownTabs_.contains(index);
-}
-
 void SegmentedTabBar::paintEvent(QPaintEvent*)
 {
     const auto tokens = ThemeManager::resolvedTokens(*this);

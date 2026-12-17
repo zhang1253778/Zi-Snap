@@ -11,6 +11,6 @@ struct CapturePreferences;
 
 void showPinnedImage(QImage image, QRectF screenRegion);
 QList<QWidget*> visiblePinnedImages();
-void showImageEditor(QImage image = {});
-void showLongCaptureReview(QImage image);
+QWidget* showImageEditor(QImage image = {});
+QWidget* showLongCaptureReview(QImage image);
 void paintPinnedImage(QPainter& painter, QRectF bounds, const QPixmap& image, const CapturePreferences& preferences);

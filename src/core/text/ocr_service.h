@@ -2,6 +2,7 @@
 
 #include "platform/ocr_backend.h"
 
+#include <QColor>
 #include <QList>
 
 #include <array>
@@ -11,6 +12,18 @@ struct OcrEngineStatus
     OcrEngine engine;
     bool available;
     QString reason;
+};
+
+struct OcrTextStyle
+{
+    QColor background;
+    QColor foreground;
+    QColor codeBackground;
+    QColor codeForeground;
+    bool bold = false;
+    bool monospace = false;
+    OcrTextAlignment alignment = OcrTextAlignment::Left;
+    QString styledMarkup;
 };
 
 class OcrService
@@ -23,7 +36,13 @@ public:
     QList<OcrEngineStatus> engines() const;
     TextRecognition recognize(const QImage& image, OcrEngine preference) const;
     static QList<OcrTextBlock> paragraphs(const QList<OcrTextBlock>& lines);
+    static QColor dominantBackground(const QImage& image, const QRect& region = {});
+    static OcrTextStyle analyzeStyle(const QImage& image, const OcrTextBlock& block,
+                                     const QRectF& imageBounds = {}, const QColor& pageBackground = {});
+    static bool hasStyledMarkup(const QString& text);
+    static QString stripStyledMarkup(const QString& text);
+    static QString renderRichHtml(const QString& markup, const OcrTextStyle& style);
 
 private:
-    std::array<const OcrBackend*, 2> backends_;
+    std::array<const OcrBackend*, 3> backends_;
 };

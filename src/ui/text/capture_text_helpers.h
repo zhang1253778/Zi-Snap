@@ -1,16 +1,23 @@
 #pragma once
 
 #include "common/floating_tip.h"
+#include "text/ocr_service.h"
 #include "theme/snowair_icons.h"
 #include "theme/theme_manager.h"
 
 #include <QAbstractButton>
+#include <QEasingCurve>
+#include <QFontDatabase>
 #include <QImage>
+#include <QLinearGradient>
+#include <QPainter>
 #include <QPalette>
+#include <QPen>
 #include <QPointer>
 #include <QRect>
 #include <QRectF>
 #include <QTimer>
+#include <QVariantAnimation>
 #include <QWidget>
 
 #include <algorithm>
@@ -18,26 +25,32 @@
 
 namespace CaptureTextHelpers {
 
-inline QPalette sampleParagraphPalette(QPalette palette, const QImage& image, QRectF bounds)
+inline QPalette applyTextStyle(QPalette palette, const OcrTextStyle& style)
 {
-    const auto area = bounds.toAlignedRect().intersected(image.rect());
-    if (area.isEmpty()) return palette;
-    const auto center = area.center();
-    std::array points{
-        area.topLeft(), area.topRight(), area.bottomLeft(), area.bottomRight(),
-        QPoint(center.x(), area.top()), QPoint(center.x(), area.bottom()),
-        QPoint(area.left(), center.y()), QPoint(area.right(), center.y()),
-    };
-    const auto sample = [&](QPoint point) { return qGray(image.pixel(point)); };
-    auto middle = points.begin() + points.size() / 2;
-    std::ranges::nth_element(points, middle, {}, sample);
-    const auto color = image.pixelColor(*middle);
-    const QColor fg = qGray(color.rgb()) >= 145 ? Qt::black : Qt::white;
-    palette.setColor(QPalette::Window, color);
-    palette.setColor(QPalette::Base, color);
-    palette.setColor(QPalette::WindowText, fg);
-    palette.setColor(QPalette::Text, fg);
+    if (!style.background.isValid() || !style.foreground.isValid()) return palette;
+    palette.setColor(QPalette::Window, style.background);
+    palette.setColor(QPalette::Base, style.background);
+    palette.setColor(QPalette::WindowText, style.foreground);
+    palette.setColor(QPalette::Text, style.foreground);
     return palette;
+}
+
+inline QFont styledFont(const QFont& base, const OcrTextStyle& style, int pixelSize)
+{
+    QFont font = style.monospace ? QFontDatabase::systemFont(QFontDatabase::FixedFont) : base;
+    font.setBold(style.bold);
+    font.setPixelSize(pixelSize);
+    return font;
+}
+
+inline Qt::Alignment horizontalAlignment(OcrTextAlignment alignment)
+{
+    switch (alignment) {
+    case OcrTextAlignment::Center: return Qt::AlignHCenter;
+    case OcrTextAlignment::Right: return Qt::AlignRight;
+    case OcrTextAlignment::Left: return Qt::AlignLeft;
+    }
+    return Qt::AlignLeft;
 }
 
 inline QRect placeSelectionControlsRect(const QWidget& host, const QRect& selection,
@@ -62,6 +75,125 @@ inline QRect placeSelectionControlsRect(const QWidget& host, const QRect& select
     }
     return panel;
 }
+
+inline void paintScanBeam(QPainter& painter, const QRect& region, qreal progress, const QColor& accent, bool subtleWash = false)
+{
+    if (region.isEmpty()) return;
+    painter.save();
+    painter.setClipRect(region);
+    if (subtleWash) {
+        painter.fillRect(region, QColor(accent.red(), accent.green(), accent.blue(), 16));
+    }
+    const qreal trail = qMin(100.0, region.height() * 0.45);
+    const qreal headY = region.top() + (region.height() + trail) * progress;
+    QLinearGradient gradient(0, headY - trail, 0, headY);
+    gradient.setColorAt(0.0, QColor(accent.red(), accent.green(), accent.blue(), 0));
+    gradient.setColorAt(0.85, QColor(accent.red(), accent.green(), accent.blue(), 34));
+    gradient.setColorAt(1.0, QColor(accent.red(), accent.green(), accent.blue(), 96));
+    painter.fillRect(QRectF(region.left(), headY - trail, region.width(), trail), gradient);
+    if (subtleWash) {
+        painter.fillRect(QRectF(region.left(), headY - 1.5, region.width(), 1.5),
+                         QColor(accent.red(), accent.green(), accent.blue(), 150));
+    }
+    painter.restore();
+}
+
+class BusySpinner final : public QWidget
+{
+public:
+    explicit BusySpinner(ThemeManager& themes, QWidget* parent = nullptr)
+        : QWidget(parent), themes_(themes)
+    {
+        setObjectName(QStringLiteral("captureBusySpinner"));
+        setFixedSize(14, 14);
+        animation_.setStartValue(0.0);
+        animation_.setEndValue(360.0);
+        animation_.setDuration(850);
+        animation_.setLoopCount(-1);
+        connect(&animation_, &QVariantAnimation::valueChanged, this, [this] { update(); });
+        connect(&themes_, &ThemeManager::themeChanged, this, [this] { update(); });
+        hide();
+    }
+
+    void start()
+    {
+        show();
+        if (animation_.state() != QAbstractAnimation::Running) animation_.start();
+    }
+
+    void stop()
+    {
+        animation_.stop();
+        hide();
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        const QColor color = themes_.iconColor(ThemeManager::IconRole::Confirm);
+        const QRectF arcRect = QRectF(rect()).adjusted(2.0, 2.0, -2.0, -2.0);
+        QPen trackPen(QColor(color.red(), color.green(), color.blue(), 45), 1.8, Qt::SolidLine, Qt::RoundCap);
+        painter.setPen(trackPen);
+        painter.drawEllipse(arcRect);
+        QPen activePen(color, 1.8, Qt::SolidLine, Qt::RoundCap);
+        painter.setPen(activePen);
+        const int startAngle = -qRound(animation_.currentValue().toReal() * 16.0);
+        painter.drawArc(arcRect, startAngle, -240 * 16);
+    }
+
+private:
+    ThemeManager& themes_;
+    QVariantAnimation animation_;
+};
+
+class ScanOverlay final : public QWidget
+{
+public:
+    ScanOverlay(ThemeManager& themes, QRect geometry, QWidget* parent)
+        : QWidget(parent), themes_(themes)
+    {
+        setObjectName(QStringLiteral("captureScanOverlay"));
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setAttribute(Qt::WA_TranslucentBackground);
+        setGeometry(geometry);
+        animation_.setStartValue(0.0);
+        animation_.setEndValue(1.0);
+        animation_.setDuration(1100);
+        animation_.setEasingCurve(QEasingCurve::InOutSine);
+        animation_.setLoopCount(-1);
+        connect(&animation_, &QVariantAnimation::valueChanged, this, [this] { update(); });
+        connect(&themes_, &ThemeManager::themeChanged, this, [this] { update(); });
+        hide();
+    }
+
+    void start()
+    {
+        show();
+        raise();
+        if (animation_.state() != QAbstractAnimation::Running) animation_.start();
+    }
+
+    void stop()
+    {
+        animation_.stop();
+        hide();
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        if (animation_.state() != QAbstractAnimation::Running) return;
+        QPainter painter(this);
+        paintScanBeam(painter, rect(), animation_.currentValue().toReal(),
+                      themes_.iconColor(ThemeManager::IconRole::Confirm), true);
+    }
+
+private:
+    ThemeManager& themes_;
+    QVariantAnimation animation_;
+};
 
 class CopyFeedback final : public QObject
 {

@@ -58,6 +58,9 @@ RegionOverlay::RegionOverlay(ThemeManager& themes, QScreen& screen, QImage image
 {
     setAttribute(Qt::WA_DeleteOnClose);
     setAttribute(demo_ ? Qt::WA_TranslucentBackground : Qt::WA_OpaquePaintEvent);
+#ifdef Q_OS_MACOS
+    setAttribute(Qt::WA_MacAlwaysShowToolWindow);
+#endif
     setWindowTitle(demo_ ? QStringLiteral("演示画布") : QStringLiteral("框选截图区域"));
     setAccessibleName(selectionHint());
     setCursor(Qt::CrossCursor);
@@ -133,7 +136,7 @@ void RegionOverlay::setupCanvasAndPopovers()
         connect(canvas_, &AnnotationCanvas::selectionChanged, this, &RegionOverlay::placeToolbar);
         buildSelectionInfo();
         magnifier_ = new PixelMagnifier(*this, screenImage_);
-        qrCard_ = new QrResultCard(this, QrResultCard::Presentation::Bubble);
+        qrCard_ = new QrResultCard(this);
         connect(&qrScanner_, &QrCodeService::resultsReady, this, &RegionOverlay::showQrResults);
     }
 }
@@ -202,7 +205,6 @@ void RegionOverlay::setupToolbar()
             demoThrough_->setObjectName(QStringLiteral("demoMouseThrough"));
             demoThrough_->setCheckable(true);
             connect(demoThrough_, &QToolButton::toggled, this, [this](bool checked) {
-                demoMouseThrough_ = checked;
                 setWindowMouseThrough(*this, checked);
                 update();
             });
@@ -424,8 +426,9 @@ void RegionOverlay::paintEvent(QPaintEvent*)
         painter.fillPath(shade, QColor(0, 0, 0, 117));
     }
 
-    if (showConfirmed && !pressed_ && shadow_.enabled) {
-        ExportService::paintSelectionShadow(painter, confirmed_, cornerRadius_, shadow_.color);
+    if (showConfirmed && !pressed_) {
+        const QColor previewShadow = shadow_.enabled ? shadow_.color : QColor(0, 0, 0, 72);
+        ExportService::paintSelectionShadow(painter, confirmed_, cornerRadius_, previewShadow);
     }
     if (showConfirmed && !ocr_ && !translation_) canvas_->paint(painter);
 

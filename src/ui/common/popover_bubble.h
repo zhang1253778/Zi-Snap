@@ -34,11 +34,8 @@ public:
                            Surface surface = Surface::Toolbar);
 
     QWidget* contentWidget() const { return content_; }
-    void setSurface(Surface surface);
     void setBorderless(bool borderless);
     bool isBorderless() const { return borderless_; }
-    void setCaretVisible(bool visible);
-    bool isCaretVisible() const { return caretVisible_; }
     void setTipDown(bool tipDown);
     bool tipDown() const { return tipDown_; }
     void setCaretX(qreal caretX);

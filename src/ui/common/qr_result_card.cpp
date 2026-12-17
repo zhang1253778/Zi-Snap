@@ -5,18 +5,16 @@
 #include "theme/snowair_icons.h"
 #include "theme/theme_manager.h"
 
-#include <QComboBox>
 #include <QDesktopServices>
+#include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainterPath>
 #include <QPlainTextEdit>
 #include <QPushButton>
-#include <QSignalBlocker>
 #include <QTextBlock>
 #include <QTextDocument>
 #include <QTextLayout>
-#include <QVBoxLayout>
 
 namespace {
 constexpr int bubbleWidth = 280;
@@ -71,55 +69,39 @@ public:
     }
 };
 
-QrResultCard::QrResultCard(QWidget* parent, Presentation presentation)
-    : QFrame(parent), presentation_(presentation), selector_(new QComboBox(this)), text_(new TextView(this)),
+QrResultCard::QrResultCard(QWidget* parent)
+    : QFrame(parent), text_(new TextView(this)),
       copy_(new QPushButton(QStringLiteral("复制内容"), this)),
       open_(new QPushButton(QStringLiteral("打开链接"), this))
 {
     setAccessibleName(QStringLiteral("二维码识别结果"));
-    selector_->setAccessibleName(QStringLiteral("选择二维码"));
+    setObjectName(QStringLiteral("qrResultBubble"));
+    setCursor(Qt::ArrowCursor);
     text_->setObjectName(QStringLiteral("qrResultText"));
     text_->setAccessibleName(QStringLiteral("二维码内容"));
     text_->setReadOnly(true);
+    text_->setContextMenuPolicy(Qt::NoContextMenu);
+    text_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    text_->document()->setDocumentMargin(textMargin);
     text_->installEventFilter(this);
+    text_->viewport()->setMouseTracking(true);
+    text_->viewport()->installEventFilter(this);
     copy_->setObjectName(QStringLiteral("qrCopyContent"));
     open_->setObjectName(QStringLiteral("qrOpenLink"));
 
-    if (presentation_ == Presentation::Bubble) {
-        setObjectName(QStringLiteral("qrResultBubble"));
-        setCursor(Qt::ArrowCursor);
-        text_->setContextMenuPolicy(Qt::NoContextMenu);
-        selector_->hide();
-        text_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        text_->document()->setDocumentMargin(textMargin);
-        text_->viewport()->setMouseTracking(true);
-        text_->viewport()->installEventFilter(this);
-        auto* row = new QHBoxLayout(this);
-        row->setSpacing(actionSpacing);
-        row->addWidget(text_, 1);
-        for (auto* action : {copy_, open_}) {
-            action->setAccessibleName(action->text());
-            action->setToolTip(action->text());
-            action->setText({});
-            action->setFixedSize(actionSize, actionSize);
-            action->setIconSize(QSize(18, 18));
-            action->setCursor(Qt::PointingHandCursor);
-            row->addWidget(action, 0, Qt::AlignTop);
-        }
-        refreshIcons();
-    } else {
-        setObjectName(QStringLiteral("qrResultCard"));
-        text_->setFixedHeight(72);
-        auto* actions = new QHBoxLayout;
-        actions->addWidget(copy_);
-        actions->addWidget(open_);
-        actions->addStretch();
-        auto* layout = new QVBoxLayout(this);
-        layout->addWidget(selector_);
-        layout->addWidget(text_);
-        layout->addLayout(actions);
+    auto* row = new QHBoxLayout(this);
+    row->setSpacing(actionSpacing);
+    row->addWidget(text_, 1);
+    for (auto* action : {copy_, open_}) {
+        action->setAccessibleName(action->text());
+        action->setToolTip(action->text());
+        action->setText({});
+        action->setFixedSize(actionSize, actionSize);
+        action->setIconSize(QSize(18, 18));
+        action->setCursor(Qt::PointingHandCursor);
+        row->addWidget(action, 0, Qt::AlignTop);
     }
-    connect(selector_, &QComboBox::currentIndexChanged, this, &QrResultCard::selectResult);
+    refreshIcons();
     connect(copy_, &QPushButton::clicked, this, [this] { copyContent(); });
     connect(open_, &QPushButton::clicked, this, &QrResultCard::openLink);
     hide();
@@ -172,7 +154,7 @@ void QrResultCard::refreshIcons()
 void QrResultCard::changeEvent(QEvent* event)
 {
     QFrame::changeEvent(event);
-    if (presentation_ == Presentation::Bubble && event->type() == QEvent::PaletteChange) refreshIcons();
+    if (event->type() == QEvent::PaletteChange) refreshIcons();
 }
 
 QPainterPath QrResultCard::bubblePath() const
@@ -194,12 +176,8 @@ QPainterPath QrResultCard::bubblePath() const
     return shape.united(caret);
 }
 
-void QrResultCard::paintEvent(QPaintEvent* event)
+void QrResultCard::paintEvent(QPaintEvent*)
 {
-    if (presentation_ == Presentation::Inline) {
-        QFrame::paintEvent(event);
-        return;
-    }
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
     const auto tokens = ThemeManager::resolvedTokens(*this);
@@ -214,7 +192,7 @@ void QrResultCard::paintEvent(QPaintEvent* event)
 
 void QrResultCard::mousePressEvent(QMouseEvent* event)
 {
-    if (presentation_ == Presentation::Bubble && bubblePath().contains(event->position())) event->accept();
+    if (bubblePath().contains(event->position())) event->accept();
     else QFrame::mousePressEvent(event);
 }
 
@@ -223,12 +201,6 @@ void QrResultCard::setResults(const QList<QrCodeResult>& results)
     linkPress_.reset();
     text_->setLinkHovered(false);
     results_ = results;
-    const QSignalBlocker blocker(selector_);
-    selector_->clear();
-    for (qsizetype index = 0; index < results_.size(); ++index) {
-        selector_->addItem(QStringLiteral("二维码 %1").arg(index + 1));
-    }
-    selector_->setVisible(results_.size() > 1);
     if (results_.isEmpty()) {
         hide();
         text_->clear();
@@ -236,14 +208,16 @@ void QrResultCard::setResults(const QList<QrCodeResult>& results)
         open_->hide();
     } else {
         copy_->show();
-        selectResult(0);
+        const auto& result = results_.first();
+        text_->setPlainText(result.text);
+        open_->setVisible(result.isHttpUrl());
     }
 }
 
 bool QrResultCard::copyContent(bool allowSelection) const
 {
     if (results_.isEmpty()) return false;
-    auto text = results_.at(selector_->currentIndex()).text;
+    auto text = results_.first().text;
     if (allowSelection && text_->textCursor().hasSelection()) {
         text = text_->textCursor().selectedText();
         text.replace(QChar::ParagraphSeparator, u'\n');
@@ -255,7 +229,7 @@ bool QrResultCard::copyContent(bool allowSelection) const
 void QrResultCard::openLink() const
 {
     if (results_.isEmpty()) return;
-    const auto& result = results_.at(selector_->currentIndex());
+    const auto& result = results_.first();
     if (result.isHttpUrl()) QDesktopServices::openUrl(result.httpUrl);
 }
 
@@ -308,11 +282,4 @@ bool QrResultCard::eventFilter(QObject* watched, QEvent* event)
         trackLinkGesture(event);
     }
     return QFrame::eventFilter(watched, event);
-}
-
-void QrResultCard::selectResult(int index)
-{
-    const auto& result = results_[index];
-    text_->setPlainText(result.text);
-    open_->setVisible(result.isHttpUrl());
 }

@@ -145,33 +145,36 @@ bool CaptureOcrView::placeParagraphs(const QList<OcrTextBlock>& paragraphs)
 {
     if (paragraphs.isEmpty()) return false;
     const QRect bounds = result_->rect();
+    const QColor pageBg = OcrService::dominantBackground(original_);
     for (const auto& paragraph : paragraphs) {
         QRect position = imageToView_.mapRect(paragraph.bounds).toAlignedRect()
                              .adjusted(-2, -1, 2, 1).intersected(bounds);
         if (position.width() <= 0 || position.height() <= 0) continue;
         auto* editor = makeEditor(paragraph.text, "captureOcrParagraph");
         editors_.append(editor);
-        editor->setPalette(CaptureTextHelpers::sampleParagraphPalette(editor->palette(), original_, paragraph.bounds));
+        const auto style = OcrService::analyzeStyle(original_, paragraph, {}, pageBg);
+        editor->setPalette(CaptureTextHelpers::applyTextStyle(editor->palette(), style));
+        if (!style.styledMarkup.isEmpty()) {
+            editor->setHtml(OcrService::renderRichHtml(style.styledMarkup, style));
+        }
         editor->document()->setDocumentMargin(1);
         editor->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         editor->setGeometry(position);
 
-        auto font = editor->font();
+        const QFont baseFont = editor->font();
         const int suggested = qBound(minimumFontSize, qRound(qAbs(imageToView_.m22()) * paragraph.lineHeight * 0.78), 44);
         auto* document = editor->document();
         document->setTextWidth(position.width());
         bool fits = false;
         for (int size = suggested; size >= minimumFontSize; --size) {
-            font.setPixelSize(size);
-            editor->setFont(font);
+            editor->setFont(CaptureTextHelpers::styledFont(baseFont, style, size));
             if (document->size().height() <= position.height() && document->size().width() <= position.width()) {
                 fits = true;
                 break;
             }
         }
         if (!fits) {
-            font.setPixelSize(minimumFontSize);
-            editor->setFont(font);
+            editor->setFont(CaptureTextHelpers::styledFont(baseFont, style, minimumFontSize));
             const QSizeF docSize = document->size();
             const int needW = qMin(bounds.width(), qMax(position.width(), qCeil(docSize.width()) + 2));
             const int needH = qMin(bounds.height(), qMax(position.height(), qCeil(docSize.height()) + 2));
@@ -463,15 +466,7 @@ void CaptureOcrView::hideEvent(QHideEvent* event)
 void CaptureOcrView::paintEvent(QPaintEvent*)
 {
     if (scanning_.state() != QAbstractAnimation::Running) return;
-    const QRect region = result_->geometry();
-    const qreal trail = qMin(100.0, region.height() * 0.45);
-    const qreal headY = region.top() + (region.height() + trail) * scanning_.currentValue().toReal();
-    const auto accent = themes_.iconColor(ThemeManager::IconRole::Confirm);
-    QLinearGradient gradient(0, headY - trail, 0, headY);
-    gradient.setColorAt(0.0, QColor(accent.red(), accent.green(), accent.blue(), 0));
-    gradient.setColorAt(0.85, QColor(accent.red(), accent.green(), accent.blue(), 34));
-    gradient.setColorAt(1.0, QColor(accent.red(), accent.green(), accent.blue(), 90));
     QPainter painter(this);
-    painter.setClipRect(region);
-    painter.fillRect(QRectF(region.left(), headY - trail, region.width(), trail), gradient);
+    CaptureTextHelpers::paintScanBeam(painter, result_->geometry(), scanning_.currentValue().toReal(),
+                                      themes_.iconColor(ThemeManager::IconRole::Confirm));
 }

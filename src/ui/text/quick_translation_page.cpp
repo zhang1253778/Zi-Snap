@@ -1,4 +1,5 @@
 #include "quick_translation_page.h"
+#include "common/ui_helpers.h"
 #include "config/capture_preferences.h"
 #include "settings/settings_controls.h"
 
@@ -223,10 +224,7 @@ void QuickTranslationPage::showEvent(QShowEvent* event)
 void QuickTranslationPage::clearSession()
 {
     if (busy_) return;
-    while (auto* item = messages_->takeAt(0)) {
-        delete item->widget();
-        delete item;
-    }
+    UiHelpers::clearLayout(messages_->parentWidget());
     bubbles_.clear();
     content_->setCurrentIndex(0);
     input_->clear();
@@ -301,6 +299,7 @@ void QuickTranslationPage::submit()
     }, [this, reply](const QString& status) {
         reply.text->setText(status);
         fitBubble(*reply.text, width());
+        scrollToEnd();
     });
 }
 

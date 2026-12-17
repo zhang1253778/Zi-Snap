@@ -20,13 +20,14 @@ using Microsoft::WRL::ComPtr;
 struct ComApartment
 {
     const HRESULT result = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    bool available() const { return SUCCEEDED(result) || result == RPC_E_CHANGED_MODE; }
     ~ComApartment() { if (SUCCEEDED(result)) CoUninitialize(); }
 };
 
 QRectF elementBounds(HWND window, QPointF position)
 {
     const ComApartment apartment;
-    if (FAILED(apartment.result) || !IsWindow(window)) return {};
+    if (!apartment.available() || !IsWindow(window)) return {};
 
     ComPtr<IUIAutomation> automation;
     if (FAILED(CoCreateInstance(__uuidof(CUIAutomation), nullptr, CLSCTX_INPROC_SERVER,
@@ -99,8 +100,12 @@ HMONITOR monitorFor(const QScreen& screen)
 {
     MonitorMatch match{screen.name()};
     EnumDisplayMonitors(nullptr, nullptr, matchMonitor, reinterpret_cast<LPARAM>(&match));
+    if (match.monitor) return match.monitor;
+    const qreal dpr = screen.devicePixelRatio() > 0 ? screen.devicePixelRatio() : 1.0;
     const auto center = screen.geometry().center();
-    return match.monitor ? match.monitor : MonitorFromPoint(POINT{center.x(), center.y()}, MONITOR_DEFAULTTONULL);
+    const POINT physical{qRound(center.x() * dpr), qRound(center.y() * dpr)};
+    if (HMONITOR hit = MonitorFromPoint(physical, MONITOR_DEFAULTTONULL)) return hit;
+    return MonitorFromPoint(POINT{center.x(), center.y()}, MONITOR_DEFAULTTONULL);
 }
 
 QRect windowFrame(HWND window)
@@ -185,9 +190,11 @@ bool setWindowMouseThrough(QWidget& window, bool enabled)
     const HWND hwnd = reinterpret_cast<HWND>(window.winId());
     if (!hwnd) return false;
     LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-    if (enabled) ex |= WS_EX_TRANSPARENT;
+    if (enabled) ex |= (WS_EX_LAYERED | WS_EX_TRANSPARENT);
     else ex &= ~WS_EX_TRANSPARENT;
     SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
+    SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     return true;
 }
 
@@ -234,7 +241,8 @@ void captureScreen(QScreen& screen, QObject&, bool findWindows,
     ElementLookup findElement;
     if (findElements && !scan.handles.isEmpty()) {
         findElement = [handles = std::move(scan.handles), toLogical = scan.toLogical, toPhysical = scan.toLogical.inverted()]
-            (qsizetype window, QPointF position) {
+            (qsizetype window, QPointF position) -> QRectF {
+                if (window < 0 || window >= handles.size()) return {};
                 const QRectF bounds = elementBounds(handles[window], toPhysical.map(position));
                 return bounds.isEmpty() ? QRectF{} : toLogical.mapRect(bounds);
             };

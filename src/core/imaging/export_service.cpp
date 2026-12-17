@@ -293,6 +293,17 @@ bool ExportService::finishCapture(QImage image, const CapturePreferences& prefer
     return preferences.finishAction != Action::SaveCopyFile || copyFiles({path});
 }
 
+bool ExportService::recordPinnedCapture(QImage image, const CapturePreferences& preferences, const ExportContext& context)
+{
+    rememberSelection(context);
+    if (!preferences.recordHistory || image.isNull()) return false;
+    const auto path = CaptureOutput::suggestedPath(CaptureOutputKind::Screenshot,
+        preferences.output(CaptureOutputKind::Screenshot), QStringLiteral("png"));
+    auto archivePreferences = preferences;
+    archivePreferences.copyAutomatically = false;
+    return savePng(path, std::move(image), archivePreferences, context);
+}
+
 bool ExportService::copyImage(QImage image, const ExportContext& context)
 {
     if (image.isNull()) return false;

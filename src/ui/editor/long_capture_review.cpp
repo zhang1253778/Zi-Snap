@@ -3,7 +3,7 @@
 #include "annotation/annotation_canvas.h"
 #include "config/capture_preferences.h"
 #include "editor/editor_image_files.h"
-#include "editor/image_editor_window.h"
+#include "editor/image_workspace.h"
 #include "editor/workspace_picture.h"
 #include "imaging/export_service.h"
 
@@ -47,7 +47,7 @@ LongCaptureReviewWindow::LongCaptureReviewWindow(ImageEditDocument document)
     add("longReviewEditor", QStringLiteral("打开编辑器"), [this] {
         if (canvas_->dragging()) return;
         canvas_->finishText();
-        (new ImageEditorWindow(document_))->show();
+        showImageEditor(document_.renderedImage());
         close();
     });
     layout->addLayout(tools);

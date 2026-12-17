@@ -16,7 +16,6 @@ public:
     bool canUndo() const { return annotations_.canUndo() || !history_.isEmpty(); }
     qsizetype historyCount() const { return history_.size(); }
     qint64 historyBytes() const { return historyBytes_; }
-    qint64 historyMemoryBudget() const { return historyBudgetBytes_; }
     void setHistoryMemoryBudget(qint64 bytes);
 
     void setImage(QImage image);

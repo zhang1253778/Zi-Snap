@@ -1,11 +1,13 @@
 #include "clipboard_history.h"
 
+#include "app_logger.h"
 #include "history_tags.h"
 #include "imaging/export_service.h"
 #include "imaging/image_io.h"
 #include "text/http_url.h"
 
 #include <QClipboard>
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QGuiApplication>
@@ -16,8 +18,10 @@
 #include <QPointer>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSet>
 #include <QUrl>
 #include <QtConcurrentRun>
+#include <QtEndian>
 
 #include <algorithm>
 #include <array>
@@ -44,8 +48,48 @@ bool removeCachedFile(const QString& path)
 
 bool removeStoredEntry(const ClipboardHistoryEntry& entry)
 {
-    if (entry.isImage() && !removeCachedFile(entry.path + thumbnailSuffix)) return false;
-    return removeCachedFile(entry.path + tagsSuffix) && removeCachedFile(entry.path);
+    bool ok = true;
+    if (entry.isImage()) ok = removeCachedFile(entry.path + thumbnailSuffix) && ok;
+    ok = removeCachedFile(entry.path + tagsSuffix) && ok;
+    ok = removeCachedFile(entry.path) && ok;
+    return ok;
+}
+
+void restrictFilePermissions(const QString& path)
+{
+#ifndef Q_OS_WIN
+    QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+#else
+    Q_UNUSED(path);
+#endif
+}
+
+qint64 storedEntryBytes(const ClipboardHistoryEntry& entry)
+{
+    qint64 bytes = QFileInfo(entry.path).size();
+    if (entry.isImage()) bytes += QFileInfo(entry.path + thumbnailSuffix).size();
+    bytes += QFileInfo(entry.path + tagsSuffix).size();
+    return bytes;
+}
+
+bool isConcealedClipboardData(const QMimeData& data)
+{
+    if (data.hasFormat(QStringLiteral("application/x-qt-windows-mime;value=\"ExcludeClipboardContentFromMonitorProcessing\""))
+        || data.hasFormat(QStringLiteral("application/x-qt-windows-mime;value=\"Clipboard Viewer Ignore\""))) {
+        return true;
+    }
+    const QString winHistoryFmt = QStringLiteral("application/x-qt-windows-mime;value=\"CanIncludeInClipboardHistory\"");
+    if (data.hasFormat(winHistoryFmt)) {
+        const QByteArray raw = data.data(winHistoryFmt);
+        if (raw.size() >= 4 && qFromLittleEndian<quint32>(raw.constData()) == 0) return true;
+        if (!raw.isEmpty() && raw.size() < 4 && raw.at(0) == 0) return true;
+    }
+    const QString kdeHintFmt = QStringLiteral("x-kde-passwordManagerHint");
+    if (data.hasFormat(kdeHintFmt)
+        && data.data(kdeHintFmt).trimmed().compare("secret", Qt::CaseInsensitive) == 0) {
+        return true;
+    }
+    return false;
 }
 
 QString contentName(QByteArrayView data, const QString& suffix)
@@ -71,7 +115,12 @@ bool touchFile(const QString& path)
 bool writeMetadata(const QString& path, const QByteArray& bytes)
 {
     QSaveFile file(path);
-    return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.commit();
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
+        qCWarning(logConfig) << "Failed to write clipboard metadata:" << path << file.errorString();
+        return false;
+    }
+    restrictFilePermissions(path);
+    return true;
 }
 
 QByteArray encodeList(const QStringList& values)
@@ -83,25 +132,40 @@ QStringList readTags(const QString& path)
 {
     QFile file(path + tagsSuffix);
     if (!file.open(QIODevice::ReadOnly) || file.size() > metadataLimit) return {};
-    const auto array = QJsonDocument::fromJson(file.readAll()).array();
+    QJsonParseError parseError;
+    const auto doc = QJsonDocument::fromJson(file.readAll(), &parseError);
+    if (parseError.error != QJsonParseError::NoError || !doc.isArray()) {
+        qCWarning(logConfig) << "Invalid clipboard tags JSON:" << (path + tagsSuffix) << parseError.errorString();
+        return {};
+    }
     QStringList tags;
-    for (const auto& value : array) tags.append(value.toString());
+    for (const auto& value : doc.array()) tags.append(value.toString());
     return normalizedHistoryTags(tags);
 }
 
 bool writeClipboardImageFiles(const QString& path, const QImage& image)
 {
-    if (!ImageIO::writePng(path, image)) return false;
+    if (!ImageIO::writePng(path, image)) {
+        qCWarning(logConfig) << "Failed to write clipboard PNG:" << path;
+        return false;
+    }
+    restrictFilePermissions(path);
     const auto size = image.size().scaled(thumbnailSize, Qt::KeepAspectRatio).boundedTo(image.size()).expandedTo(QSize(1, 1));
-    ImageIO::writePng(path + thumbnailSuffix, image.scaled(size, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    const QString thumbPath = path + thumbnailSuffix;
+    if (ImageIO::writePng(thumbPath, image.scaled(size, Qt::KeepAspectRatio, Qt::SmoothTransformation))) {
+        restrictFilePermissions(thumbPath);
+    } else {
+        qCWarning(logConfig) << "Failed to write clipboard thumbnail:" << thumbPath;
+    }
     return true;
 }
 
 bool ensureHistoryDirectory(const QString& directory)
 {
-    if (QFileInfo::exists(directory)) return true;
-    if (!QDir().mkpath(directory)) return false;
+    if (!QFileInfo::exists(directory) && !QDir().mkpath(directory)) return false;
+#ifndef Q_OS_WIN
     QFile::setPermissions(directory, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+#endif
     return true;
 }
 
@@ -174,9 +238,14 @@ ClipboardHistory::ClipboardHistory(QString directory) : directory_(std::move(dir
 {
     const auto files = QDir(directory_).entryInfoList({QStringLiteral("*.txt"), QStringLiteral("*.png"), QStringLiteral("*.files")},
                                                       QDir::Files, QDir::Time);
+    QSet<QString> keptPaths;
     for (const auto& file : files) {
         if (!isStoredEntryName(file.fileName())) continue;
         ClipboardHistoryEntry entry{.path = file.absoluteFilePath(), .copiedAt = file.lastModified()};
+        if (entries_.size() >= historyLimit) {
+            removeStoredEntry(entry);
+            continue;
+        }
         if (file.suffix() != QStringLiteral("png")) {
             QFile source(entry.path);
             if (!source.open(QIODevice::ReadOnly) || source.size() > metadataLimit) continue;
@@ -184,8 +253,13 @@ ClipboardHistory::ClipboardHistory(QString directory) : directory_(std::move(dir
             if (file.suffix() == QStringLiteral("txt")) {
                 entry.text = QString::fromUtf8(bytes);
             } else {
-                const auto paths = QJsonDocument::fromJson(bytes).array();
-                for (const auto& value : paths) {
+                QJsonParseError parseError;
+                const auto doc = QJsonDocument::fromJson(bytes, &parseError);
+                if (parseError.error != QJsonParseError::NoError || !doc.isArray()) {
+                    qCWarning(logConfig) << "Invalid clipboard files JSON:" << entry.path << parseError.errorString();
+                    continue;
+                }
+                for (const auto& value : doc.array()) {
                     const auto path = value.toString();
                     if (QDir::isAbsolutePath(path)) entry.files.append(path);
                 }
@@ -193,8 +267,54 @@ ClipboardHistory::ClipboardHistory(QString directory) : directory_(std::move(dir
             if (entry.text.isEmpty() && entry.files.isEmpty()) continue;
         }
         entry.tags = readTags(entry.path);
+        keptPaths.insert(entry.path);
         entries_.append(std::move(entry));
-        if (entries_.size() == historyLimit) break;
+    }
+    enforceLimits();
+    // Clean up orphaned .thumb and .tags sidecar files whose primary entry no longer exists.
+    keptPaths.clear();
+    for (const auto& entry : entries_) keptPaths.insert(entry.path);
+    for (const auto& sidecar : QDir(directory_).entryInfoList({QStringLiteral("*.thumb"), QStringLiteral("*.tags")}, QDir::Files)) {
+        const QString fullPath = sidecar.absoluteFilePath();
+        QString ownerPath = fullPath;
+        if (ownerPath.endsWith(thumbnailSuffix)) ownerPath.chop(thumbnailSuffix.size());
+        else if (ownerPath.endsWith(tagsSuffix)) ownerPath.chop(tagsSuffix.size());
+        if (isStoredEntryName(QFileInfo(ownerPath).fileName()) && !keptPaths.contains(ownerPath)) {
+            removeCachedFile(fullPath);
+        }
+    }
+}
+
+void ClipboardHistory::setDiskByteBudget(qint64 bytes)
+{
+    diskByteBudget_ = qMax<qint64>(1, bytes);
+    const qsizetype before = entries_.size();
+    enforceLimits();
+    if (entries_.size() != before) emit changed();
+}
+
+qint64 ClipboardHistory::totalStoredBytes() const
+{
+    qint64 total = 0;
+    for (const auto& entry : entries_) total += storedEntryBytes(entry);
+    return total;
+}
+
+void ClipboardHistory::enforceLimits()
+{
+    while (entries_.size() > historyLimit) {
+        if (!removeStoredEntry(entries_.takeLast())) {
+            qCWarning(logConfig) << "Failed to remove evicted clipboard history entry";
+        }
+    }
+    if (diskByteBudget_ <= 0 || entries_.size() <= 1) return;
+    qint64 total = totalStoredBytes();
+    while (entries_.size() > 1 && total > diskByteBudget_) {
+        const auto victim = entries_.takeLast();
+        total -= storedEntryBytes(victim);
+        if (!removeStoredEntry(victim)) {
+            qCWarning(logConfig) << "Failed to remove over-budget clipboard history entry:" << victim.path;
+        }
     }
 }
 
@@ -252,7 +372,7 @@ void ClipboardHistory::captureClipboard()
 {
     const auto* clipboard = QGuiApplication::clipboard();
     const auto* data = clipboard->mimeData();
-    if (!data || data->hasFormat(QStringLiteral("application/x-qt-windows-mime;value=\"ExcludeClipboardContentFromMonitorProcessing\""))) return;
+    if (!data || isConcealedClipboardData(*data)) return;
     if (data->hasUrls()) {
         QStringList files;
         for (const auto& url : data->urls()) {
@@ -313,9 +433,16 @@ void ClipboardHistory::recordImageAsync(const QImage& image)
             newlyWritten = true;
         }
         const auto modified = QFileInfo(path).lastModified();
-        if (!self) return;
-        QMetaObject::invokeMethod(self.data(), [self, generation, path, modified, newlyWritten] {
-            if (!self) return;
+        auto* app = QCoreApplication::instance();
+        if (!app) return;
+        QMetaObject::invokeMethod(app, [self, generation, path, modified, newlyWritten] {
+            if (!self) {
+                if (newlyWritten) {
+                    removeCachedFile(path + thumbnailSuffix);
+                    removeCachedFile(path);
+                }
+                return;
+            }
             if (generation != self->clearGeneration_) {
                 if (newlyWritten) {
                     removeCachedFile(path + thumbnailSuffix);
@@ -340,7 +467,7 @@ void ClipboardHistory::commitStoredEntry(ClipboardHistoryEntry entry)
         entries_.erase(existing);
     }
     entries_.prepend(std::move(entry));
-    if (entries_.size() > historyLimit) removeStoredEntry(entries_.takeLast());
+    enforceLimits();
     emit changed();
 }
 

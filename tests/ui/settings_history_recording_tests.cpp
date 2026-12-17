@@ -1121,6 +1121,17 @@ private slots:
         QTRY_VERIFY(overlay_.isNull());
         QVERIFY(QFileInfo::exists(target));
         QCOMPARE(savedCaptures().first().path, target);
+
+        auto* shadowToggle = window.findChild<QCheckBox*>(QStringLiteral("screenshotExportShadow"));
+        auto* resetFeature = window.findChild<QPushButton*>(QStringLiteral("resetFeatureTab"));
+        QVERIFY(shadowToggle && resetFeature);
+        QVERIFY(!shadowToggle->isChecked());
+        shadowToggle->click();
+        QVERIFY(CapturePreferences::load().screenshotExportShadow);
+        QVERIFY(resetFeature->isEnabled());
+        resetFeature->click();
+        QVERIFY(!CapturePreferences::load().screenshotExportShadow);
+        QVERIFY(!shadowToggle->isChecked());
     }
 
     void appliesNewSettingsAndKeepsTheToolbarPreviewInSync()
@@ -1361,7 +1372,7 @@ private slots:
         QTest::mouseClick(provider, Qt::LeftButton);
         QTRY_VERIFY(popup->isVisible());
         QCOMPARE(popup->width(), provider->width());
-        QCOMPARE(popup->actions().size(), 3);
+        QCOMPARE(popup->actions().size(), int(TranslationService::providers().size()));
         QVERIFY(popup->rect().contains(popup->actionGeometry(popup->actions().last())));
         auto* current = popup->findChild<QPushButton*>(QStringLiteral("settingsComboPopupCurrent"));
         QVERIFY(current);
@@ -1373,7 +1384,7 @@ private slots:
 
         provider->showPopup();
         QTRY_VERIFY(popup->isVisible());
-        QTest::mouseClick(popup, Qt::LeftButton, {}, popup->actionGeometry(popup->actions().at(1)).center());
+        QTest::mouseClick(popup, Qt::LeftButton, {}, popup->actionGeometry(popup->actions().at(2)).center());
         QTRY_VERIFY(!popup->isVisible());
         QCOMPARE(provider->currentData().toInt(), int(Provider::LibreTranslate));
         QVERIFY(window.findChild<QWidget*>(QStringLiteral("customTranslationOptions"))->isVisible());

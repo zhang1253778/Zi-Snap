@@ -12,6 +12,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMouseEvent>
+#include <QPainter>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSignalBlocker>
@@ -22,15 +23,55 @@
 #include <algorithm>
 #include <utility>
 
+namespace {
+
+class EraserCanvas final : public QWidget
+{
+public:
+    struct Patch {
+        QRect rect;
+        QColor color;
+    };
+
+    explicit EraserCanvas(QWidget* parent = nullptr) : QWidget(parent)
+    {
+        setAutoFillBackground(false);
+    }
+
+    void addPatch(QRect rect, QColor color)
+    {
+        if (!rect.isEmpty() && color.isValid()) patches_.append({rect, color});
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        if (patches_.isEmpty()) return;
+        QPainter painter(this);
+        painter.setPen(Qt::NoPen);
+        for (const auto& patch : patches_) {
+            painter.fillRect(patch.rect, patch.color);
+        }
+    }
+
+private:
+    QList<Patch> patches_;
+};
+
+} // namespace
+
 CaptureTranslationView::CaptureTranslationView(QWidget& overlay, ThemeManager& themes, QRect selection, QImage image,
                                                QRect region, QTransform imageToView, OcrEngine engine,
-                                               std::function<void()> openSettings)
+                                               std::function<void()> openSettings, const TextRecognition* cached)
     : QScrollArea(&overlay), themes_(themes), selection_(selection), image_(std::move(image)), region_(region), imageToView_(imageToView), engine_(engine),
-      controls_(new QFrame(&overlay)), status_(new QLabel(controls_)),
+      busyOverlay_(new CaptureTextHelpers::ScanOverlay(themes, selection, &overlay)),
+      controls_(new QFrame(&overlay)), spinner_(new CaptureTextHelpers::BusySpinner(themes, controls_)),
+      status_(new QLabel(controls_)),
       settings_(new QPushButton(QStringLiteral("前往设置"), controls_)), retry_(new QPushButton(QStringLiteral("重试"), controls_)),
       compare_(new QPushButton(QStringLiteral("对比原图"), controls_)), copy_(new QPushButton(QStringLiteral("复制译文"), controls_)),
       sourceLanguage_(new SettingsComboBox(controls_))
 {
+    if (cached && cached->error.isEmpty() && !cached->text.trimmed().isEmpty()) recognition_ = *cached;
     setObjectName(QStringLiteral("captureTranslationView"));
     setFrameShape(QFrame::NoFrame);
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -65,6 +106,7 @@ CaptureTranslationView::CaptureTranslationView(QWidget& overlay, ThemeManager& t
     auto* row = new QHBoxLayout(controls_);
     row->setContentsMargins(10, 5, 6, 5);
     row->setSpacing(5);
+    row->addWidget(spinner_);
     row->addWidget(status_);
     row->addWidget(sourceLanguage_);
     for (auto* button : {settings_, retry_, compare_, copy_}) row->addWidget(button);
@@ -90,7 +132,20 @@ CaptureTranslationView::CaptureTranslationView(QWidget& overlay, ThemeManager& t
 CaptureTranslationView::~CaptureTranslationView()
 {
     if (dictPopover_) dictPopover_->deleteLater();
+    delete busyOverlay_.data();
     delete controls_.data();
+}
+
+void CaptureTranslationView::setBusy(bool active)
+{
+    if (spinner_) {
+        if (active) spinner_->start();
+        else spinner_->stop();
+    }
+    if (busyOverlay_) {
+        if (active) busyOverlay_->start();
+        else busyOverlay_->stop();
+    }
 }
 
 void CaptureTranslationView::start()
@@ -113,11 +168,13 @@ void CaptureTranslationView::start()
     const auto configurationError = TranslationService::configurationError(config);
     settings_->setVisible(!configurationError.isEmpty() && settings_->isEnabled());
     if (!configurationError.isEmpty()) {
+        setBusy(false);
         status_->setText(configurationError);
         placeControls();
         return;
     }
 
+    setBusy(true);
     status_->setText(QStringLiteral("正在识别文字…"));
     placeControls();
     const auto endpoint = config.activeEndpoint();
@@ -129,7 +186,7 @@ void CaptureTranslationView::start()
     };
     const auto completed = [this](TranslationService::ScreenshotResult result) { showResult(std::move(result)); };
     if (recognition_) {
-        service_->translateScreenshot(*recognition_, config, key, progress, completed);
+        service_->translateScreenshot(*recognition_, config, key, progress, completed, image_, region_);
     } else {
         service_->requestScreenshot(image_, region_, nativeOcrBackend(), engine_, config, key, progress, completed,
             [this](const TextRecognition& result) { recognition_ = result; });
@@ -139,6 +196,7 @@ void CaptureTranslationView::start()
 void CaptureTranslationView::dismiss()
 {
     service_.reset();
+    setBusy(false);
     if (dictPopover_) dictPopover_->hide();
     if (copyFeedback_) copyFeedback_->reset();
     controls_->hide();
@@ -171,6 +229,7 @@ bool CaptureTranslationView::eventFilter(QObject* watched, QEvent* event)
 
 void CaptureTranslationView::showResult(TranslationService::ScreenshotResult result)
 {
+    setBusy(false);
     text_ = std::move(result.text);
     const bool translated = result.error.isEmpty();
     const auto& languages = TranslationService::targetLanguages();
@@ -199,36 +258,104 @@ void CaptureTranslationView::showResult(TranslationService::ScreenshotResult res
         setWidgetResizable(true);
         setWidget(text);
     } else {
-        auto* content = new QWidget;
+        auto* content = new EraserCanvas;
         content->setObjectName(QStringLiteral("captureTranslationText"));
-        content->setAutoFillBackground(false);
         const int width = qMax(1, selection_.width());
-        int bottom = 0;
+        const QColor pageBg = OcrService::dominantBackground(image_, region_);
+        QList<QRect> mapped;
+        mapped.reserve(result.paragraphs.size());
         for (const auto& paragraph : result.paragraphs) {
-            const auto bounds = imageToView_.mapRect(paragraph.bounds);
+            mapped.append(imageToView_.mapRect(paragraph.bounds).toAlignedRect());
+        }
+        QList<QRect> placed;
+        placed.reserve(result.paragraphs.size());
+        int maxBottom = 0;
+        for (qsizetype i = 0; i < result.paragraphs.size(); ++i) {
+            const auto& paragraph = result.paragraphs.at(i);
+            const QRect& target = mapped.at(i);
             const auto lineHeight = qAbs(imageToView_.m22()) * paragraph.lineHeight;
-            auto* label = new QLabel(paragraph.text, content);
+            const auto style = OcrService::analyzeStyle(image_, paragraph, paragraph.bounds.translated(region_.topLeft()), pageBg);
+            content->addPatch(target.adjusted(-3, -2, 3, 2), style.background);
+            auto* label = new QLabel(content);
             label->setObjectName(QStringLiteral("captureTranslationParagraph"));
-            label->setTextFormat(Qt::PlainText);
+            const bool rich = OcrService::hasStyledMarkup(paragraph.text);
+            if (rich) {
+                label->setTextFormat(Qt::RichText);
+                label->setText(OcrService::renderRichHtml(paragraph.text, style));
+            } else {
+                label->setTextFormat(Qt::PlainText);
+                label->setText(paragraph.text);
+            }
             label->setTextInteractionFlags(Qt::TextSelectableByMouse);
             label->setAutoFillBackground(true);
-            label->setPalette(CaptureTextHelpers::sampleParagraphPalette(label->palette(), image_,
-                                                      paragraph.bounds.translated(region_.topLeft())));
+            label->setPalette(CaptureTextHelpers::applyTextStyle(label->palette(), style));
             label->installEventFilter(this);
-            label->setAlignment(Qt::AlignLeft | Qt::AlignTop);
             label->setWordWrap(true);
-            auto font = label->font();
-            font.setPixelSize(qBound(11, qRound(lineHeight * 1.1), 38));
-            label->setFont(font);
+            constexpr int padX = 2;
+            label->setContentsMargins(padX, 0, padX, 0);
 
-            const int left = qBound(0, qRound(bounds.left()), width - 1);
-            const int top = qMax(qRound(bounds.top()), bottom);
-            const int span = qMin(width - left, qMax(72, qCeil(bounds.width()) + 20));
-            const int height = qMax(label->heightForWidth(span), label->fontMetrics().height());
-            label->setGeometry(left, top, span, height);
-            bottom = top + height + 3;
+            const int left = qBound(0, target.left(), width - 1);
+            const int baseTop = qMax(0, target.top());
+            const int baseWidth = qBound(1, target.width(), width - left);
+            const int baseHeight = qMax(1, target.height());
+
+            // Keep same-row right-hand fields from being covered while allowing free space to expand.
+            int maxSpan = width - left;
+            for (qsizetype j = 0; j < mapped.size(); ++j) {
+                if (j == i) continue;
+                const QRect& other = mapped.at(j);
+                const bool sameRow = other.top() < target.bottom() + 2 && other.bottom() > target.top() - 2;
+                if (sameRow && other.left() > target.left()) {
+                    maxSpan = qMin(maxSpan, qMax(baseWidth, other.left() - left - 6));
+                }
+            }
+
+            const QFont baseFont = label->font();
+            const auto measureHeight = [&](int px, int spanWidth) {
+                label->setFont(CaptureTextHelpers::styledFont(baseFont, style, px));
+                return qMax(label->heightForWidth(spanWidth), label->fontMetrics().height());
+            };
+
+            const int suggestedFont = qBound(10, qRound(lineHeight * 0.82), 36);
+            constexpr int minFontSize = 10;
+            int span = qMin(maxSpan, baseWidth + 8);
+            int fontSize = suggestedFont;
+            int textHeight = measureHeight(fontSize, span);
+            if (textHeight > baseHeight + 4 && span < maxSpan) {
+                const QString visibleText = rich ? OcrService::stripStyledMarkup(paragraph.text) : paragraph.text;
+                const int ideal = label->fontMetrics().horizontalAdvance(visibleText) + padX * 2 + (rich ? 24 : 8);
+                span = qBound(span, ideal, maxSpan);
+                textHeight = measureHeight(fontSize, span);
+            }
+            while (textHeight > baseHeight + 4 && fontSize > minFontSize) {
+                --fontSize;
+                textHeight = measureHeight(fontSize, span);
+            }
+            const int height = qMax(textHeight, baseHeight);
+            const bool singleLine = textHeight <= qRound(label->fontMetrics().height() * 1.35);
+            const Qt::Alignment hAlign = CaptureTextHelpers::horizontalAlignment(style.alignment);
+            label->setAlignment(hAlign | (singleLine ? Qt::AlignVCenter : Qt::AlignTop));
+
+            // Only push down when colliding with an earlier block in the same horizontal span.
+            int top = baseTop;
+            bool adjusted = true;
+            for (int pass = 0; adjusted && pass <= placed.size(); ++pass) {
+                adjusted = false;
+                for (const QRect& prev : placed) {
+                    const bool xOverlap = prev.left() < left + span && prev.right() >= left;
+                    const bool yOverlap = prev.top() < top + height && prev.bottom() >= top;
+                    if (xOverlap && yOverlap && prev.top() <= baseTop + 4) {
+                        top = prev.bottom() + 2;
+                        adjusted = true;
+                    }
+                }
+            }
+            const QRect box(left, top, span, height);
+            label->setGeometry(box);
+            placed.append(box);
+            maxBottom = qMax(maxBottom, box.bottom() + 1);
         }
-        content->resize(width, qMax(selection_.height(), bottom + 4));
+        content->resize(width, qMax(selection_.height(), maxBottom + 4));
         setWidgetResizable(false);
         setWidget(content);
     }

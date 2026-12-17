@@ -24,12 +24,30 @@ QList<QWidget*> visiblePinnedImages()
     return windows;
 }
 
-void showImageEditor(QImage image)
+QWidget* showImageEditor(QImage image)
 {
-    (new ImageEditorWindow(ImageEditDocument(std::move(image))))->show();
+    if (image.isNull()) {
+        for (auto* top : QApplication::topLevelWidgets()) {
+            auto* editor = dynamic_cast<ImageEditorWindow*>(top);
+            if (!editor || editor->isHidden() || !editor->isEmpty()) continue;
+            if (editor->isMinimized()) editor->showNormal();
+            editor->raise();
+            editor->activateWindow();
+            return editor;
+        }
+    }
+    auto* editor = new ImageEditorWindow(std::move(image));
+    editor->show();
+    editor->raise();
+    editor->activateWindow();
+    return editor;
 }
 
-void showLongCaptureReview(QImage image)
+QWidget* showLongCaptureReview(QImage image)
 {
-    (new LongCaptureReviewWindow(ImageEditDocument(std::move(image))))->show();
+    auto* review = new LongCaptureReviewWindow(ImageEditDocument(std::move(image)));
+    review->show();
+    review->raise();
+    review->activateWindow();
+    return review;
 }

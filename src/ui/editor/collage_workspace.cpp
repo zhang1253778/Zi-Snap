@@ -67,7 +67,7 @@ QFrame* CollageWorkspace::buildTopToolbar(QPushButton*& toggleLayers)
     add_ = makeCollageAction(*top, "collageAddImages", QStringLiteral("添加图片…"), SnowAirIcon::Add);
     auto* fit = makeCollageAction(*top, "collageFitView", QStringLiteral("适应画布"), SnowAirIcon::Expand);
     connect(fit, &QPushButton::clicked, canvas_, &Canvas::fitToView);
-    fit->setToolTip(QStringLiteral("适应画布 · 滚轮缩放，按住空格或中键拖动画布"));
+    fit->setToolTip(QStringLiteral("适应画布 · 滚轮缩放，拖动画布空白处、右键或空格+左键平移，按住 Shift/Cmd 框选"));
     lockLayout_ = makeCollageAction(*top, "collageLayoutLock", QStringLiteral("锁定布局"), SnowAirIcon::Unlock);
     lockLayout_->setCheckable(true);
     lockLayout_->setToolTip(QStringLiteral("锁定画板与格位布局（仍可缩放与标注）"));
@@ -284,6 +284,13 @@ void CollageWorkspace::buildInspector(QVBoxLayout& panelLayout)
     x_ = EditorChrome::number("collageLayerX", -99999, 99999);
     y_ = EditorChrome::number("collageLayerY", -99999, 99999);
     layerWidth_ = EditorChrome::number("collageLayerWidth", 1, 99999);
+    for (auto* box : {x_, y_, layerWidth_}) {
+        box->setAccelerated(true);
+    }
+    const auto positionTip = QStringLiteral("支持滚轮、方向键或回车实时调整；自动宽高且仅单张图时画板会随图自动居中");
+    x_->setToolTip(positionTip);
+    y_->setToolTip(positionTip);
+    layerWidth_->setToolTip(QStringLiteral("按原图比例缩放选中图层宽度（支持滚轮、方向键或回车实时调整）"));
     geometry->addRow(QStringLiteral("位置 X"), x_);
     geometry->addRow(QStringLiteral("位置 Y"), y_);
     geometry->addRow(QStringLiteral("图片宽度"), layerWidth_);
@@ -334,7 +341,7 @@ void CollageWorkspace::connectWorkspaceSignals()
         connect(box, &QSpinBox::valueChanged, this, [this, box] { applyProperty(box); });
     }
     for (auto* box : {x_, y_, layerWidth_}) {
-        connect(box, &QSpinBox::editingFinished, this, &CollageWorkspace::applyLayerGeometry);
+        connect(box, &QSpinBox::valueChanged, this, &CollageWorkspace::applyLayerGeometry);
     }
     connect(copy_, &QPushButton::clicked, this, &CollageWorkspace::copyRequested);
     connect(save_, &QPushButton::clicked, this, &CollageWorkspace::saveRequested);
@@ -359,6 +366,13 @@ CollageWorkspace::CollageWorkspace(QWidget* parent) : QWidget(parent)
     buildInspector(*EditorChrome::inspector(*columns));
     connectWorkspaceSignals();
     refreshControls();
+}
+
+void CollageWorkspace::addImage(QImage image, const QString& name)
+{
+    if (image.isNull()) return;
+    selected_ = {document_.add({{name, std::move(image)}})};
+    refreshLayers();
 }
 
 QImage CollageWorkspace::renderedImage() const
@@ -607,13 +621,15 @@ void CollageWorkspace::refreshControls()
     for (auto* box : {x_, y_, layerWidth_}) box->setEnabled(single && !props.layoutLocked);
     if (single) {
         const auto bounds = document_.layer(*selected_.cbegin()).bounds;
+        for (auto* box : {x_, y_, layerWidth_}) box->setSpecialValueText({});
         display(x_, qRound(bounds.x()));
         display(y_, qRound(bounds.y()));
         display(layerWidth_, qMax(1, qRound(bounds.width())));
     } else {
-        display(x_, 0);
-        display(y_, 0);
-        display(layerWidth_, 1);
+        for (auto* box : {x_, y_, layerWidth_}) {
+            box->setSpecialValueText(QStringLiteral("—"));
+            display(box, box->minimum());
+        }
     }
     copy_->setEnabled(hasImages());
     save_->setEnabled(hasImages());

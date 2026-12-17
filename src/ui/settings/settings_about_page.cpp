@@ -1,13 +1,12 @@
 #include "settings/settings_page_helpers.h"
 
-#include "imaging/image_io.h"
-#include "text/model_manager.h"
-#include "text/text_tools.h"
+#include "config/app_logger.h"
 #include "text/update_checker.h"
 #include "theme/snowair_icons.h"
 #include "theme/theme_manager.h"
 
 #include <QApplication>
+#include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFileDialog>
@@ -24,107 +23,6 @@
 #include <memory>
 
 using namespace SettingsUi;
-
-void SettingsWindow::buildPlugins()
-{
-    auto* refresh = new QPushButton(QStringLiteral("刷新状态"));
-    refresh->setObjectName(QStringLiteral("refreshPluginStatus"));
-    auto* page = addPage(*pages_, QStringLiteral("插件集成"), QStringLiteral("本地识别引擎与离线模型组件"), refresh);
-    connect(refresh, &QPushButton::clicked, this, &SettingsWindow::refreshOcrEngines);
-
-    auto* summary = label(QStringLiteral("组件目录：%1").arg(ModelManager::directory()), "secondary");
-    summary->setObjectName(QStringLiteral("pluginDirectoryLabel"));
-    summary->setWordWrap(true);
-    page->addWidget(summary);
-
-    const auto card = [page](const QString& title, const QString& description) {
-        auto* frame = new QFrame;
-        frame->setObjectName(QStringLiteral("pluginCard"));
-        auto* layout = new QVBoxLayout(frame);
-        layout->setContentsMargins(16, 14, 16, 14);
-        layout->setSpacing(8);
-        layout->addWidget(label(title, "pluginTitle"));
-        auto* detail = label(description, "secondary");
-        detail->setWordWrap(true);
-        layout->addWidget(detail);
-        page->addWidget(frame);
-        return layout;
-    };
-
-    auto* native = card(QStringLiteral("系统文字识别"), QStringLiteral("使用当前系统提供的离线神经网络识别引擎，无需在应用内下载模型。"));
-    auto* nativeStatus = label(QStringLiteral("等待检测"), "pluginStatus");
-    nativeStatus->setObjectName(QStringLiteral("nativeOcrStatus"));
-    native->addWidget(nativeStatus);
-    engineStatuses_.append(nativeStatus);
-    auto* test = new QPushButton(QStringLiteral("打开图片识别"));
-    test->setObjectName(QStringLiteral("testOcrImage"));
-    native->addWidget(test, 0, Qt::AlignRight);
-    connect(test, &QPushButton::clicked, this, [this] {
-        auto* dialog = new QFileDialog(this, QStringLiteral("选择 OCR 图片"));
-        dialog->setAttribute(Qt::WA_DeleteOnClose);
-        dialog->setFileMode(QFileDialog::ExistingFile);
-        dialog->setNameFilter(ImageIO::openFilter());
-        connect(dialog, &QFileDialog::fileSelected, this, [this](const QString& path) {
-            auto image = ImageIO::read(path);
-            if (image.isNull()) showMessage(QStringLiteral("无法读取所选图片。"));
-            else showTextTools(std::move(image), false);
-        });
-        dialog->open();
-    });
-
-    auto* tesseract = card(QStringLiteral("Tesseract 文字识别模型"), QStringLiteral("自动扫描本机 tessdata 及组件目录中的 .traineddata 语言包。"));
-    auto* tesseractStatus = label(QStringLiteral("等待检测"), "pluginStatus");
-    tesseractStatus->setObjectName(QStringLiteral("tesseractOcrStatus"));
-    tesseractStatus->setWordWrap(true);
-    tesseract->addWidget(tesseractStatus);
-    engineStatuses_.append(tesseractStatus);
-    const auto langs = ModelManager::installedTesseractLanguages();
-    auto* langBadge = label(langs.isEmpty() ? QStringLiteral("当前目录尚未检测到额外语言包")
-                                            : QStringLiteral("已检测语言包：%1").arg(langs.join(QStringLiteral(" · "))), "secondary");
-    langBadge->setObjectName(QStringLiteral("tesseractModelBadges"));
-    langBadge->setWordWrap(true);
-    tesseract->addWidget(langBadge);
-
-    auto* offline = card(QStringLiteral("翻译与词典服务"), QStringLiteral("支持谷歌与 MyMemory 自动回退、LibreTranslate 和 OpenAI 兼容接口。"));
-    auto* configure = new QPushButton(QStringLiteral("配置翻译服务"));
-    configure->setObjectName(QStringLiteral("configurePluginTranslation"));
-    offline->addWidget(configure, 0, Qt::AlignRight);
-    connect(configure, &QPushButton::clicked, this, &SettingsWindow::selectTranslationSettings);
-
-    auto* dirActions = new QHBoxLayout;
-    dirActions->setSpacing(8);
-    auto* chooseDir = new QPushButton(QStringLiteral("自定义组件目录"));
-    chooseDir->setObjectName(QStringLiteral("choosePluginDirectory"));
-    chooseDir->setMinimumHeight(32);
-    auto* openDir = new QPushButton(QStringLiteral("打开组件目录"));
-    openDir->setObjectName(QStringLiteral("openPluginDirectory"));
-    openDir->setMinimumHeight(32);
-    dirActions->addWidget(chooseDir);
-    dirActions->addWidget(openDir);
-    dirActions->addStretch();
-    page->addLayout(dirActions);
-
-    connect(chooseDir, &QPushButton::clicked, this, [this, summary, langBadge] {
-        const QString picked = QFileDialog::getExistingDirectory(this, QStringLiteral("选择模型与组件目录"), ModelManager::directory());
-        if (picked.isEmpty()) return;
-        QString error;
-        if (ModelManager::migrateDirectory(picked, &error)) {
-            summary->setText(QStringLiteral("组件目录：%1").arg(ModelManager::directory()));
-            const auto nextLangs = ModelManager::installedTesseractLanguages();
-            langBadge->setText(nextLangs.isEmpty() ? QStringLiteral("当前目录尚未检测到额外语言包")
-                                                   : QStringLiteral("已检测语言包：%1").arg(nextLangs.join(QStringLiteral(" · "))));
-            showMessage(QStringLiteral("已更新组件目录。"));
-        } else {
-            showMessage(error);
-        }
-    });
-    connect(openDir, &QPushButton::clicked, this, [] {
-        const QString dir = ModelManager::directory();
-        QDir().mkpath(dir);
-        QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
-    });
-    page->addStretch();
-}
 
 void SettingsWindow::buildAbout()
 {
@@ -162,6 +60,10 @@ void SettingsWindow::buildAbout()
     addBadge(QStringLiteral("v%1").arg(QApplication::applicationVersion()), "aboutVersionBadge");
 #ifdef Q_OS_MACOS
     addBadge(QStringLiteral("macOS · Qt %1").arg(QString::fromLatin1(qVersion())), "aboutPlatformBadge");
+#elif defined(Q_OS_WIN)
+    addBadge(QStringLiteral("Windows · Qt %1").arg(QString::fromLatin1(qVersion())), "aboutPlatformBadge");
+#elif defined(Q_OS_LINUX)
+    addBadge(QStringLiteral("Linux · Qt %1").arg(QString::fromLatin1(qVersion())), "aboutPlatformBadge");
 #else
     addBadge(QStringLiteral("Desktop · Qt %1").arg(QString::fromLatin1(qVersion())), "aboutPlatformBadge");
 #endif
@@ -199,7 +101,9 @@ void SettingsWindow::buildAbout()
     downloadUpdate->hide();
     auto downloadUrl = std::make_shared<QUrl>(UpdateChecker::releasesPageUrl());
     connect(downloadUpdate, &QPushButton::clicked, this, [downloadUrl] {
-        QDesktopServices::openUrl(*downloadUrl);
+        const QUrl target = UpdateChecker::isSafeReleaseUrl(*downloadUrl)
+            ? *downloadUrl : UpdateChecker::releasesPageUrl();
+        QDesktopServices::openUrl(target);
     });
 
     if (!updateChecker_) updateChecker_ = new UpdateChecker(this);
@@ -243,7 +147,8 @@ void SettingsWindow::buildAbout()
                     }
                     return;
                 }
-                *downloadUrl = QUrl(info.url);
+                const QUrl parsed(info.url);
+                *downloadUrl = UpdateChecker::isSafeReleaseUrl(parsed) ? parsed : UpdateChecker::releasesPageUrl();
                 if (info.hasUpdate) {
                     statusGuard->setText(QStringLiteral("发现新版本 v%1（当前 v%2）")
                                              .arg(info.version, QApplication::applicationVersion()));
@@ -296,6 +201,28 @@ void SettingsWindow::buildAbout()
         QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
     });
     footer->addWidget(openConfig);
+
+    auto* exportDiag = new QPushButton(QStringLiteral("导出诊断报告"));
+    exportDiag->setObjectName(QStringLiteral("aboutExportDiagnostics"));
+    exportDiag->setProperty("buttonVariant", QStringLiteral("ghost"));
+    exportDiag->setIconSize(QSize(14, 14));
+    themes_.bindIcon(exportDiag, SnowAirIcon::Save, 14, ThemeManager::IconRole::Secondary);
+    connect(exportDiag, &QPushButton::clicked, this, [this] {
+        const QString defaultName = QStringLiteral("ZiSnap-diagnostics-%1.txt")
+            .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss")));
+        const QString defaultPath = QDir(QStandardPaths::writableLocation(QStandardPaths::DesktopLocation))
+            .filePath(defaultName);
+        const QString target = QFileDialog::getSaveFileName(
+            this, QStringLiteral("导出诊断报告"), defaultPath, QStringLiteral("文本文件 (*.txt)"));
+        if (target.isEmpty()) return;
+        QString error;
+        if (AppLogger::exportDiagnostics(target, &error)) {
+            showMessage(QStringLiteral("诊断报告已导出至：%1").arg(QDir::toNativeSeparators(target)));
+        } else {
+            showMessage(error.isEmpty() ? QStringLiteral("导出诊断报告失败。") : error);
+        }
+    });
+    footer->addWidget(exportDiag);
 
     auto* origRepo = new QPushButton(QStringLiteral("SnowAir 原项目"));
     origRepo->setProperty("buttonVariant", QStringLiteral("ghost"));

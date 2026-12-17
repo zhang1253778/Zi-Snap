@@ -6,7 +6,10 @@
 #include <QFutureWatcher>
 #include <QWidget>
 
+#include <atomic>
 #include <functional>
+#include <memory>
+#include <utility>
 
 class QCheckBox;
 class QButtonGroup;
@@ -38,6 +41,7 @@ public:
 
     SettingsWindow(ThemeManager& themes, ClipboardHistory& clipboardHistory, CapturePreferences preferences, ApplySettings applySettings,
                    std::function<void(ActionId)> runAction, std::function<void(bool)> suspendShortcuts);
+    ~SettingsWindow() override;
     void setShortcutAvailable(int row, bool available);
     void selectHistoryPage();
     void selectTranslationPage();
@@ -82,11 +86,11 @@ private:
     void refreshFileOutput();
     void buildOcrSettings(QVBoxLayout& page);
     void buildTranslationSettings(QVBoxLayout& features);
+    void buildOfflineModelStorage(QVBoxLayout& page);
     void restoreFeatureDefaults();
     void buildBasic(QVBoxLayout& page, ThemeManager& themes);
     void buildRecording(QVBoxLayout& page, ThemeManager& themes);
     void buildOther(QVBoxLayout& page, ThemeManager& themes);
-    void buildPlugins();
     void buildAbout();
     void updateResetButtons();
     QCheckBox* preferenceToggle(ThemeManager& themes, const char* name, bool CapturePreferences::* member);
@@ -118,11 +122,9 @@ private:
     QPushButton* resetSystemKeys_ = nullptr;
     QTabBar* appearanceTabs_;
     QList<std::function<void()>> refreshPreferences_;
-    QList<QLabel*> engineStatuses_;
     QComboBox* theme_;
     QLabel* message_;
     int historyPage_ = 0;
-    int pluginsPage_ = 0;
     QTabBar* historyTabs_;
     QStackedWidget* historyPages_;
     int featuresPage_ = 0;
@@ -131,6 +133,13 @@ private:
     QuickTranslationPage* quickTranslation_;
     QLabel* translationSettingsAnchor_;
     std::function<void()> restoreTranslationControls_;
+    std::function<void()> refreshOfflineModelCards_;
+    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
+    std::shared_ptr<std::atomic<bool>> ppOcrCancel_;
+    std::shared_ptr<std::atomic<bool>> offlineTranslationCancel_;
+    QFutureWatcher<std::pair<bool, QString>> ppOcrWatcher_;
+    QFutureWatcher<std::pair<bool, QString>> offlineTranslationWatcher_;
+    QFutureWatcher<std::pair<bool, QString>> modelMigrationWatcher_;
     QComboBox* ocrEngine_;
     QLabel* ocrStatus_;
     QFutureWatcher<QList<OcrEngineStatus>> ocrEngines_;

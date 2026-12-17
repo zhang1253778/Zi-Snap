@@ -59,7 +59,8 @@ void RegionOverlay::useTool(CaptureTool tool)
     canvas_->finishText();
     auto image = selectionImage();
     if (image.isNull()) return;
-    if (tool == CaptureTool::Pin || tool == CaptureTool::Editor) ExportService::rememberSelection(exportContext());
+    if (tool == CaptureTool::Pin) ExportService::recordPinnedCapture(image, preferences_, exportContext());
+    else if (tool == CaptureTool::Editor) ExportService::rememberSelection(exportContext());
     close();
     handler(tool, std::move(image), position);
 }
@@ -217,8 +218,9 @@ void RegionOverlay::startTranslation(const std::function<void()>& openSettings)
     dismissOcr();
     if (!prepareTextLayer()) return;
     const auto [selection, pixels, imageToView] = textSelection();
+    const auto* cached = ocrCache_ && ocrCache_->pixels == pixels ? &ocrCache_->result : nullptr;
     translation_ = new CaptureTranslationView(*this, themes_, selection, screenImage_, pixels, imageToView,
-                                               preferences_.ocrEngine, openSettings);
+                                               preferences_.ocrEngine, openSettings, cached);
     placeSelectionInfo();
     setFocus(Qt::OtherFocusReason);
     translation_->start();
@@ -243,7 +245,10 @@ QImage RegionOverlay::selectionImage() const
 ExportContext RegionOverlay::exportContext() const
 {
     if (demo_) return {};
-    return {cornerRadius_, screen(), confirmed_, shadow_.enabled ? shadow_.color : QColor{}};
+    const QColor exportShadow = preferences_.screenshotExportShadow
+        ? (shadow_.enabled ? shadow_.color : QColor(0, 0, 0, 72))
+        : QColor{};
+    return {cornerRadius_, screen(), confirmed_, exportShadow};
 }
 
 void RegionOverlay::copySelection()

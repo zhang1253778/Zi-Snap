@@ -23,7 +23,6 @@ struct OverlayShortcutInfo
 {
     QString name;
     QKeySequence key;
-    QKeySequence::SequenceFormat displayFormat = QKeySequence::NativeText;
 };
 
 struct ActionInfo

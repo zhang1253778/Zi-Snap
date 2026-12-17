@@ -58,7 +58,6 @@ public:
 
     int rowCount() const { return items_.size(); }
     int findRow(const QString& text) const;
-    QRect rowRect(int index) const;
     void triggerRow(int index);
     bool triggerSubmenuRow(const QString& parentText, const QString& childText);
     void closeTree();
@@ -81,7 +80,6 @@ private:
 
     QList<Item> items_;
     QList<QRect> rowRects_;
-    QList<PropSlider*> sliders_;
     QPointer<PopupMenu> parentMenu_;
     QPointer<PopupMenu> submenu_;
     int hoveredRow_ = -1;

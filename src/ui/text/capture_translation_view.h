@@ -9,7 +9,7 @@
 #include <memory>
 #include <optional>
 
-namespace CaptureTextHelpers { class CopyFeedback; }
+namespace CaptureTextHelpers { class BusySpinner; class CopyFeedback; class ScanOverlay; }
 class QComboBox;
 class DictPopover;
 class QLabel;
@@ -20,7 +20,8 @@ class CaptureTranslationView final : public QScrollArea
 {
 public:
     CaptureTranslationView(QWidget& overlay, ThemeManager& themes, QRect selection, QImage image, QRect region,
-                           QTransform imageToView, OcrEngine engine, std::function<void()> openSettings);
+                           QTransform imageToView, OcrEngine engine, std::function<void()> openSettings,
+                           const TextRecognition* cached = nullptr);
     ~CaptureTranslationView() override;
     void start();
     void dismiss();
@@ -29,6 +30,7 @@ protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
+    void setBusy(bool active);
     void showResult(TranslationService::ScreenshotResult result);
     void placeControls();
 
@@ -40,7 +42,9 @@ private:
     OcrEngine engine_;
     std::unique_ptr<TranslationService> service_;
     std::optional<TextRecognition> recognition_;
+    QPointer<CaptureTextHelpers::ScanOverlay> busyOverlay_;
     QPointer<QFrame> controls_;
+    CaptureTextHelpers::BusySpinner* spinner_ = nullptr;
     QLabel* status_;
     QPushButton* settings_;
     QPushButton* retry_;

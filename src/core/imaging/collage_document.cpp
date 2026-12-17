@@ -2,9 +2,11 @@
 
 #include <QPainter>
 #include <QPainterPath>
+#include <QSet>
 #include <QtMath>
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 namespace {
@@ -239,13 +241,47 @@ void CollageDocument::finishMove()
     beforeMove_.reset();
 }
 
+qint64 CollageDocument::historyBytes() const
+{
+    QSet<const uchar*> seen;
+    qint64 total = 0;
+    const auto accumulate = [&](const QList<State>& states) {
+        for (const auto& snapshot : states) {
+            for (const auto& layer : snapshot.layers) {
+                if (layer.asset.image.isNull()) continue;
+                const uchar* bits = layer.asset.image.constBits();
+                if (!seen.contains(bits)) {
+                    seen.insert(bits);
+                    total += layer.asset.image.sizeInBytes();
+                }
+            }
+        }
+    };
+    accumulate(undo_);
+    accumulate(redo_);
+    return total;
+}
+
+void CollageDocument::setHistoryMemoryBudget(qint64 bytes)
+{
+    historyMemoryBudget_ = qMax<qint64>(1, bytes);
+    trimHistory();
+}
+
+void CollageDocument::trimHistory()
+{
+    while (undo_.size() > kDefaultHistoryLimit) undo_.removeFirst();
+    while (undo_.size() > 1 && historyBytes() > historyMemoryBudget_) {
+        undo_.removeFirst();
+    }
+}
+
 void CollageDocument::remember(State before)
 {
     if (before == state_) return;
-    constexpr int limit = 50;
-    if (undo_.size() == limit) undo_.removeFirst();
     undo_.append(std::move(before));
     redo_.clear();
+    trimHistory();
 }
 
 bool CollageDocument::undo()
@@ -371,11 +407,21 @@ QImage CollageDocument::render() const
 {
     if (state_.layers.isEmpty()) return {};
     const auto board = canvasRect();
-    QImage image(board.size(), QImage::Format_ARGB32_Premultiplied);
+    if (board.isEmpty()) return {};
+    QSize targetSize = board.size();
+    qreal scale = 1.0;
+    const qint64 pixels = qint64(targetSize.width()) * targetSize.height();
+    if (pixels > kMaxRenderPixels) {
+        scale = std::sqrt(double(kMaxRenderPixels) / double(pixels));
+        targetSize = QSize(qMax(1, qRound(targetSize.width() * scale)),
+                           qMax(1, qRound(targetSize.height() * scale)));
+    }
+    QImage image(targetSize, QImage::Format_ARGB32_Premultiplied);
     if (image.isNull()) return {};
     image.fill(Qt::transparent);
     QPainter painter(&image);
     painter.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+    if (scale < 1.0) painter.scale(scale, scale);
     painter.translate(-board.topLeft());
     paint(painter);
     return image;

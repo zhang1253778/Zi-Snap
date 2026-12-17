@@ -90,14 +90,6 @@ void FloatingTip::bind(QWidget* target, std::function<QString()> textProvider)
     bindings_.insert(target, std::move(textProvider));
 }
 
-void FloatingTip::unbind(QWidget* target)
-{
-    if (!target) return;
-    bindings_.remove(target);
-    target->removeEventFilter(this);
-    if (activeOwner_ == target) hideFor();
-}
-
 void FloatingTip::scheduleShow(QWidget* owner, const QRect& globalRect, const QString& text)
 {
     if (!owner || text.isEmpty()) {

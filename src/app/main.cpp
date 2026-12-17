@@ -1,8 +1,10 @@
 #include "application_menu.h"
 #include "clipboard_monitor.h"
+#include "config/app_logger.h"
 #include "config/capture_history.h"
 #include "config/capture_preferences.h"
 #include "config/clipboard_history.h"
+#include "config/single_instance_guard.h"
 #include "capture/capture_session.h"
 #include "global_shortcut.h"
 #include "editor/image_workspace.h"
@@ -12,6 +14,9 @@
 #include "overlay/region_overlay.h"
 #include "platform/screen_capture.h"
 #include "settings/settings_window.h"
+#include "text/model_manager.h"
+#include "text/offline_translation.h"
+#include "text/ppocr_engine.h"
 #include "theme/snowair_icons.h"
 #include "theme/theme_manager.h"
 
@@ -20,6 +25,7 @@
 #include <QCursor>
 #include <QDesktopServices>
 #include <QDir>
+#include <QEvent>
 #include <QFile>
 #include <QImage>
 #include <QMenu>
@@ -28,6 +34,7 @@
 #include <QPointer>
 #include <QScreen>
 #include <QStandardPaths>
+#include <QThreadPool>
 #include <QTimer>
 #include <QUrl>
 
@@ -39,6 +46,26 @@
 #include <utility>
 
 namespace {
+
+bool isRegularAppWindow(const QWidget* widget)
+{
+    if (!widget || !widget->isWindow()) return false;
+    if (widget->testAttribute(Qt::WA_DontShowOnScreen)) return false;
+    const auto type = widget->windowType();
+    if (type != Qt::Window && type != Qt::Widget) return false;
+    return !widget->windowFlags().testFlag(Qt::FramelessWindowHint);
+}
+
+#ifdef Q_OS_MACOS
+bool isFloatingToolWindow(const QWidget* widget)
+{
+    if (!widget || !widget->isWindow()) return false;
+    const auto name = widget->objectName();
+    return name == QLatin1String("pinnedImage")
+        || name == QLatin1String("longCaptureControls")
+        || name == QLatin1String("recordingControls");
+}
+#endif
 
 class ZiSnapApplication final : public QObject
 {
@@ -57,11 +84,19 @@ public:
         applicationMenu_.emplace(icon, [this](QMenu& menu) { populateMenu(menu); }, [this](ApplicationMenu::Activation action) {
             using Activation = ApplicationMenu::Activation;
             if (action != Activation::Capture && showRecordingControls()) return;
-            if (action == Activation::Reopen) showSettings();
+            if (action == Activation::Reopen) handleReopen();
             else startCapture(ActionId::Region, true);
         });
         trayAvailable_ = applicationMenu_->isAvailable();
         QApplication::setQuitOnLastWindowClosed(!trayAvailable_);
+        dockSyncTimer_.setSingleShot(true);
+        dockSyncTimer_.setInterval(0);
+        connect(&dockSyncTimer_, &QTimer::timeout, this, &ZiSnapApplication::syncDockIconVisibility);
+        app.installEventFilter(this);
+        connect(&app, &QCoreApplication::aboutToQuit, this, &ZiSnapApplication::cleanupBeforeQuit);
+#ifdef Q_OS_MACOS
+        installExternalAppFocusTracker();
+#endif
 
         captureTimeout_.setSingleShot(true);
         connect(&captureTimeout_, &QTimer::timeout, this, [this] {
@@ -82,9 +117,135 @@ public:
         refreshShortcutStatus();
 
         if (applicationMenu_->showSettingsAtStartup()) QTimer::singleShot(0, this, &ZiSnapApplication::showSettings);
+        else if (trayAvailable_) dockSyncTimer_.start();
+        QTimer::singleShot(1500, this, [] {
+            QThreadPool::globalInstance()->start([] {
+                const int cleaned = ModelManager::cleanupStaleTempFiles();
+                if (cleaned > 0) qCInfo(logConfig) << "Cleaned up stale model temp artifacts:" << cleaned;
+            });
+        });
+    }
+
+    void handleExternalActivation()
+    {
+        if (showRecordingControls()) return;
+        handleReopen();
+    }
+
+    void cleanupBeforeQuit()
+    {
+        if (cleanedUp_) return;
+        cleanedUp_ = true;
+        ++captureRequest_;
+        capturing_ = false;
+        captureTimeout_.stop();
+        dockSyncTimer_.stop();
+        for (int i = 0; i < globalShortcutCount; ++i) {
+            if (shortcuts_[i]) shortcuts_[i]->setSequence({});
+        }
+        clipboardMonitor_.reset();
+        if (overlay_) overlay_->close();
+        QList<QPointer<QWidget>> toolWindows;
+        for (auto* top : QApplication::topLevelWidgets()) {
+            if (!top || top == &settings_) continue;
+            if (top->testAttribute(Qt::WA_DeleteOnClose)) toolWindows.append(top);
+        }
+        for (const auto& win : toolWindows) {
+            if (!win) continue;
+            if (win == recordingControls_) {
+                // Force immediate teardown if quit bypassed interactive confirmation.
+                delete win.data();
+            } else {
+                win->close();
+            }
+        }
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QThreadPool::globalInstance()->waitForDone(5000);
+        PpOcrEngine::release();
+        OfflineTranslation::release();
+        qCInfo(logApp) << "Zi-Snap shutdown cleanup completed";
+        AppLogger::uninstall();
+    }
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        if (QCoreApplication::closingDown()) return false;
+        const auto type = event->type();
+#ifdef Q_OS_MACOS
+        if (type == QEvent::ApplicationDeactivate) {
+            regularWindowOwnsFocus_ = false;
+            return false;
+        }
+#endif
+        if (type != QEvent::Show && type != QEvent::Hide && type != QEvent::Close && type != QEvent::WindowActivate) {
+            return false;
+        }
+        auto* widget = qobject_cast<QWidget*>(watched);
+        if (!widget) return false;
+#ifdef Q_OS_MACOS
+        if ((overlay_ || !regularWindowOwnsFocus_) && widget->isWindow() && widget->windowType() == Qt::Dialog
+            && (type == QEvent::Show || type == QEvent::Hide)) {
+            QTimer::singleShot(0, this, [this] {
+                if (overlay_) orderWindowsBelowRememberedApp(visibleRegularWindows());
+                else if (!regularWindowOwnsFocus_) orderWindowsBackOnMac(visibleRegularWindows());
+            });
+            return false;
+        }
+        if (isFloatingToolWindow(widget)) {
+            if (type == QEvent::WindowActivate && !regularWindowOwnsFocus_) {
+                orderWindowsBackOnMac(visibleRegularWindows());
+            } else if (type == QEvent::Close && !regularWindowOwnsFocus_) {
+                finishFloatingToolMacFocus();
+            }
+            return false;
+        }
+#endif
+        if (!isRegularAppWindow(widget)) return false;
+        if (type == QEvent::WindowActivate) {
+#ifdef Q_OS_MACOS
+            if (suppressRegularActivation_ == 0 && !overlay_) {
+                regularWindowOwnsFocus_ = true;
+                clearRememberedForegroundApp();
+            }
+#endif
+            return false;
+        }
+        if (type == QEvent::Show) {
+#ifdef Q_OS_MACOS
+            regularWindowOwnsFocus_ = true;
+            clearRememberedForegroundApp();
+#endif
+            dockSyncTimer_.stop();
+            if (trayAvailable_ && applicationMenu_) {
+                const bool wasHidden = !dockIconVisible_;
+                dockIconVisible_ = true;
+                if (wasHidden) applicationMenu_->setDockIconVisible(true);
+                if (!presentingWindow_) applicationMenu_->bringWindowToFront(*widget);
+            }
+        } else if (trayAvailable_) {
+            dockSyncTimer_.start();
+        }
+        return false;
     }
 
 private:
+    bool hasOpenRegularWindow() const
+    {
+        for (const auto* top : QApplication::topLevelWidgets()) {
+            if (isRegularAppWindow(top) && !top->isHidden()) return true;
+        }
+        return false;
+    }
+
+    void syncDockIconVisibility()
+    {
+        if (QCoreApplication::closingDown() || !applicationMenu_ || !trayAvailable_) return;
+        const bool visible = hasOpenRegularWindow();
+        if (visible == dockIconVisible_) return;
+        dockIconVisible_ = visible;
+        applicationMenu_->setDockIconVisible(visible);
+    }
     void populateMenu(QMenu& menu)
     {
         auto group = ActionRegistry::actions().front().menuGroup;
@@ -116,7 +277,7 @@ private:
         case ActionId::FocusedWindow:
             QTimer::singleShot(0, this, [this, fromUi] { startCapture(ActionId::FocusedWindow, fromUi); });
             break;
-        case ActionId::ImageEditor: showImageEditor(); break;
+        case ActionId::ImageEditor: openImageEditor(); break;
         case ActionId::QuickTranslate:
             settings_.selectTranslationPage();
             presentSettings();
@@ -129,7 +290,7 @@ private:
             QDesktopServices::openUrl(QUrl::fromLocalFile(screenshotDirectory()));
             break;
         case ActionId::Settings: showSettings(); break;
-        case ActionId::Quit: QApplication::quit(); break;
+        case ActionId::Quit: requestQuit(); break;
         case ActionId::Count: Q_UNREACHABLE();
         }
     }
@@ -203,6 +364,9 @@ private:
 
     void showSettings()
     {
+#ifdef Q_OS_MACOS
+        clearRememberedForegroundApp();
+#endif
         if (overlay_) {
             overlay_->close();
         } else if (capturing_) {
@@ -213,11 +377,99 @@ private:
         presentSettings();
     }
 
+    void presentWindow(QWidget& window)
+    {
+#ifdef Q_OS_MACOS
+        regularWindowOwnsFocus_ = true;
+        clearRememberedForegroundApp();
+#endif
+        dockSyncTimer_.stop();
+        const bool previous = presentingWindow_;
+        presentingWindow_ = true;
+        if (trayAvailable_ && applicationMenu_) {
+            dockIconVisible_ = true;
+            applicationMenu_->setDockIconVisible(true);
+            applicationMenu_->bringWindowToFront(window);
+        } else {
+            if (window.isMinimized()) window.showNormal();
+            else if (!window.isVisible()) window.show();
+            window.raise();
+            window.activateWindow();
+        }
+        presentingWindow_ = previous;
+    }
+
+    void openImageEditor(QImage image = {})
+    {
+#ifdef Q_OS_MACOS
+        clearRememberedForegroundApp();
+#endif
+        const bool previous = presentingWindow_;
+        presentingWindow_ = true;
+        auto* editor = showImageEditor(std::move(image));
+        presentingWindow_ = previous;
+        if (editor) presentWindow(*editor);
+    }
+
+    void handleReopen()
+    {
+#ifdef Q_OS_MACOS
+        regularWindowOwnsFocus_ = true;
+        clearRememberedForegroundApp();
+#endif
+        QList<QWidget*> visibleWindows;
+        QWidget* minimizedWindow = nullptr;
+        for (auto* top : QApplication::topLevelWidgets()) {
+            if (!isRegularAppWindow(top) || top->isHidden()) continue;
+            if (top->isMinimized()) {
+                if (!minimizedWindow) minimizedWindow = top;
+            } else {
+                visibleWindows.append(top);
+            }
+        }
+        if (visibleWindows.size() == 1) {
+            presentWindow(*visibleWindows.first());
+            return;
+        }
+        if (visibleWindows.size() > 1) {
+            if (auto* active = QApplication::activeWindow(); visibleWindows.contains(active)) {
+                presentWindow(*active);
+            } else if (trayAvailable_ && applicationMenu_) {
+                dockSyncTimer_.stop();
+                dockIconVisible_ = true;
+                applicationMenu_->setDockIconVisible(true);
+                applicationMenu_->activateApplication();
+            }
+            return;
+        }
+        if (minimizedWindow) {
+            presentWindow(*minimizedWindow);
+            return;
+        }
+        showSettings();
+    }
+
+    void requestQuit()
+    {
+        if (recordingControls_) {
+            showRecordingControls();
+            if (!recordingControls_->close()) return;
+        }
+        if (overlay_) overlay_->close();
+        QList<QPointer<QWidget>> closing;
+        for (auto* top : QApplication::topLevelWidgets()) {
+            if (!top || top == &settings_ || !top->isVisible()) continue;
+            closing.append(top);
+        }
+        for (const auto& win : closing) {
+            if (win && !win->close()) return;
+        }
+        QApplication::quit();
+    }
+
     void presentSettings()
     {
-        settings_.showNormal();
-        settings_.raise();
-        settings_.activateWindow();
+        presentWindow(settings_);
     }
 
     CaptureTarget resolveRepeatTarget() const
@@ -274,17 +526,62 @@ private:
         const QRect pixels = CoordinateMapper::toImagePixels(initialRegion, bounds, screenImage.size());
         const auto cropped = CoordinateMapper::cropImage(screenImage, pixels, screenImage.rect());
         const auto shadow = CapturePreferences::currentScreenshotShadow();
+        const QColor exportShadow = preferences_.screenshotExportShadow
+            ? (shadow.enabled ? shadow.color : QColor(0, 0, 0, 72))
+            : QColor{};
         const ExportContext context{
             .cornerRadius = preferences_.screenshotCornerRadius,
             .screen = &screen,
             .region = initialRegion,
-            .shadowColor = shadow.enabled ? shadow.color : QColor{},
+            .shadowColor = exportShadow,
         };
         capturing_ = false;
         if (!ExportService::finishCapture(cropped, preferences_, context)) {
             showCaptureError(QStringLiteral("静默截图导出失败，请检查保存目录权限。"));
         }
     }
+
+#ifdef Q_OS_MACOS
+    QList<QWidget*> visibleRegularWindows() const
+    {
+        QList<QWidget*> regularWindows;
+        for (auto* top : QApplication::topLevelWidgets()) {
+            if (isRegularAppWindow(top) && top->isVisible() && !top->isMinimized()) {
+                regularWindows.append(top);
+            }
+        }
+        return regularWindows;
+    }
+
+    void beginSuppressRegularActivation()
+    {
+        ++suppressRegularActivation_;
+        QTimer::singleShot(140, this, [this] {
+            if (suppressRegularActivation_ > 0) --suppressRegularActivation_;
+        });
+    }
+
+    void finishOverlayMacFocus()
+    {
+        if (replacingOverlay_) return;
+        beginSuppressRegularActivation();
+        orderWindowsBelowRememberedApp(visibleRegularWindows());
+        QTimer::singleShot(0, this, [this] {
+            restoreForegroundAppAfterCapture(visibleRegularWindows());
+        });
+    }
+
+    void finishFloatingToolMacFocus()
+    {
+        beginSuppressRegularActivation();
+        orderWindowsBackOnMac(visibleRegularWindows());
+        QTimer::singleShot(0, this, [this] {
+            if (!regularWindowOwnsFocus_ && !overlay_) {
+                restoreLastExternalAppOnMac(visibleRegularWindows());
+            }
+        });
+    }
+#endif
 
     void openRegionOverlay(QScreen& screen, ScreenCapture capture, QRectF initialRegion,
                            std::optional<CaptureTool> nextTool)
@@ -295,6 +592,9 @@ private:
                 if (!owner) return;
                 owner->overlay_.clear();
                 owner->capturing_ = false;
+#ifdef Q_OS_MACOS
+                owner->finishOverlayMacFocus();
+#endif
             }, std::move(capture.findElement));
         overlay_ = overlay;
         overlay->enableTools([owner](CaptureTool tool, QImage image, QRectF position) {
@@ -313,14 +613,25 @@ private:
         overlay->raise();
         overlay->activateWindow();
         overlay->setFocus();
+#ifdef Q_OS_MACOS
+        orderWindowsBelowRememberedApp(visibleRegularWindows());
+#endif
     }
 
     void startCapture(ActionId mode = ActionId::Region, bool fromUi = true)
     {
         if (QApplication::activeModalWidget()) return;
-        if (mode == ActionId::Region && overlay_) overlay_->close();
+        const bool hadOverlay = bool(overlay_);
+        if (mode == ActionId::Region && overlay_) {
+            replacingOverlay_ = true;
+            overlay_->close();
+            replacingOverlay_ = false;
+        }
         if (capturing_) return;
         if (mode == ActionId::Recording && showRecordingControls()) return;
+#ifdef Q_OS_MACOS
+        if (!hadOverlay) rememberForegroundAppBeforeCapture();
+#endif
         if (mode == ActionId::Demo) {
             showDemo();
             return;
@@ -343,8 +654,7 @@ private:
         capturing_ = true;
         const auto request = ++captureRequest_;
         captureTimeout_.start(12000);
-        const bool needsDelay = fromUi || (trayAvailable_ && settings_.isVisible());
-        if (trayAvailable_) settings_.hide();
+        const bool needsDelay = fromUi;
         auto beginCapture = [this, screen, initialRegion = target.region, request, nextTool, silentDirect] {
             if (request != captureRequest_) return;
             if (!screen) {
@@ -354,9 +664,14 @@ private:
                 return;
             }
             auto includedWindows = !silentDirect && !nextTool ? visiblePinnedImages() : QList<QWidget*>{};
-            if (!silentDirect && !nextTool && recordingControls_ && recordingControls_->isVisible()) {
-                for (auto* top : QApplication::topLevelWidgets()) {
-                    if (!top->isVisible()) continue;
+            const bool includeRecording = !silentDirect && !nextTool && recordingControls_ && recordingControls_->isVisible();
+            for (auto* top : QApplication::topLevelWidgets()) {
+                if (!top->isVisible() || top->isMinimized()) continue;
+                if (isRegularAppWindow(top)) {
+                    includedWindows.append(top);
+                    continue;
+                }
+                if (includeRecording) {
                     const auto name = top->objectName();
                     if (top == recordingControls_
                         || name == QLatin1String("captureSelectionFrame")
@@ -375,11 +690,16 @@ private:
                             ? QStringLiteral("显示器已断开，请重试。") : capture.error);
                         return;
                     }
-                    if (silentDirect) finishSilentCapture(*screen, initialRegion, capture.image);
+                    if (silentDirect) {
+#ifdef Q_OS_MACOS
+                        clearRememberedForegroundApp();
+#endif
+                        finishSilentCapture(*screen, initialRegion, capture.image);
+                    }
                     else openRegionOverlay(*screen, std::move(capture), initialRegion, nextTool);
                 }, preferences_.snapToElements, includedWindows);
         };
-        // Wait for the tray menu or settings window to close before reading the screen.
+        // Wait for the tray menu to close before reading the screen.
         if (needsDelay) QTimer::singleShot(100, this, std::move(beginCapture));
         else beginCapture();
     }
@@ -391,18 +711,23 @@ private:
         QImage image(screen->size(), QImage::Format_ARGB32_Premultiplied);
         image.fill(preferences_.whiteboard ? QColor(Qt::white) : QColor(0, 0, 0, 1));
         capturing_ = true;
-        if (trayAvailable_) settings_.hide();
         const QPointer<ZiSnapApplication> owner(this);
         auto* demo = new RegionOverlay(themes_, *screen, std::move(image), {}, preferences_, [owner] {
             if (owner) {
                 owner->overlay_.clear();
                 owner->capturing_ = false;
+#ifdef Q_OS_MACOS
+                owner->finishOverlayMacFocus();
+#endif
             }
         }, {}, true);
         overlay_ = demo;
         demo->show();
         demo->raise();
         demo->activateWindow();
+#ifdef Q_OS_MACOS
+        orderWindowsBelowRememberedApp(visibleRegularWindows());
+#endif
     }
 
     bool showRecordingControls()
@@ -422,12 +747,17 @@ private:
         case CaptureTool::Record:
             if (!showRecordingControls()) recordingControls_ = showRecordingSession(themes_, position, preferences_.recordFramesPerSecond);
             break;
-        case CaptureTool::Editor: showImageEditor(std::move(image)); break;
+        case CaptureTool::Editor:
+            openImageEditor(std::move(image));
+            break;
         }
     }
 
     void showCaptureError(const QString& error)
     {
+#ifdef Q_OS_MACOS
+        clearRememberedForegroundApp();
+#endif
         auto* dialog = new QMessageBox(QMessageBox::Warning, QStringLiteral("Zi-Snap 截图失败"),
                                        error, QMessageBox::Ok, settings_.isVisible() ? &settings_ : nullptr);
         dialog->setTextFormat(Qt::PlainText);
@@ -439,7 +769,15 @@ private:
     }
 
     bool trayAvailable_ = false;
+    bool dockIconVisible_ = true;
+    bool presentingWindow_ = false;
+    bool cleanedUp_ = false;
+#ifdef Q_OS_MACOS
+    bool regularWindowOwnsFocus_ = false;
+    int suppressRegularActivation_ = 0;
+#endif
     bool capturing_ = false;
+    bool replacingOverlay_ = false;
     quint64 captureRequest_ = 0;
     QTimer captureTimeout_;
     QPointer<RegionOverlay> overlay_;
@@ -452,6 +790,7 @@ private:
     std::unique_ptr<QObject> clipboardMonitor_;
     SettingsWindow settings_;
     std::optional<ApplicationMenu> applicationMenu_;
+    QTimer dockSyncTimer_;
 };
 
 int checkRuntime(int argc, char* argv[])
@@ -494,6 +833,18 @@ int main(int argc, char* argv[])
     app.setApplicationName(QStringLiteral("ZiSnap"));
     app.setApplicationVersion(QStringLiteral(ZISNAP_VERSION));
     app.setWindowIcon(snowAirIcon(SnowAirIcon::Logo, 48, QColor("#34c759")));
+    AppLogger::install();
+    qCInfo(logApp) << "Zi-Snap starting version" << ZISNAP_VERSION;
+
+    SingleInstanceGuard instanceGuard(QStringLiteral("io.github.zhang1253778.zisnap"));
+    if (!instanceGuard.tryAcquire()) {
+        qCInfo(logApp) << "Secondary instance forwarded activation to primary and exiting";
+        AppLogger::uninstall();
+        return EXIT_SUCCESS;
+    }
+
     ZiSnapApplication controller(app);
+    QObject::connect(&instanceGuard, &SingleInstanceGuard::activationRequested, &controller,
+                     [&controller](const QByteArray&) { controller.handleExternalActivation(); });
     return app.exec();
 }

@@ -32,7 +32,6 @@ public:
 
 signals:
     void valueChanged(int value);
-    void sliderMoved(int value);
 
 private:
     class Track;

@@ -24,6 +24,7 @@ class CollageWorkspace final : public QWidget
 public:
     explicit CollageWorkspace(QWidget* parent = nullptr);
     bool hasImages() const { return !document_.layers().isEmpty(); }
+    void addImage(QImage image, const QString& name = QStringLiteral("导入图片"));
     QImage renderedImage() const;
     void showStatus(const QString& text);
     void undo();

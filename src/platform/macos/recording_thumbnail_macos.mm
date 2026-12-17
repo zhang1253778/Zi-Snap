@@ -1,5 +1,6 @@
 #include "recording_thumbnail.h"
 #include "cg_image.h"
+#include "config/app_logger.h"
 
 #import <AVFoundation/AVFoundation.h>
 
@@ -17,8 +18,13 @@ QImage readMp4(const QString& path, QSize pixelLimit)
             auto ready = dispatch_semaphore_create(0);
             __block QImage thumbnail;
             [generator generateCGImageAsynchronouslyForTime:kCMTimeZero
-                                         completionHandler:^(CGImageRef image, CMTime, NSError*) {
-                if (image) thumbnail = MacImage::fromCGImage(image);
+                                         completionHandler:^(CGImageRef image, CMTime, NSError* genError) {
+                if (image) {
+                    thumbnail = MacImage::fromCGImage(image);
+                } else if (genError) {
+                    qCWarning(logMedia) << "MP4 thumbnail generation failed for" << path << ":"
+                                        << QString::fromNSString(genError.localizedDescription);
+                }
                 dispatch_semaphore_signal(ready);
             }];
             if (dispatch_semaphore_wait(ready, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) != 0) {

@@ -5,12 +5,17 @@
 #include "imaging/coordinate_mapper.h"
 #include "theme/theme_manager.h"
 
+#include <QAbstractSpinBox>
 #include <QApplication>
+#include <QCursor>
 #include <QFontMetrics>
 #include <QKeyEvent>
+#include <QLineEdit>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPlainTextEdit>
 #include <QResizeEvent>
+#include <QTextEdit>
 #include <QWheelEvent>
 
 #include <cmath>
@@ -29,7 +34,43 @@ CollageWorkspace::Canvas::Canvas(CollageWorkspace& workspace)
     setMinimumSize(220, 250);
     setMouseTracking(true);
     setFocusPolicy(Qt::StrongFocus);
+    qApp->installEventFilter(this);
     refreshSummary();
+}
+
+bool CollageWorkspace::Canvas::eventFilter(QObject* watched, QEvent* event)
+{
+    if (watched == this) return QFrame::eventFilter(watched, event);
+    const auto type = event->type();
+    if (type == QEvent::WindowDeactivate && spaceHeld_) {
+        spaceHeld_ = false;
+        if (!panAnchor_) unsetCursor();
+        return false;
+    }
+    if (type != QEvent::KeyPress && type != QEvent::KeyRelease) return QFrame::eventFilter(watched, event);
+    const auto* key = static_cast<QKeyEvent*>(event);
+    if (key->key() != Qt::Key_Space) return QFrame::eventFilter(watched, event);
+    if (type == QEvent::KeyRelease) {
+        if (!key->isAutoRepeat() && spaceHeld_) {
+            spaceHeld_ = false;
+            if (!panAnchor_) updateHoverCursor(mapFromGlobal(QCursor::pos()), key->modifiers());
+            return true;
+        }
+        return QFrame::eventFilter(watched, event);
+    }
+    if (!isVisible() || !window() || !window()->isActiveWindow()) return QFrame::eventFilter(watched, event);
+    if (workspace_.annotationCanvas_ && workspace_.annotationCanvas_->editingText()) return QFrame::eventFilter(watched, event);
+    if (const auto* focus = QApplication::focusWidget()) {
+        if (qobject_cast<const QLineEdit*>(focus) || qobject_cast<const QAbstractSpinBox*>(focus)
+            || qobject_cast<const QPlainTextEdit*>(focus) || qobject_cast<const QTextEdit*>(focus)) {
+            return QFrame::eventFilter(watched, event);
+        }
+    }
+    const QPoint local = mapFromGlobal(QCursor::pos());
+    if (!rect().contains(local) && !spaceHeld_) return QFrame::eventFilter(watched, event);
+    spaceHeld_ = true;
+    if (!panAnchor_ && !motion_) setCursor(Qt::OpenHandCursor);
+    return true;
 }
 
 void CollageWorkspace::Canvas::placePanels(QFrame& tools, QFrame& layers, QFrame& bottom, QFrame& annotOptions)
@@ -193,27 +234,53 @@ void CollageWorkspace::Canvas::paintEvent(QPaintEvent* event)
                                rect(), Qt::AlignRight | Qt::AlignTop, 12);
 }
 
+void CollageWorkspace::Canvas::updateHoverCursor(QPointF point, Qt::KeyboardModifiers modifiers)
+{
+    if (workspace_.annotationCanvas_ && workspace_.annotationCanvas_->tool()) {
+        setCursor(workspace_.annotationCanvas_->cursor());
+        return;
+    }
+    if (spaceHeld_ || workspace_.document_.layerAt(toCanvas(point))) {
+        setCursor(Qt::OpenHandCursor);
+        return;
+    }
+    setCursor(modifiers.testAnyFlags(Qt::ShiftModifier | Qt::ControlModifier)
+        ? Qt::CrossCursor
+        : Qt::OpenHandCursor);
+}
+
 void CollageWorkspace::Canvas::mousePressEvent(QMouseEvent* event)
 {
-    if (event->button() == Qt::MiddleButton || (event->button() == Qt::LeftButton && spaceHeld_)) {
-        panAnchor_ = event->position() - pan_;
+    setFocus(Qt::MouseFocusReason);
+    const auto position = event->position();
+    if (event->button() == Qt::MiddleButton || event->button() == Qt::RightButton
+        || (event->button() == Qt::LeftButton && spaceHeld_)) {
+        panAnchor_ = position - pan_;
+        press_ = position;
+        panFromBlank_ = false;
+        panned_ = false;
         setCursor(Qt::ClosedHandCursor);
         return;
     }
     if (event->button() == Qt::LeftButton && workspace_.annotationCanvas_ && workspace_.annotationCanvas_->tool()) {
         workspace_.annotationBase_ = workspace_.document_.render();
         syncAnnotationViewport();
-        if (workspace_.annotationCanvas_->press(event->position())) return;
+        if (workspace_.annotationCanvas_->press(position)) return;
     }
     if (event->button() != Qt::LeftButton) return;
-    const auto position = event->position();
     press_ = position;
     additive_ = event->modifiers().testAnyFlags(Qt::ShiftModifier | Qt::ControlModifier);
     const auto hit = workspace_.document_.layerAt(toCanvas(position));
     auto selection = workspace_.selected_;
     if (!hit) {
-        marquee_ = QRectF(position, position);
-        if (!additive_) workspace_.select({});
+        if (additive_) {
+            marquee_ = QRectF(position, position);
+        } else {
+            panAnchor_ = position - pan_;
+            panFromBlank_ = true;
+            panned_ = false;
+            setCursor(Qt::ClosedHandCursor);
+        }
         return;
     }
     if (additive_ && selection.remove(*hit)) {
@@ -237,8 +304,11 @@ void CollageWorkspace::Canvas::mouseMoveEvent(QMouseEvent* event)
         return;
     }
     if (panAnchor_) {
-        pan_ = point - *panAnchor_;
-        update();
+        if (panned_ || !panFromBlank_ || (point - press_).manhattanLength() >= QApplication::startDragDistance()) {
+            panned_ = true;
+            pan_ = point - *panAnchor_;
+            update();
+        }
     } else if (motion_) {
         if (moved_ || (point - press_).manhattanLength() >= QApplication::startDragDistance()) {
             moved_ = true;
@@ -249,7 +319,7 @@ void CollageWorkspace::Canvas::mouseMoveEvent(QMouseEvent* event)
         marquee_ = QRectF(press_, point).normalized();
         update();
     } else {
-        setCursor(workspace_.document_.layerAt(toCanvas(point)) ? Qt::OpenHandCursor : Qt::ArrowCursor);
+        updateHoverCursor(point, event->modifiers());
     }
 }
 
@@ -259,15 +329,22 @@ void CollageWorkspace::Canvas::mouseReleaseEvent(QMouseEvent* event)
         workspace_.annotationCanvas_->release(event->position(), event->modifiers());
         return;
     }
-    if (panAnchor_ && (event->button() == Qt::MiddleButton || event->button() == Qt::LeftButton)) {
-        pan_ = event->position() - *panAnchor_;
+    const auto point = event->position();
+    if (panAnchor_ && (event->button() == Qt::MiddleButton || event->button() == Qt::RightButton
+                       || event->button() == Qt::LeftButton)) {
+        if (panned_ || !panFromBlank_) {
+            pan_ = point - *panAnchor_;
+        } else {
+            workspace_.select({});
+        }
         panAnchor_.reset();
-        unsetCursor();
+        panFromBlank_ = false;
+        panned_ = false;
+        updateHoverCursor(point, event->modifiers());
         update();
         return;
     }
     if (event->button() != Qt::LeftButton) return;
-    const auto point = event->position();
     if (motion_) {
         if (moved_) workspace_.document_.previewMove(workspace_.selected_, toCanvas(point) - toCanvas(press_));
         workspace_.document_.finishMove();
@@ -281,22 +358,34 @@ void CollageWorkspace::Canvas::mouseReleaseEvent(QMouseEvent* event)
         if (additive_) ids |= workspace_.selected_;
         workspace_.select(ids);
     }
-    setCursor(workspace_.document_.layerAt(toCanvas(point)) ? Qt::OpenHandCursor : Qt::ArrowCursor);
+    updateHoverCursor(point, event->modifiers());
 }
 
 void CollageWorkspace::Canvas::keyPressEvent(QKeyEvent* event)
 {
-    if (event->key() != Qt::Key_Space) return QFrame::keyPressEvent(event);
-    spaceHeld_ = true;
-    if (!panAnchor_ && !motion_) setCursor(Qt::OpenHandCursor);
+    if (event->key() == Qt::Key_Space) {
+        spaceHeld_ = true;
+        if (!panAnchor_ && !motion_) setCursor(Qt::OpenHandCursor);
+        return;
+    }
+    if (event->key() == Qt::Key_Shift || event->key() == Qt::Key_Control) {
+        if (!panAnchor_ && !motion_ && !marquee_) updateHoverCursor(mapFromGlobal(QCursor::pos()), event->modifiers());
+    }
+    QFrame::keyPressEvent(event);
 }
 
 void CollageWorkspace::Canvas::keyReleaseEvent(QKeyEvent* event)
 {
-    if (event->key() != Qt::Key_Space) return QFrame::keyReleaseEvent(event);
-    if (event->isAutoRepeat()) return;
-    spaceHeld_ = false;
-    if (!panAnchor_) unsetCursor();
+    if (event->key() == Qt::Key_Space) {
+        if (event->isAutoRepeat()) return;
+        spaceHeld_ = false;
+        if (!panAnchor_) updateHoverCursor(mapFromGlobal(QCursor::pos()), event->modifiers());
+        return;
+    }
+    if (event->key() == Qt::Key_Shift || event->key() == Qt::Key_Control) {
+        if (!panAnchor_ && !motion_ && !marquee_) updateHoverCursor(mapFromGlobal(QCursor::pos()), event->modifiers());
+    }
+    QFrame::keyReleaseEvent(event);
 }
 
 void CollageWorkspace::Canvas::focusOutEvent(QFocusEvent* event)

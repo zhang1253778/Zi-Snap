@@ -26,6 +26,7 @@
 #include "common/popover_bubble.h"
 #include "common/popup_menu.h"
 #include "common/prop_slider.h"
+#include "common/prop_slider.h"
 #include "common/qr_result_card.h"
 #include "settings/settings_controls.h"
 
@@ -241,6 +242,28 @@ private slots:
         for (const auto& entry : preferences.allKeys()) {
             QVERIFY(!preferences.value(entry).toString().contains(QStringLiteral("fixture-secret")));
         }
+
+        auto* advToggle = window.findChild<QPushButton*>(QStringLiteral("openAiAdvancedToggle"));
+        auto* advPanel = window.findChild<QWidget*>(QStringLiteral("openAiAdvancedOptions"));
+        auto* advSummary = window.findChild<QLabel*>(QStringLiteral("openAiAdvancedSummary"));
+        auto* thinking = window.findChild<QComboBox*>(QStringLiteral("openAiThinkingMode"));
+        auto* tempSlider = window.findChild<PropSlider*>(QStringLiteral("openAiTemperature"));
+        auto* streamBox = window.findChild<QCheckBox*>(QStringLiteral("openAiStreamEnabled"));
+        QVERIFY(advToggle && advPanel && advSummary && thinking && tempSlider && streamBox);
+        QVERIFY(!advPanel->isVisible());
+        QVERIFY(advSummary->text().contains(QStringLiteral("0.3")));
+        advToggle->click();
+        QVERIFY(advPanel->isVisible());
+        thinking->setCurrentIndex(thinking->findData(int(TranslationService::ThinkingMode::On)));
+        tempSlider->setValue(8);
+        streamBox->setChecked(true);
+        QVERIFY(advSummary->text().contains(QStringLiteral("0.8")));
+        QVERIFY(advSummary->text().contains(QStringLiteral("开")));
+        save->click();
+        const auto savedAdv = TranslationService::loadSettings();
+        QCOMPARE(savedAdv.thinkingMode, TranslationService::ThinkingMode::On);
+        QCOMPARE(savedAdv.temperature, 0.8);
+        QCOMPARE(savedAdv.stream, true);
     }
 
     void showsTheActualTargetForAutomaticScreenshotTranslation_data()
@@ -417,6 +440,48 @@ private slots:
         clickTool(QStringLiteral("复制图片"));
         QTRY_VERIFY(overlay_.isNull());
         QCOMPARE(QApplication::clipboard()->image().size(), region.size() * 2);
+    }
+
+    void alignsMultiColumnScreenshotTranslationsAndShowsBusyAnimation()
+    {
+        const QJsonArray translations{QStringLiteral("Auto-snap windows"), QStringLiteral("Detect UI controls"),
+                                      QStringLiteral("Capture action"), QStringLiteral("Cancel confirm")};
+        TranslationFixture server{QJsonValue(translations)};
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        QVERIFY(TranslationService::saveSettings({.endpoint = server.endpoint(), .target = QStringLiteral("en"),
+            .provider = TranslationService::Provider::LibreTranslate}));
+        {
+            const QMutexLocker lock(&ocrMutex);
+            recognitionResult.text = QStringLiteral("自动框选窗口\n识别窗口控件\n截图完成执行\n取消截图确认");
+            recognitionResult.lines = {
+                {QStringLiteral("自动框选窗口"), QRectF(40, 40, 140, 32)},
+                {QStringLiteral("识别窗口控件"), QRectF(300, 40, 140, 32)},
+                {QStringLiteral("截图完成执行"), QRectF(40, 120, 140, 32)},
+                {QStringLiteral("取消截图确认"), QRectF(300, 120, 140, 32)},
+            };
+        }
+        const QRect region(60, 50, 320, 160);
+        QImage screenshot(QApplication::primaryScreen()->size() * 2, QImage::Format_RGB32);
+        screenshot.setDevicePixelRatio(2);
+        screenshot.fill(Qt::white);
+        showOverlay(screenshot);
+        overlay_->enableTools([](CaptureTool, QImage, QRectF) {});
+        overlay_->selectRegion(region);
+        clickTool(QStringLiteral("截图翻译"));
+        auto* layer = overlay_->findChild<QScrollArea*>(QStringLiteral("captureTranslationView"));
+        auto* scanOverlay = overlay_->findChild<QWidget*>(QStringLiteral("captureScanOverlay"));
+        auto* spinner = overlay_->findChild<QWidget*>(QStringLiteral("captureBusySpinner"));
+        auto* copy = overlay_->findChild<QPushButton*>(QStringLiteral("copyCaptureTranslation"));
+        QVERIFY(layer && scanOverlay && spinner && copy);
+        QTRY_VERIFY(copy->isVisible());
+        QVERIFY(!scanOverlay->isVisible());
+        QVERIFY(!spinner->isVisible());
+        const auto paragraphs = layer->findChildren<QLabel*>(QStringLiteral("captureTranslationParagraph"));
+        QCOMPARE(paragraphs.size(), 4);
+        QCOMPARE(paragraphs[0]->pos().y(), paragraphs[1]->pos().y());
+        QVERIFY(paragraphs[0]->geometry().right() < paragraphs[1]->geometry().left());
+        QCOMPARE(paragraphs[2]->pos().y(), paragraphs[3]->pos().y());
+        QVERIFY(paragraphs[2]->geometry().right() < paragraphs[3]->geometry().left());
     }
 
     void recognizesScreenshotInTheSelection_data()
@@ -739,14 +804,29 @@ private slots:
         window.show();
         QVERIFY(window.findChildren<QLabel*>(QStringLiteral("settingUnavailable")).isEmpty());
 
-        for (auto* button : window.findChildren<QPushButton*>(QStringLiteral("navigationItem"))) {
-            if (button->text() == QStringLiteral("插件集成")) button->click();
+        const auto navItems = window.findChildren<QPushButton*>(QStringLiteral("navigationItem"));
+        QCOMPARE(navItems.size(), 7);
+        for (auto* button : navItems) {
+            QVERIFY(button->text() != QStringLiteral("插件集成"));
         }
-        QVERIFY(window.findChild<QPushButton*>(QStringLiteral("choosePluginDirectory")));
-        QVERIFY(window.findChild<QPushButton*>(QStringLiteral("openPluginDirectory")));
-        QVERIFY(window.findChild<QLabel*>(QStringLiteral("pluginDirectoryLabel")));
 
-        for (auto* button : window.findChildren<QPushButton*>(QStringLiteral("navigationItem"))) {
+        window.selectTranslationSettings();
+        auto* chooseDir = window.findChild<QPushButton*>(QStringLiteral("choosePluginDirectory"));
+        auto* openDir = window.findChild<QPushButton*>(QStringLiteral("openPluginDirectory"));
+        auto* dirLabel = window.findChild<QLabel*>(QStringLiteral("pluginDirectoryLabel"));
+        auto* ppVariant = window.findChild<QComboBox*>(QStringLiteral("ppOcrVariant"));
+        auto* ppAction = window.findChild<QPushButton*>(QStringLiteral("ppOcrActionButton"));
+        auto* packCombo = window.findChild<QComboBox*>(QStringLiteral("offlineTranslationPack"));
+        auto* packAction = window.findChild<QPushButton*>(QStringLiteral("offlineTranslationActionButton"));
+        QVERIFY(chooseDir && chooseDir->isVisible());
+        QVERIFY(openDir && openDir->isVisible());
+        QVERIFY(dirLabel && dirLabel->isVisible());
+        QVERIFY(ppVariant && ppVariant->isVisible() && ppVariant->count() == 2);
+        QVERIFY(ppAction && ppAction->isVisible());
+        QVERIFY(packCombo && packCombo->isVisible() && packCombo->count() == 8);
+        QVERIFY(packAction && packAction->isVisible());
+
+        for (auto* button : navItems) {
             if (button->text() == QStringLiteral("关于")) button->click();
         }
         QVERIFY(window.findChild<QPushButton*>(QStringLiteral("aboutCheckUpdate")));

@@ -29,6 +29,7 @@ QString saveDocument(const QString& path, DocumentExporter::Format format, const
                      const DocumentMerge::Options& options);
 bool copyImage(QImage image, const ExportContext& context = {});
 bool finishCapture(QImage image, const CapturePreferences& preferences, const ExportContext& context);
+bool recordPinnedCapture(QImage image, const CapturePreferences& preferences, const ExportContext& context);
 void copyText(const QString& text);
 bool copyFiles(const QStringList& paths);
 void rememberSelection(const ExportContext& context);

@@ -20,10 +20,81 @@
 
 namespace {
 
+struct RememberedForegroundApp
+{
+    NSRunningApplication* app = nil;
+    NSRunningApplication* lastExternalApp = nil;
+    id workspaceObserver = nil;
+    uint64_t generation = 0;
+};
+
+RememberedForegroundApp& rememberedForegroundApp()
+{
+    static RememberedForegroundApp state;
+    return state;
+}
+
 NSWindow* nativeWindow(QWidget& widget)
 {
     NSView* view = (__bridge NSView*)reinterpret_cast<void*>(widget.winId());
     return view.window;
+}
+
+QList<QPointer<QWidget>> trackWidgets(const QList<QWidget*>& ownWindows)
+{
+    QList<QPointer<QWidget>> tracked;
+    tracked.reserve(ownWindows.size());
+    for (QWidget* widget : ownWindows) {
+        if (widget) tracked.append(widget);
+    }
+    return tracked;
+}
+
+void orderOwnWindowsBack(const QList<QPointer<QWidget>>& ownWindows)
+{
+    for (const QPointer<QWidget>& widget : ownWindows) {
+        if (!widget || !widget->isVisible() || widget->isMinimized()) continue;
+        if (!widget->testAttribute(Qt::WA_WState_Created)) continue;
+        if (NSWindow* nsWindow = nativeWindow(*widget)) {
+            // Cross-process relativeTo window numbers are ignored by macOS WindowServer;
+            // orderBack: uses relativeTo:0 and reliably sends background windows behind other apps.
+            [nsWindow orderBack:nil];
+        }
+    }
+}
+
+void activateRememberedApplication(NSRunningApplication* app)
+{
+    if (!app || app.terminated) return;
+    if (@available(macOS 14.0, *)) {
+        [NSApp yieldActivationToApplication:app];
+    }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    [app activateWithOptions:NSApplicationActivateIgnoringOtherApps];
+#pragma clang diagnostic pop
+}
+
+void restoreTargetApplication(NSRunningApplication* app, const QList<QWidget*>& ownWindows, uint64_t expectedGeneration)
+{
+    const auto tracked = trackWidgets(ownWindows);
+    const auto applyRestore = [app, tracked, expectedGeneration](bool alwaysActivate) {
+        if (rememberedForegroundApp().generation != expectedGeneration) return;
+        orderOwnWindowsBack(tracked);
+        if (!app || app.terminated) return;
+        if (!alwaysActivate && !NSApp.isActive) return;
+        activateRememberedApplication(app);
+        orderOwnWindowsBack(tracked);
+    };
+
+    applyRestore(true);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        applyRestore(false);
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, static_cast<int64_t>(60 * NSEC_PER_MSEC)),
+                   dispatch_get_main_queue(), ^{
+        applyRestore(false);
+    });
 }
 
 QString captureFailure(const QString& step, NSError* error)
@@ -47,7 +118,7 @@ struct VisibleWindows
     QList<pid_t> owners;
 };
 
-VisibleWindows visibleWindows(CGRect display, pid_t processId)
+VisibleWindows visibleWindows(CGRect display, pid_t processId, const QSet<CGWindowID>& includedWindowIds)
 {
     const auto options = kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements;
     NSArray<NSDictionary*>* entries = CFBridgingRelease(
@@ -56,7 +127,10 @@ VisibleWindows visibleWindows(CGRect display, pid_t processId)
     for (NSDictionary* entry in entries) {
         NSNumber* owner = entry[(__bridge NSString*)kCGWindowOwnerPID];
         NSNumber* layer = entry[(__bridge NSString*)kCGWindowLayer];
-        if (!owner || owner.intValue == processId || !layer || layer.intValue != 0) {
+        NSNumber* windowNumber = entry[(__bridge NSString*)kCGWindowNumber];
+        const bool ownIncluded = owner && owner.intValue == processId && windowNumber
+            && includedWindowIds.contains(static_cast<CGWindowID>(windowNumber.unsignedIntValue));
+        if (!owner || (owner.intValue == processId && !ownIncluded) || !layer || layer.intValue != 0) {
             continue;
         }
 
@@ -157,6 +231,88 @@ void setScreenshotOverlayLevel(QWidget& overlay)
     nativeWindow(overlay).level = NSPopUpMenuWindowLevel;
 }
 
+void installExternalAppFocusTracker()
+{
+    if (QGuiApplication::platformName() != QLatin1String("cocoa")) return;
+    auto& state = rememberedForegroundApp();
+    if (state.workspaceObserver) return;
+
+    NSRunningApplication* active = NSWorkspace.sharedWorkspace.frontmostApplication;
+    if (active && active.processIdentifier > 0 && active.processIdentifier != getpid()) {
+        state.lastExternalApp = active;
+    }
+
+    state.workspaceObserver = [NSWorkspace.sharedWorkspace.notificationCenter
+        addObserverForName:NSWorkspaceDidActivateApplicationNotification
+                    object:nil
+                     queue:NSOperationQueue.mainQueue
+                usingBlock:^(NSNotification* notification) {
+                    NSRunningApplication* activated = notification.userInfo[NSWorkspaceApplicationKey];
+                    if (activated && activated.processIdentifier > 0 && activated.processIdentifier != getpid()) {
+                        rememberedForegroundApp().lastExternalApp = activated;
+                    }
+                }];
+}
+
+void rememberForegroundAppBeforeCapture()
+{
+    if (QGuiApplication::platformName() != QLatin1String("cocoa")) return;
+    auto& state = rememberedForegroundApp();
+    ++state.generation;
+    NSRunningApplication* active = NSWorkspace.sharedWorkspace.frontmostApplication;
+    if (!active || active.processIdentifier <= 0 || active.processIdentifier == getpid()) {
+        state.app = nil;
+        return;
+    }
+    state.app = active;
+    state.lastExternalApp = active;
+}
+
+void orderWindowsBelowRememberedApp(const QList<QWidget*>& ownWindows)
+{
+    if (QGuiApplication::platformName() != QLatin1String("cocoa")) return;
+    const auto& state = rememberedForegroundApp();
+    if (!state.app || state.app.terminated) return;
+    orderOwnWindowsBack(trackWidgets(ownWindows));
+}
+
+void restoreForegroundAppAfterCapture(const QList<QWidget*>& ownWindows)
+{
+    if (QGuiApplication::platformName() != QLatin1String("cocoa")) return;
+    auto& state = rememberedForegroundApp();
+    NSRunningApplication* app = state.app;
+    const uint64_t expectedGeneration = state.generation;
+    state.app = nil;
+    if (!app || app.terminated) return;
+    restoreTargetApplication(app, ownWindows, expectedGeneration);
+}
+
+void orderWindowsBackOnMac(const QList<QWidget*>& ownWindows)
+{
+    if (QGuiApplication::platformName() != QLatin1String("cocoa")) return;
+    orderOwnWindowsBack(trackWidgets(ownWindows));
+}
+
+void restoreLastExternalAppOnMac(const QList<QWidget*>& ownWindows)
+{
+    if (QGuiApplication::platformName() != QLatin1String("cocoa")) return;
+    auto& state = rememberedForegroundApp();
+    const uint64_t expectedGeneration = ++state.generation;
+    NSRunningApplication* app = state.lastExternalApp;
+    if (app && app.terminated) {
+        state.lastExternalApp = nil;
+        app = nil;
+    }
+    restoreTargetApplication(app, ownWindows, expectedGeneration);
+}
+
+void clearRememberedForegroundApp()
+{
+    auto& state = rememberedForegroundApp();
+    ++state.generation;
+    state.app = nil;
+}
+
 bool setWindowMouseThrough(QWidget& window, bool enabled)
 {
     NSWindow* nsWindow = nativeWindow(window);
@@ -221,7 +377,10 @@ void captureScreen(QScreen& screen, QObject& context, bool findWindows,
 
         QSet<CGWindowID> includedWindowIds;
         for (auto* window : includedOwnWindows) {
-            includedWindowIds.insert(static_cast<CGWindowID>(nativeWindow(*window).windowNumber));
+            if (!window) continue;
+            if (NSWindow* nsWindow = nativeWindow(*window)) {
+                includedWindowIds.insert(static_cast<CGWindowID>(nsWindow.windowNumber));
+            }
         }
         const pid_t processId = getpid();
         const QPointer<QObject> recipient(&context);
@@ -267,11 +426,12 @@ void captureScreen(QScreen& screen, QObject& context, bool findWindows,
                 config.height = std::lround(filter.contentRect.size.height * filter.pointPixelScale);
                 config.showsCursor = NO;
                 const CGRect displayBounds = CGDisplayBounds(displayId);
-                const auto windows = findWindows ? visibleWindows(displayBounds, processId) : VisibleWindows{};
+                const auto windows = findWindows ? visibleWindows(displayBounds, processId, includedWindowIds) : VisibleWindows{};
                 ElementLookup findElement;
                 if (findElements && !windows.owners.isEmpty() && AXIsProcessTrusted()) {
                     const QPointF origin(displayBounds.origin.x, displayBounds.origin.y);
-                    findElement = [owners = windows.owners, origin](qsizetype window, QPointF position) {
+                    findElement = [owners = windows.owners, origin, processId](qsizetype window, QPointF position) -> QRectF {
+                        if (window < 0 || window >= owners.size() || owners[window] == processId) return {};
                         return elementBounds(owners[window], position + origin).translated(-origin);
                     };
                 }

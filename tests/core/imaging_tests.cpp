@@ -653,6 +653,36 @@ private slots:
         QCOMPARE(saved, copied);
         QCOMPARE(savedCaptures().first().size, copied.size());
     }
+    void recordPinnedCaptureArchivesWithoutChangingClipboard()
+    {
+        QImage input(100, 80, QImage::Format_RGB32);
+        input.fill(Qt::white);
+        input.setDevicePixelRatio(2);
+        const QRectF region(5, 6, 50, 40);
+        const ExportContext context{12, QGuiApplication::primaryScreen(), region};
+
+        CapturePreferences preferences;
+        preferences.copyAutomatically = true;
+        preferences.recordHistory = true;
+        preferences.output(CaptureOutputKind::Screenshot).directory = temp_.path();
+
+        QGuiApplication::clipboard()->setText(TestSupport::kClipboardBeforeExport);
+        QVERIFY(ExportService::recordPinnedCapture(input, preferences, context));
+        QCOMPARE(QGuiApplication::clipboard()->text(), TestSupport::kClipboardBeforeExport);
+        QCOMPARE(CapturePreferences::lastSelection().value(QStringLiteral("region")).toRectF(), region);
+        const auto entries = savedCaptures();
+        QCOMPARE(entries.size(), 1);
+        QVERIFY(entries.first().path.startsWith(temp_.path()));
+        const auto archived = ImageIO::read(entries.first().path);
+        QCOMPARE(archived.size(), input.size());
+        QCOMPARE(archived.pixelColor(0, 0).alpha(), 0);
+
+        preferences.recordHistory = false;
+        const QRectF secondRegion(10, 12, 40, 30);
+        QVERIFY(!ExportService::recordPinnedCapture(input, preferences, {0, QGuiApplication::primaryScreen(), secondRegion}));
+        QCOMPARE(savedCaptures().size(), 1);
+        QCOMPARE(CapturePreferences::lastSelection().value(QStringLiteral("region")).toRectF(), secondRegion);
+    }
     void appliesInitialToolDefaultsAndMultiFormatExport()
     {
         CapturePreferences::InitialToolDefaults defaults;
@@ -793,6 +823,32 @@ private slots:
         QVERIFY(doc.undo());
         QCOMPARE(doc.historyCount(), 0);
         QCOMPARE(doc.historyBytes(), 0);
+    }
+    void enforcesCollageUndoMemoryBudgetAndRenderPixelCap()
+    {
+        auto makeImage = [](int w, int h, QColor c) {
+            QImage img(w, h, QImage::Format_RGB32);
+            img.fill(c);
+            return img;
+        };
+        const QImage first = makeImage(120, 100, Qt::red);
+        const qint64 oneImageBytes = first.sizeInBytes();
+        CollageDocument collage;
+        collage.setHistoryMemoryBudget(oneImageBytes * 2 + 128);
+        const quint64 id = collage.add({{QStringLiteral("a.png"), first}});
+        QVERIFY(collage.replace(id, {QStringLiteral("b.png"), makeImage(120, 100, Qt::green)}));
+        QVERIFY(collage.replace(id, {QStringLiteral("c.png"), makeImage(120, 100, Qt::blue)}));
+        QVERIFY(collage.replace(id, {QStringLiteral("d.png"), makeImage(120, 100, Qt::yellow)}));
+        QVERIFY(collage.historyCount() >= 1);
+        QVERIFY(collage.historyBytes() <= oneImageBytes * 2 + 128);
+
+        // Extreme canvas size must be scaled down safely instead of exhausting memory.
+        auto props = collage.properties();
+        props.size = QSize(20000, 10000);
+        collage.setProperties(props);
+        const QImage rendered = collage.render();
+        QVERIFY(!rendered.isNull());
+        QVERIFY(qint64(rendered.width()) * rendered.height() <= CollageDocument::kMaxRenderPixels);
     }
 };
 

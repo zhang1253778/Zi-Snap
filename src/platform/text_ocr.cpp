@@ -1,9 +1,11 @@
 #include "platform/ocr_backend.h"
 
 #if defined(Q_OS_WIN) && __has_include(<winrt/Windows.Media.Ocr.h>)
+#include "config/app_logger.h"
 #include "imaging/coordinate_mapper.h"
 #include <QScopeGuard>
 #include <QStringList>
+#include <winerror.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Globalization.h>
@@ -14,6 +16,24 @@
 
 namespace {
 
+struct WinRtApartment
+{
+    bool initialized = false;
+    WinRtApartment()
+    {
+        try {
+            winrt::init_apartment(winrt::apartment_type::multi_threaded);
+            initialized = true;
+        } catch (const winrt::hresult_error& err) {
+            if (err.code() != RPC_E_CHANGED_MODE) throw;
+        }
+    }
+    ~WinRtApartment()
+    {
+        if (initialized) winrt::uninit_apartment();
+    }
+};
+
 class WindowsOcrBackend final : public OcrBackend
 {
 public:
@@ -21,11 +41,12 @@ public:
     QString unavailableReason() const override
     {
         try {
-            winrt::init_apartment(winrt::apartment_type::multi_threaded);
-            const auto apartment = qScopeGuard([] { winrt::uninit_apartment(); });
+            const WinRtApartment apartment;
             return winrt::Windows::Media::Ocr::OcrEngine::TryCreateFromUserProfileLanguages()
                 ? QString{} : QStringLiteral("未安装可用的 Windows OCR 语言。");
-        } catch (const winrt::hresult_error&) {
+        } catch (const winrt::hresult_error& err) {
+            qCWarning(logPlatform) << "Windows OCR probe failed: hresult=" << Qt::hex << err.code().value
+                                   << QString::fromStdWString(std::wstring(err.message()));
             return QStringLiteral("此 Windows 环境无法调用系统 OCR。");
         }
     }
@@ -38,8 +59,7 @@ TextRecognition WindowsOcrBackend::recognize(const QImage& image) const
     using winrt::Windows::Media::Ocr::OcrEngine;
     using winrt::Windows::Storage::Streams::Buffer;
     try {
-        winrt::init_apartment(winrt::apartment_type::multi_threaded);
-        const auto apartment = qScopeGuard([] { winrt::uninit_apartment(); });
+        const WinRtApartment apartment;
         const auto engine = OcrEngine::TryCreateFromUserProfileLanguages();
         if (!engine) return {.error = QStringLiteral("未安装可用的 Windows OCR 语言。")};
         const int limit = int(OcrEngine::MaxImageDimension());
@@ -71,7 +91,9 @@ TextRecognition WindowsOcrBackend::recognize(const QImage& image) const
             positions.append({content, toPixels.mapRect(bounds)});
         }
         return {.text = lines.join(u'\n'), .lines = std::move(positions)};
-    } catch (const winrt::hresult_error&) {
+    } catch (const winrt::hresult_error& err) {
+        qCWarning(logPlatform) << "Windows OCR recognize failed: hresult=" << Qt::hex << err.code().value
+                               << QString::fromStdWString(std::wstring(err.message()));
         return {.error = QStringLiteral("此 Windows 环境无法调用系统 OCR。")};
     }
 }

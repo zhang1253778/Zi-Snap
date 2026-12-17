@@ -31,7 +31,9 @@ enum FeatureTab { Basic, Recording, Output, Recognition, Other };
 inline QLabel* label(const QString& text, const char* role)
 {
     auto* widget = new QLabel(text);
-    widget->setObjectName(QString::fromLatin1(role));
+    const QString roleName = QString::fromLatin1(role);
+    widget->setObjectName(roleName);
+    widget->setProperty("role", roleName);
     return widget;
 }
 

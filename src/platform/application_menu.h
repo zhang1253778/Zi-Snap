@@ -7,6 +7,7 @@
 
 class QIcon;
 class QMenu;
+class QWidget;
 
 class ApplicationMenu final
 {
@@ -18,6 +19,9 @@ public:
 
     bool isAvailable() const;
     bool showSettingsAtStartup() const;
+    void setDockIconVisible(bool visible);
+    void activateApplication();
+    void bringWindowToFront(QWidget& window);
 
 private:
     struct Native;

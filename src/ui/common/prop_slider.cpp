@@ -251,13 +251,12 @@ void PropSlider::syncValueLabel()
     valueLabel_->setPalette(pal);
 }
 
-void PropSlider::applyValue(int next, bool fromUser)
+void PropSlider::applyValue(int next, bool)
 {
     const int clamped = qBound(minimum_, next, maximum_);
     if (clamped == value_) return;
     value_ = clamped;
     syncValueLabel();
     track_->update();
-    if (fromUser) emit sliderMoved(value_);
     emit valueChanged(value_);
 }

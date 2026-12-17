@@ -7,6 +7,79 @@
 
 namespace {
 
+bool isAsciiCodeChar(unichar ch)
+{
+    return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')
+        || ch == '_' || ch == '-' || ch == '.' || ch == '/' || ch == ':' || ch == '+' || ch == '#'
+        || ch == '(' || ch == ')' || ch == '{' || ch == '}' || ch == '[' || ch == ']' || ch == '<' || ch == '>';
+}
+
+bool isSplitPunctuation(unichar ch)
+{
+    switch (ch) {
+    case 0xFF1A: // ：
+    case 0xFF0C: // ，
+    case 0x3002: // 。
+    case 0xFF1B: // ；
+    case 0xFF08: // （
+    case 0xFF09: // ）
+    case 0x3001: // 、
+    case 0x2022: // •
+    case 0x00B7: // ·
+    case ',':
+    case ';':
+        return true;
+    default:
+        return false;
+    }
+}
+
+QList<OcrTextSpan> extractVisionSpans(VNRecognizedText* candidate, const QTransform& toPixels)
+{
+    NSString* raw = candidate.string;
+    const NSUInteger total = raw.length;
+    if (total == 0) return {};
+
+    // Trim leading/trailing whitespace while tracking UTF-16 offsets in raw for boundingBoxForRange:.
+    NSCharacterSet* ws = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    NSUInteger start = 0;
+    while (start < total && [ws characterIsMember:[raw characterAtIndex:start]]) ++start;
+    NSUInteger end = total;
+    while (end > start && [ws characterIsMember:[raw characterAtIndex:end - 1]]) --end;
+    if (start >= end) return {};
+
+    auto charClass = [&](unichar ch) -> int {
+        if ([ws characterIsMember:ch]) return 0;
+        if (isSplitPunctuation(ch)) return 1;
+        if (isAsciiCodeChar(ch)) return 2;
+        return 3;
+    };
+
+    QList<OcrTextSpan> spans;
+    NSUInteger pos = start;
+    while (pos < end) {
+        const int cls = charClass([raw characterAtIndex:pos]);
+        NSUInteger next = pos + 1;
+        if (cls != 1) {
+            while (next < end && charClass([raw characterAtIndex:next]) == cls) ++next;
+        }
+        const NSRange range = NSMakeRange(pos, next - pos);
+        const QString piece = QString::fromNSString([raw substringWithRange:range]);
+        QRectF box;
+        if (cls != 0) {
+            NSError* boxError = nil;
+            VNRectangleObservation* rectObs = [candidate boundingBoxForRange:range error:&boxError];
+            if (rectObs && !boxError) {
+                const CGRect b = rectObs.boundingBox;
+                box = toPixels.mapRect(QRectF(b.origin.x, 1.0 - CGRectGetMaxY(b), b.size.width, b.size.height));
+            }
+        }
+        spans.append({piece, box});
+        pos = next;
+    }
+    return spans;
+}
+
 class VisionBackend final : public OcrBackend
 {
 public:
@@ -46,7 +119,8 @@ TextRecognition VisionBackend::recognize(const QImage& image) const
         QList<OcrTextBlock> positions;
         const auto toPixels = CoordinateMapper::between(QRectF(0, 0, 1, 1), QRectF(image.rect()));
         for (VNRecognizedTextObservation* observation in request.results) {
-            const NSString* line = [observation topCandidates:1].firstObject.string;
+            VNRecognizedText* candidate = [observation topCandidates:1].firstObject;
+            NSString* line = candidate.string;
             if (!line.length) continue;
             const auto text = QString::fromNSString(line).trimmed();
             if (text.isEmpty()) continue;
@@ -54,7 +128,8 @@ TextRecognition VisionBackend::recognize(const QImage& image) const
             const auto bounds = toPixels.mapRect(QRectF(box.origin.x, 1 - CGRectGetMaxY(box),
                                                        box.size.width, box.size.height));
             lines.append(text);
-            positions.append({text, bounds});
+            positions.append({text, bounds, bounds.height(), OcrTextAlignment::Left, false,
+                              extractVisionSpans(candidate, toPixels)});
         }
         return {.text = lines.join(u'\n'), .lines = std::move(positions)};
     }

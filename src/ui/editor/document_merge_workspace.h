@@ -19,6 +19,7 @@ class DocumentMergeWorkspace final : public QWidget
 
 public:
     explicit DocumentMergeWorkspace(QWidget* parent = nullptr);
+    bool hasPages() const { return !document_.pages().isEmpty(); }
     void save();
 
 signals:

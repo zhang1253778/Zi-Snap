@@ -90,7 +90,6 @@ QString buildBaseQss()
         QWidget#imageEditor, QWidget#textTools { background: {{canvas}}; }
         QFrame#confirmDialogCard { border: 1px solid {{border}}; border-radius: 14px; background: {{card}}; }
         QLabel#confirmDialogBody { color: {{secondary}}; font-size: 12px; }
-        QFrame#qrResultCard { background: {{card}}; border: 1px solid {{border}}; border-radius: 10px; }
         QPushButton, QComboBox, QLineEdit, QPlainTextEdit, QMenu {
             background: {{card}}; color: {{foreground}}; border: 1px solid {{border}}; border-radius: 8px;
         }
@@ -194,12 +193,16 @@ QString buildEditorQss()
         #imageEditor QLabel[editorSection="true"], #imageEditor QLabel#collageHeading { font-size: 13px; color: {{secondary}}; }
         #imageEditor QLabel[editorStatus="true"], #imageEditor QLabel#collageStatus { font-size: 12px; color: {{secondary}}; }
         #imageEditor QLabel[editorEmptyTitle="true"] { font-size: 18px; }
-        #imageEditor QLabel#editorImageSize, #imageEditor QSpinBox {
+        #imageEditor QSpinBox {
             background: {{editorInputBg}}; color: {{foreground}}; border: 0; border-radius: 5px; padding: 3px 6px;
+        }
+        #imageEditor QSpinBox:disabled {
+            background: {{surface}}; color: {{faint}};
         }
         #imageEditor QSpinBox::up-button, #imageEditor QSpinBox::down-button { width: 1px; border: 0; }
         #imageEditor QSpinBox::up-arrow, #imageEditor QSpinBox::down-arrow { width: 0; height: 0; }
         #imageEditor QSpinBox QLineEdit { background: transparent; color: {{foreground}}; border: 0; padding: 0; }
+        #imageEditor QSpinBox QLineEdit:disabled { color: {{faint}}; }
         #imageEditor #editorInspector QPushButton { min-height: 28px; padding: 2px 8px; border-radius: 8px; }
         #imageEditor #collageLayersPanel QPushButton { padding: 0; }
         #imageEditor QListWidget#collageLayers { background: transparent; border: 0; color: {{foreground}}; }
@@ -260,11 +263,10 @@ QString buildSettingsQss()
         QWidget#settingsWindow { background: {{canvas}}; }
         #settingsWindow QFrame#settingsCard { background: {{card}}; border-radius: 16px; }
         #settingsWindow QScrollArea, #settingsWindow QScrollArea > QWidget > QWidget { background: transparent; }
-        #settingsWindow QFrame#settingsOption, #settingsWindow QFrame#pluginCard,
+        #settingsWindow QFrame#settingsOption,
         #settingsWindow QFrame#settingRow, #settingsWindow QFrame#featureField {
             border: 1px solid {{border}}; border-radius: 14px; background: {{card}};
         }
-        #settingsWindow QFrame#pluginCard { border-radius: 10px; background: transparent; }
         #settingsWindow QSpinBox {
             background: {{card}}; color: {{foreground}}; border: 1px solid {{border}}; border-radius: 8px;
             padding: 0; font-size: 13px; min-height: 30px;
@@ -291,7 +293,10 @@ QString buildSettingsQss()
         #settingsWindow QFrame#translationConfigCard {
             border: 1px solid {{border}}; border-radius: 14px; background: {{card}};
         }
-        #settingsWindow QLabel#translationFieldLabel { color: {{secondary}}; font-size: 12px; }
+        #settingsWindow QLabel#translationFieldLabel,
+        #settingsWindow QLabel#openAiAdvancedSummary { color: {{secondary}}; font-size: 12px; }
+        #settingsWindow QLabel#openAiTemperatureValue { color: {{foreground}}; font-size: 12px; }
+        #settingsWindow QPushButton#openAiAdvancedToggle { padding: 2px 8px; font-size: 12px; }
         #settingsWindow QFrame#translationConfigCard QLineEdit,
         #settingsWindow QFrame#translationConfigCard QPlainTextEdit {
             background: {{surface}}; color: {{foreground}}; border: 1px solid {{border}};
@@ -302,10 +307,16 @@ QString buildSettingsQss()
             border-color: {{secondary}}; background: {{card}};
         }
         #settingsWindow QLabel#translationStatus { color: {{secondary}}; font-size: 12px; }
-        #settingsWindow QLabel#translationStatus[statusTone="ok"] { color: {{successFg}}; }
-        #settingsWindow QLabel#translationStatus[statusTone="error"] { color: {{warning}}; }
-        #settingsWindow QLabel#pluginTitle, #settingsWindow QLabel#featureFieldLabel { font-size: 13px; }
-        #settingsWindow QLabel#pluginStatus, #settingsWindow QLabel#historyDirectoryPath { font-size: 12px; color: {{secondary}}; }
+        #settingsWindow QLabel[statusTone="ok"] { color: {{successFg}}; }
+        #settingsWindow QLabel[statusTone="error"] { color: {{warning}}; }
+        #settingsWindow QProgressBar {
+            background: {{surface}}; border: 0; border-radius: 3px;
+        }
+        #settingsWindow QProgressBar::chunk {
+            background: {{accent}}; border-radius: 3px;
+        }
+        #settingsWindow QLabel#featureFieldLabel { font-size: 13px; }
+        #settingsWindow QLabel#historyDirectoryPath { font-size: 12px; color: {{secondary}}; }
         #settingsWindow QLabel#aboutVersionBadge {
             background: {{card}}; color: {{secondary}}; border: 1px solid {{border}}; border-radius: 11px;
             padding: 2px 10px; font-size: 11px;
@@ -329,7 +340,7 @@ QString buildSettingsQss()
         #settingsWindow QLabel, #settingsWindow QPushButton, #settingsWindow QComboBox, #settingsWindow QCheckBox, #settingsWindow QLineEdit {
             color: {{foreground}}; font-size: 13px;
         }
-        #settingsWindow QLabel#secondary, #settingsWindow QLabel#version { color: {{secondary}}; font-size: 12px; }
+        #settingsWindow QLabel#secondary, #settingsWindow QLabel[role="secondary"], #settingsWindow QLabel#version { color: {{secondary}}; font-size: 12px; }
         #settingsWindow QLabel#version { font-size: 11px; color: {{faint}}; }
         #settingsWindow QLabel#brandMark { color: {{accent}}; font-size: 40px; }
         #settingsWindow QLabel#brandText { font-size: 16px; }

@@ -1,16 +1,24 @@
 #include "settings/settings_page_helpers.h"
 
 #include "capture/capture_media.h"
+#include "common/prop_slider.h"
 #include "config/capture_history.h"
 #include "config/capture_output.h"
+#include "imaging/image_io.h"
 #include "platform/ocr_backend.h"
 #include "platform/screen_capture.h"
+#include "text/model_manager.h"
+#include "text/offline_translation.h"
+#include "text/ppocr_engine.h"
+#include "text/text_tools.h"
 #include "text/translation_service.h"
 #include "theme/theme_manager.h"
 #include "translation_key.h"
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QCoreApplication>
+#include <QDesktopServices>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -18,12 +26,16 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMetaObject>
 #include <QPlainTextEdit>
+#include <QPointer>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStyle>
 #include <QTabBar>
+#include <QUrl>
 #include <QVBoxLayout>
 #include <QtConcurrentRun>
 
@@ -100,8 +112,8 @@ void SettingsWindow::buildRecording(QVBoxLayout& page, ThemeManager& themes)
     option(*video, QStringLiteral("录制帧率"), recordFps_,
            QStringLiteral("支持 2–30 帧/秒；定时采集自动上限为 15 帧/秒。"));
 #endif
-    auto* audio = optionGrid(page, QStringLiteral("音频"));
 #ifdef Q_OS_MACOS
+    auto* audio = optionGrid(page, QStringLiteral("音频"));
     auto* system = preferenceToggle(themes, "defaultSystemAudio", &CapturePreferences::recordSystemAudio);
     auto* microphone = preferenceToggle(themes, "defaultMicrophone", &CapturePreferences::recordMicrophone);
     option(*audio, QStringLiteral("录制系统声音"), system, QStringLiteral("仅 MP4 支持音频。开始录制前可在工具栏临时调整。"));
@@ -141,7 +153,35 @@ void SettingsWindow::buildOther(QVBoxLayout& page, ThemeManager& themes)
 
 void SettingsWindow::buildOcrSettings(QVBoxLayout& page)
 {
-    page.addWidget(label(QStringLiteral("识别"), "secondary"));
+    auto* header = new QHBoxLayout;
+    header->setSpacing(8);
+    header->addWidget(label(QStringLiteral("识别"), "secondary"));
+    header->addStretch();
+    auto* testOcr = new QPushButton(QStringLiteral("打开图片识别"));
+    testOcr->setObjectName(QStringLiteral("testOcrImage"));
+    testOcr->setProperty("buttonVariant", QStringLiteral("ghost"));
+    testOcr->setMinimumHeight(26);
+    header->addWidget(testOcr);
+    auto* refresh = new QPushButton(QStringLiteral("刷新状态"));
+    refresh->setObjectName(QStringLiteral("refreshPluginStatus"));
+    refresh->setProperty("buttonVariant", QStringLiteral("ghost"));
+    refresh->setMinimumHeight(26);
+    header->addWidget(refresh);
+    page.addLayout(header);
+    connect(refresh, &QPushButton::clicked, this, &SettingsWindow::refreshOcrEngines);
+    connect(testOcr, &QPushButton::clicked, this, [this] {
+        auto* dialog = new QFileDialog(this, QStringLiteral("选择 OCR 图片"));
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->setFileMode(QFileDialog::ExistingFile);
+        dialog->setNameFilter(ImageIO::openFilter());
+        connect(dialog, &QFileDialog::fileSelected, this, [this](const QString& path) {
+            auto image = ImageIO::read(path);
+            if (image.isNull()) showMessage(QStringLiteral("无法读取所选图片。"));
+            else showTextTools(std::move(image), false);
+        });
+        dialog->open();
+    });
+
     ocrStatus_ = label({}, "keyValue");
     ocrEngine_ = new SettingsComboBox;
     ocrEngine_->setObjectName(QStringLiteral("ocrEngine"));
@@ -164,12 +204,8 @@ void SettingsWindow::buildOcrSettings(QVBoxLayout& page)
         ocrEngine_->addItem(OcrService::engineName(OcrEngine::Automatic), int(OcrEngine::Automatic));
         QStringList statuses;
         QStringList unavailable;
-        engineStatuses_.front()->setText(QStringLiteral("当前系统未提供原生识别引擎"));
         for (const auto& status : ocrEngines_.result()) {
             const auto name = OcrService::engineName(status.engine);
-            auto* pluginStatus = engineStatuses_.at(status.engine == OcrEngine::Tesseract ? 1 : 0);
-            pluginStatus->setText(status.available ? name + QStringLiteral(" · 可用") : status.reason);
-            pluginStatus->setToolTip(status.reason);
             ocrEngine_->addItem(name, int(status.engine));
             statuses.append(QStringLiteral("%1 %2").arg(name, status.available ? QStringLiteral("可用") : QStringLiteral("不可用")));
             if (!status.available) unavailable.append(status.reason);
@@ -186,6 +222,177 @@ void SettingsWindow::buildOcrSettings(QVBoxLayout& page)
         next.ocrEngine = OcrEngine(ocrEngine_->currentData().toInt());
         apply(next);
     });
+
+    page.addSpacing(8);
+    auto* ppCard = new QFrame;
+    ppCard->setObjectName(QStringLiteral("settingsOption"));
+    auto* ppLayout = new QVBoxLayout(ppCard);
+    ppLayout->setContentsMargins(16, 14, 16, 14);
+    ppLayout->setSpacing(8);
+
+    auto* ppTop = new QHBoxLayout;
+    ppTop->setSpacing(10);
+    ppTop->addWidget(label(QStringLiteral("离线文字识别"), "featureFieldLabel"));
+    auto* ppVariant = new SettingsComboBox;
+    ppVariant->setObjectName(QStringLiteral("ppOcrVariant"));
+    ppVariant->setMinimumWidth(116);
+    for (const auto& info : PpOcrEngine::variants()) {
+        ppVariant->addItem(info.name, int(info.variant));
+    }
+    ppTop->addWidget(ppVariant);
+    auto* ppStatus = label({}, "secondary");
+    ppStatus->setObjectName(QStringLiteral("ppOcrInstallStatus"));
+    ppTop->addWidget(ppStatus);
+    ppTop->addStretch();
+    auto* ppAction = new QPushButton(QStringLiteral("下载"));
+    ppAction->setObjectName(QStringLiteral("ppOcrActionButton"));
+    ppAction->setMinimumHeight(30);
+    ppAction->setMinimumWidth(72);
+    ppTop->addWidget(ppAction);
+    ppLayout->addLayout(ppTop);
+
+    auto* ppDesc = label(
+        QStringLiteral("采用 PP-OCRv6 离线文字识别方案，轻量约 7MB，速度最快；标准约 31MB，支持更多语言、识别更准。下载后可在上方「首选 OCR 引擎」选择使用。"),
+        "secondary");
+    ppDesc->setWordWrap(true);
+    ppLayout->addWidget(ppDesc);
+
+    auto* ppProgressRow = new QWidget;
+    auto* ppProgressLayout = new QVBoxLayout(ppProgressRow);
+    ppProgressLayout->setContentsMargins(0, 2, 0, 0);
+    ppProgressLayout->setSpacing(4);
+    auto* ppBar = new QProgressBar;
+    ppBar->setObjectName(QStringLiteral("ppOcrProgressBar"));
+    ppBar->setRange(0, 100);
+    ppBar->setTextVisible(false);
+    ppBar->setFixedHeight(6);
+    auto* ppStage = label({}, "secondary");
+    ppStage->setObjectName(QStringLiteral("ppOcrProgressText"));
+    ppProgressLayout->addWidget(ppBar);
+    ppProgressLayout->addWidget(ppStage);
+    ppProgressRow->hide();
+    ppLayout->addWidget(ppProgressRow);
+    page.addWidget(ppCard);
+    page.addSpacing(8);
+
+    const auto ppBusy = std::make_shared<bool>(false);
+    const auto refreshPpCard = [ppVariant, ppStatus, ppAction, ppProgressRow, ppBusy] {
+        const auto variant = PpOcrEngine::clampVariant(ppVariant->currentData().toInt());
+        const auto& info = PpOcrEngine::variants().at(int(variant));
+        const bool supported = PpOcrEngine::isPlatformSupported();
+        const bool installed = PpOcrEngine::isInstalled(variant);
+        const bool busy = *ppBusy;
+
+        ppVariant->setEnabled(!busy);
+        ppProgressRow->setVisible(busy);
+        if (!supported) {
+            ppStatus->setText(QStringLiteral("当前架构暂不支持"));
+            ppStatus->setProperty("statusTone", QStringLiteral("error"));
+            ppAction->setText(QStringLiteral("不可用"));
+            ppAction->setProperty("buttonVariant", QStringLiteral("outline"));
+            ppAction->setEnabled(false);
+        } else if (busy) {
+            ppStatus->setText(QStringLiteral("正在下载…"));
+            ppStatus->setProperty("statusTone", QString{});
+            ppAction->setText(QStringLiteral("取消"));
+            ppAction->setProperty("buttonVariant", QStringLiteral("outline"));
+            ppAction->setEnabled(true);
+        } else if (installed) {
+            ppStatus->setText(QStringLiteral("已安装 · %1").arg(info.sizeHint));
+            ppStatus->setProperty("statusTone", QStringLiteral("ok"));
+            ppAction->setText(QStringLiteral("卸载"));
+            ppAction->setProperty("buttonVariant", QStringLiteral("outline"));
+            ppAction->setEnabled(true);
+        } else {
+            ppStatus->setText(QStringLiteral("%1 · 未下载").arg(info.sizeHint));
+            ppStatus->setProperty("statusTone", QString{});
+            ppAction->setText(QStringLiteral("下载"));
+            ppAction->setProperty("buttonVariant", QStringLiteral("primary"));
+            ppAction->setEnabled(true);
+        }
+        ppStatus->style()->unpolish(ppStatus);
+        ppStatus->style()->polish(ppStatus);
+        ppAction->style()->unpolish(ppAction);
+        ppAction->style()->polish(ppAction);
+    };
+
+    refreshPreferences_.append([this, ppVariant, refreshPpCard] {
+        const QSignalBlocker guard(ppVariant);
+        ppVariant->setCurrentIndex(qMax(0, ppVariant->findData(preferences_.ppOcrVariant)));
+        refreshPpCard();
+    });
+    connect(ppVariant, &QComboBox::currentIndexChanged, this, [this, ppVariant, refreshPpCard] {
+        auto next = preferences_;
+        next.ppOcrVariant = ppVariant->currentData().toInt();
+        apply(next);
+        refreshPpCard();
+    });
+    connect(ppAction, &QPushButton::clicked, this, [this, ppVariant, ppBar, ppStage, ppBusy, refreshPpCard] {
+        if (*ppBusy) {
+            if (ppOcrCancel_) ppOcrCancel_->store(true);
+            return;
+        }
+        const auto variant = PpOcrEngine::clampVariant(ppVariant->currentData().toInt());
+        if (PpOcrEngine::isInstalled(variant)) {
+            const bool removed = PpOcrEngine::uninstall(variant);
+            refreshPpCard();
+            refreshOcrEngines();
+            showMessage(removed
+                ? QStringLiteral("已卸载 PP-OCRv6（%1）模型。").arg(PpOcrEngine::variantLabel(variant))
+                : QStringLiteral("卸载 PP-OCRv6（%1）模型失败，请检查文件权限或稍后重试。")
+                      .arg(PpOcrEngine::variantLabel(variant)));
+            return;
+        }
+        *ppBusy = true;
+        ppOcrCancel_ = std::make_shared<std::atomic<bool>>(false);
+        const auto cancel = ppOcrCancel_;
+        const auto alive = alive_;
+        const QPointer<QProgressBar> barGuard(ppBar);
+        const QPointer<QLabel> stageGuard(ppStage);
+        ppBar->setValue(0);
+        ppStage->setText(QStringLiteral("准备下载 PP-OCRv6…"));
+        refreshPpCard();
+
+        ppOcrWatcher_.disconnect(this);
+        connect(&ppOcrWatcher_, &QFutureWatcher<std::pair<bool, QString>>::finished, this,
+            [this, variant, ppBusy, refreshPpCard] {
+                const auto [ok, error] = ppOcrWatcher_.result();
+                *ppBusy = false;
+                refreshPpCard();
+                refreshOcrEngines();
+                if (ok) {
+                    showMessage(QStringLiteral("PP-OCRv6（%1）已安装，可在上方「首选 OCR 引擎」切换使用。")
+                                    .arg(PpOcrEngine::variantLabel(variant)));
+                } else if (!error.isEmpty()) {
+                    showMessage(error);
+                }
+            });
+        ppOcrWatcher_.setFuture(QtConcurrent::run([variant, cancel, alive, barGuard, stageGuard] {
+            QString error;
+            const bool ok = PpOcrEngine::installSync(
+                variant,
+                *cancel,
+                [cancel, alive, barGuard, stageGuard](const PpOcrDownloadProgress& progress) {
+                    if (cancel->load() || !alive->load()) return;
+                    auto* app = QCoreApplication::instance();
+                    if (!app) return;
+                    const int pct = qBound(0, qRound(progress.fraction * 100.0), 100);
+                    const QString text = progress.stage;
+                    QMetaObject::invokeMethod(app, [barGuard, stageGuard, pct, text] {
+                        if (barGuard) barGuard->setValue(pct);
+                        if (stageGuard) stageGuard->setText(text);
+                    }, Qt::QueuedConnection);
+                },
+                &error);
+            return std::pair{ok, error};
+        }));
+    });
+    const auto prevRefresh = refreshOfflineModelCards_;
+    refreshOfflineModelCards_ = [prevRefresh, refreshPpCard] {
+        if (prevRefresh) prevRefresh();
+        refreshPpCard();
+    };
+    refreshPpCard();
 }
 
 void SettingsWindow::buildTranslationSettings(QVBoxLayout& features)
@@ -289,7 +496,7 @@ void SettingsWindow::buildTranslationSettings(QVBoxLayout& features)
     const auto libre = customControls("customTranslationOptions", "translationEndpoint", "translationApiKey",
                                       QStringLiteral("https://服务地址/translate"), false);
     const auto openAi = customControls("openAiTranslationOptions", "openAiTranslationEndpoint", "openAiTranslationApiKey",
-                                       QStringLiteral("https://api.openai.com/v1/chat/completions"), true);
+                                       QStringLiteral("https://api.openai.com/v1（自动补全 /chat/completions）"), true);
     auto* model = new QLineEdit(openAi.panel);
     model->setObjectName(QStringLiteral("openAiTranslationModel"));
     model->setMinimumHeight(34);
@@ -297,9 +504,88 @@ void SettingsWindow::buildTranslationSettings(QVBoxLayout& features)
     openAi.fields->addWidget(formField(QStringLiteral("模型 ID"), model), 1, 0);
     auto* prompt = new QPlainTextEdit(openAi.panel);
     prompt->setObjectName(QStringLiteral("openAiTranslationPrompt"));
-    prompt->setPlaceholderText(QStringLiteral("例如：保留产品名，workspace 统一译为「工作区」。"));
-    prompt->setFixedHeight(68);
-    openAi.fields->addWidget(formField(QStringLiteral("翻译偏好（可选）"), prompt), 2, 0, 1, 2);
+    prompt->setPlaceholderText(QStringLiteral("留空保存将恢复默认通用翻译提示词，例如：workspace 统一译为「工作区」。"));
+    prompt->setFixedHeight(84);
+    openAi.fields->addWidget(formField(QStringLiteral("翻译提示词"), prompt), 2, 0, 1, 2);
+
+    auto* advancedRow = new QWidget(openAi.panel);
+    auto* advancedRowLayout = new QHBoxLayout(advancedRow);
+    advancedRowLayout->setContentsMargins(0, 2, 0, 0);
+    advancedRowLayout->setSpacing(8);
+    auto* advancedToggle = new QPushButton(QStringLiteral("▸ 高级选项"), advancedRow);
+    advancedToggle->setObjectName(QStringLiteral("openAiAdvancedToggle"));
+    advancedToggle->setProperty("buttonVariant", QStringLiteral("ghost"));
+    advancedToggle->setCheckable(true);
+    advancedToggle->setCursor(Qt::PointingHandCursor);
+    advancedToggle->setMinimumHeight(26);
+    auto* advancedSummary = new QLabel(advancedRow);
+    advancedSummary->setObjectName(QStringLiteral("openAiAdvancedSummary"));
+    advancedSummary->setTextFormat(Qt::PlainText);
+    advancedRowLayout->addWidget(advancedToggle);
+    advancedRowLayout->addWidget(advancedSummary, 1);
+    openAi.fields->addWidget(advancedRow, 3, 0, 1, 2);
+
+    auto* advancedPanel = new QWidget(openAi.panel);
+    advancedPanel->setObjectName(QStringLiteral("openAiAdvancedOptions"));
+    auto* advancedGrid = new QHBoxLayout(advancedPanel);
+    advancedGrid->setContentsMargins(0, 2, 0, 2);
+    advancedGrid->setSpacing(14);
+
+    auto* thinkingMode = new SettingsComboBox(advancedPanel);
+    thinkingMode->setObjectName(QStringLiteral("openAiThinkingMode"));
+    thinkingMode->setMinimumHeight(34);
+    thinkingMode->addItem(QStringLiteral("自动关闭"), int(TranslationService::ThinkingMode::AutoOff));
+    thinkingMode->addItem(QStringLiteral("开启"), int(TranslationService::ThinkingMode::On));
+    thinkingMode->addItem(QStringLiteral("跟随服务端"), int(TranslationService::ThinkingMode::ServerDefault));
+    advancedGrid->addWidget(formField(QStringLiteral("思考模式"), thinkingMode), 2);
+
+    auto* tempBox = new QWidget(advancedPanel);
+    auto* tempRow = new QHBoxLayout(tempBox);
+    tempRow->setContentsMargins(0, 0, 0, 0);
+    tempRow->setSpacing(8);
+    tempBox->setMinimumHeight(34);
+    auto* temperature = new PropSlider(-1, 20, 3, tempBox, false);
+    temperature->setObjectName(QStringLiteral("openAiTemperature"));
+    temperature->setUseToolbarTheme(false);
+    temperature->setSliderWidth(112);
+    auto* temperatureValue = new QLabel(tempBox);
+    temperatureValue->setObjectName(QStringLiteral("openAiTemperatureValue"));
+    temperatureValue->setMinimumWidth(30);
+    temperatureValue->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    tempRow->addWidget(temperature);
+    tempRow->addWidget(temperatureValue);
+    advancedGrid->addWidget(formField(QStringLiteral("温度值"), tempBox), 2);
+
+    auto* streamBox = new QWidget(advancedPanel);
+    auto* streamRow = new QHBoxLayout(streamBox);
+    streamRow->setContentsMargins(0, 0, 0, 0);
+    streamBox->setMinimumHeight(34);
+    auto* streamToggle = new SettingsToggle(themes_, streamBox);
+    streamToggle->setObjectName(QStringLiteral("openAiStreamEnabled"));
+    streamToggle->setAccessibleName(QStringLiteral("流式输出"));
+    streamRow->addWidget(streamToggle, 0, Qt::AlignLeft | Qt::AlignVCenter);
+    advancedGrid->addWidget(formField(QStringLiteral("流式输出"), streamBox), 1);
+
+    advancedPanel->hide();
+    openAi.fields->addWidget(advancedPanel, 4, 0, 1, 2);
+
+    const auto formatTemperature = [](int sliderValue) {
+        return sliderValue < 0 ? QStringLiteral("默认") : QString::number(sliderValue / 10.0, 'f', 1);
+    };
+    const auto refreshAdvancedSummary = [thinkingMode, temperature, temperatureValue, streamToggle, advancedSummary, formatTemperature] {
+        const auto tempText = formatTemperature(temperature->value());
+        temperatureValue->setText(tempText);
+        advancedSummary->setText(QStringLiteral("思考: %1 · 温度: %2 · 流式: %3")
+            .arg(thinkingMode->currentText(), tempText,
+                 streamToggle->isChecked() ? QStringLiteral("开") : QStringLiteral("关")));
+    };
+    connect(advancedToggle, &QPushButton::toggled, this, [advancedToggle, advancedPanel](bool expanded) {
+        advancedToggle->setText(expanded ? QStringLiteral("▾ 高级选项") : QStringLiteral("▸ 高级选项"));
+        advancedPanel->setVisible(expanded);
+    });
+    connect(thinkingMode, &QComboBox::currentIndexChanged, this, refreshAdvancedSummary);
+    connect(temperature, &PropSlider::valueChanged, this, refreshAdvancedSummary);
+    connect(streamToggle, &QCheckBox::toggled, this, refreshAdvancedSummary);
 
     auto* footerDivider = new QFrame(card);
     footerDivider->setObjectName(QStringLiteral("settingsDivider"));
@@ -342,18 +628,19 @@ void SettingsWindow::buildTranslationSettings(QVBoxLayout& features)
     const auto selected = [provider] { return Provider(provider->currentData().toInt()); };
     const auto updateCustom = [this, libre, openAi, providerDivider, selected, test] {
         const auto choice = selected();
-        providerDivider->setVisible(choice != Provider::Online);
+        const bool hasCustomFields = choice == Provider::LibreTranslate || choice == Provider::OpenAI;
+        providerDivider->setVisible(hasCustomFields);
         libre.panel->setVisible(choice == Provider::LibreTranslate);
         openAi.panel->setVisible(choice == Provider::OpenAI);
-        test->setVisible(choice == Provider::OpenAI);
-        if (choice == Provider::Online || featureTabs_->currentIndex() != Recognition) return;
+        test->setVisible(choice == Provider::OpenAI || choice == Provider::Offline);
+        if (!hasCustomFields || featureTabs_->currentIndex() != Recognition) return;
         const auto& controls = choice == Provider::OpenAI ? openAi : libre;
         const auto address = controls.endpoint->text().trimmed();
         if (!address.isEmpty() && !controls.key->isModified()) controls.key->setText(loadTranslationKey(address));
     };
     connect(featureTabs_, &QTabBar::currentChanged, this, updateCustom);
 
-    const auto readSettings = [selected, libre, openAi, model, prompt, target, source] {
+    const auto readSettings = [selected, libre, openAi, model, prompt, thinkingMode, temperature, streamToggle, target, source] {
         auto settings = TranslationService::loadSettings();
         settings.provider = selected();
         settings.target = target->currentData().toString();
@@ -363,25 +650,32 @@ void SettingsWindow::buildTranslationSettings(QVBoxLayout& features)
             settings.openAiEndpoint = openAi.endpoint->text().trimmed();
             settings.model = model->text().trimmed();
             settings.prompt = prompt->toPlainText().trimmed();
+            settings.thinkingMode = TranslationService::ThinkingMode(thinkingMode->currentData().toInt());
+            settings.temperature = temperature->value() < 0 ? -1.0 : temperature->value() / 10.0;
+            settings.stream = streamToggle->isChecked();
         }
         return settings;
     };
-    connect(save, &QPushButton::clicked, this, [this, readSettings, libre, openAi, setStatus] {
+    connect(save, &QPushButton::clicked, this, [this, readSettings, libre, openAi, prompt, setStatus] {
         const auto settings = readSettings();
         const auto error = TranslationService::configurationError(settings);
         if (!error.isEmpty()) {
             setStatus(error, "error");
             return;
         }
+        const bool usesKey = settings.provider == Provider::LibreTranslate || settings.provider == Provider::OpenAI;
         const auto& controls = settings.provider == Provider::OpenAI ? openAi : libre;
-        if (settings.provider != Provider::Online && controls.key->isModified()
+        if (usesKey && controls.key->isModified()
             && !saveTranslationKey(settings.activeEndpoint(), controls.key->text().trimmed())) {
             setStatus(QStringLiteral("无法将 API 密钥保存到系统凭据库。"), "error");
             return;
         }
         const bool saved = TranslationService::saveSettings(settings);
         if (saved) {
-            if (settings.provider != Provider::Online) controls.key->setModified(false);
+            if (usesKey) controls.key->setModified(false);
+            if (settings.provider == Provider::OpenAI && settings.prompt.isEmpty()) {
+                prompt->setPlainText(TranslationService::defaultOpenAiPrompt());
+            }
             updateResetButtons();
         }
         setStatus(saved ? QStringLiteral("翻译设置已保存。") : QStringLiteral("无法保存翻译设置。"),
@@ -416,9 +710,13 @@ void SettingsWindow::buildTranslationSettings(QVBoxLayout& features)
         setStatus({});
         updateResetButtons();
     });
-    restoreTranslationControls_ = [provider, libre, openAi, model, prompt, target, source, setStatus, updateCustom] {
+    restoreTranslationControls_ = [provider, libre, openAi, model, prompt, thinkingMode, temperature, streamToggle,
+                                   refreshAdvancedSummary, target, source, setStatus, updateCustom] {
         const auto settings = TranslationService::loadSettings();
         const QSignalBlocker guard(provider);
+        const QSignalBlocker thinkingGuard(thinkingMode);
+        const QSignalBlocker tempGuard(temperature);
+        const QSignalBlocker streamGuard(streamToggle);
         provider->setCurrentIndex(provider->findData(int(settings.provider)));
         libre.endpoint->setText(settings.endpoint);
         libre.key->clear();
@@ -426,12 +724,276 @@ void SettingsWindow::buildTranslationSettings(QVBoxLayout& features)
         openAi.key->clear();
         model->setText(settings.model);
         prompt->setPlainText(settings.prompt);
+        thinkingMode->setCurrentIndex(qMax(0, thinkingMode->findData(int(settings.thinkingMode))));
+        temperature->setValue(settings.temperature < 0.0 ? -1 : qBound(0, qRound(settings.temperature * 10.0), 20));
+        streamToggle->setChecked(settings.stream);
         target->setCurrentIndex(target->findData(settings.target));
         source->setCurrentIndex(source->findData(settings.screenshotSource));
+        refreshAdvancedSummary();
         updateCustom();
         setStatus({});
     };
     restoreTranslationControls_();
+
+    auto* offlineCard = new QFrame;
+    offlineCard->setObjectName(QStringLiteral("settingsOption"));
+    auto* offlineLayout = new QVBoxLayout(offlineCard);
+    offlineLayout->setContentsMargins(16, 14, 16, 14);
+    offlineLayout->setSpacing(8);
+
+    auto* offlineTop = new QHBoxLayout;
+    offlineTop->setSpacing(10);
+    offlineTop->addWidget(label(QStringLiteral("离线翻译"), "featureFieldLabel"));
+    auto* packCombo = new SettingsComboBox;
+    packCombo->setObjectName(QStringLiteral("offlineTranslationPack"));
+    packCombo->setMinimumWidth(124);
+    for (const auto& pack : OfflineTranslation::packs()) {
+        packCombo->addItem(pack.name, pack.id);
+    }
+    offlineTop->addWidget(packCombo);
+    auto* packStatus = label({}, "secondary");
+    packStatus->setObjectName(QStringLiteral("offlineTranslationStatus"));
+    offlineTop->addWidget(packStatus);
+    offlineTop->addStretch();
+    auto* packAction = new QPushButton(QStringLiteral("下载"));
+    packAction->setObjectName(QStringLiteral("offlineTranslationActionButton"));
+    packAction->setMinimumHeight(30);
+    packAction->setMinimumWidth(72);
+    offlineTop->addWidget(packAction);
+    offlineLayout->addLayout(offlineTop);
+
+    auto* offlineDesc = label(
+        QStringLiteral("采用 Firefox 方案，支持简体中文、繁体中文、英文、俄语、韩语、日语、法语、西班牙语、德语互译，按需下载离线语言包，断网可用。下载后可在上方「翻译服务」选择「离线翻译」。"),
+        "secondary");
+    offlineDesc->setWordWrap(true);
+    offlineLayout->addWidget(offlineDesc);
+
+    auto* installedSummary = label({}, "secondary");
+    installedSummary->setObjectName(QStringLiteral("offlineTranslationInstalledSummary"));
+    installedSummary->setWordWrap(true);
+    offlineLayout->addWidget(installedSummary);
+
+    auto* trProgressRow = new QWidget;
+    auto* trProgressLayout = new QVBoxLayout(trProgressRow);
+    trProgressLayout->setContentsMargins(0, 2, 0, 0);
+    trProgressLayout->setSpacing(4);
+    auto* trBar = new QProgressBar;
+    trBar->setObjectName(QStringLiteral("offlineTranslationProgressBar"));
+    trBar->setRange(0, 100);
+    trBar->setTextVisible(false);
+    trBar->setFixedHeight(6);
+    auto* trStage = label({}, "secondary");
+    trStage->setObjectName(QStringLiteral("offlineTranslationProgressText"));
+    trProgressLayout->addWidget(trBar);
+    trProgressLayout->addWidget(trStage);
+    trProgressRow->hide();
+    offlineLayout->addWidget(trProgressRow);
+
+    features.addWidget(offlineCard);
+
+    const auto trBusy = std::make_shared<bool>(false);
+    const auto refreshOfflineCard = [packCombo, packStatus, packAction, installedSummary, trProgressRow, trBusy] {
+        const QString packId = packCombo->currentData().toString();
+        QString sizeHint;
+        for (const auto& info : OfflineTranslation::packs()) {
+            if (info.id == packId) {
+                sizeHint = info.sizeHint;
+                break;
+            }
+        }
+        const bool supported = OfflineTranslation::isPlatformSupported();
+        const bool installed = OfflineTranslation::isPackInstalled(packId);
+        const bool busy = *trBusy;
+
+        packCombo->setEnabled(!busy);
+        trProgressRow->setVisible(busy);
+        if (!supported) {
+            packStatus->setText(QStringLiteral("当前架构暂不支持"));
+            packStatus->setProperty("statusTone", QStringLiteral("error"));
+            packAction->setText(QStringLiteral("不可用"));
+            packAction->setProperty("buttonVariant", QStringLiteral("outline"));
+            packAction->setEnabled(false);
+        } else if (busy) {
+            packStatus->setText(QStringLiteral("正在下载…"));
+            packStatus->setProperty("statusTone", QString{});
+            packAction->setText(QStringLiteral("取消"));
+            packAction->setProperty("buttonVariant", QStringLiteral("outline"));
+            packAction->setEnabled(true);
+        } else if (installed) {
+            packStatus->setText(QStringLiteral("已安装 · %1").arg(sizeHint));
+            packStatus->setProperty("statusTone", QStringLiteral("ok"));
+            packAction->setText(QStringLiteral("卸载"));
+            packAction->setProperty("buttonVariant", QStringLiteral("outline"));
+            packAction->setEnabled(true);
+        } else {
+            packStatus->setText(QStringLiteral("%1 · 未下载").arg(sizeHint));
+            packStatus->setProperty("statusTone", QString{});
+            packAction->setText(QStringLiteral("下载"));
+            packAction->setProperty("buttonVariant", QStringLiteral("primary"));
+            packAction->setEnabled(true);
+        }
+        packStatus->style()->unpolish(packStatus);
+        packStatus->style()->polish(packStatus);
+        packAction->style()->unpolish(packAction);
+        packAction->style()->polish(packAction);
+
+        const auto installedIds = OfflineTranslation::installedPacks();
+        if (installedIds.isEmpty()) {
+            installedSummary->hide();
+        } else {
+            QStringList names;
+            for (const auto& id : installedIds) names.append(OfflineTranslation::packName(id));
+            installedSummary->setText(QStringLiteral("已安装语言包：%1").arg(names.join(QStringLiteral(" · "))));
+            installedSummary->show();
+        }
+    };
+
+    connect(packCombo, &QComboBox::currentIndexChanged, this, refreshOfflineCard);
+    connect(packAction, &QPushButton::clicked, this, [this, packCombo, trBar, trStage, trBusy, refreshOfflineCard] {
+        if (*trBusy) {
+            if (offlineTranslationCancel_) offlineTranslationCancel_->store(true);
+            return;
+        }
+        const QString packId = packCombo->currentData().toString();
+        const QString name = OfflineTranslation::packName(packId);
+        if (OfflineTranslation::isPackInstalled(packId)) {
+            const bool removed = OfflineTranslation::uninstallPack(packId);
+            refreshOfflineCard();
+            showMessage(removed
+                ? QStringLiteral("已卸载离线翻译语言包（%1）。").arg(name)
+                : QStringLiteral("卸载离线翻译语言包（%1）失败，请检查文件权限或稍后重试。").arg(name));
+            return;
+        }
+        *trBusy = true;
+        offlineTranslationCancel_ = std::make_shared<std::atomic<bool>>(false);
+        const auto cancel = offlineTranslationCancel_;
+        const auto alive = alive_;
+        const QPointer<QProgressBar> barGuard(trBar);
+        const QPointer<QLabel> stageGuard(trStage);
+        trBar->setValue(0);
+        trStage->setText(QStringLiteral("准备下载 %1…").arg(name));
+        refreshOfflineCard();
+
+        offlineTranslationWatcher_.disconnect(this);
+        connect(&offlineTranslationWatcher_, &QFutureWatcher<std::pair<bool, QString>>::finished, this,
+            [this, name, trBusy, refreshOfflineCard] {
+                const auto [ok, error] = offlineTranslationWatcher_.result();
+                *trBusy = false;
+                refreshOfflineCard();
+                if (ok) {
+                    showMessage(QStringLiteral("离线翻译语言包（%1）已安装，可在上方「翻译服务」选择「离线翻译」使用。").arg(name));
+                } else if (!error.isEmpty()) {
+                    showMessage(error);
+                }
+            });
+        offlineTranslationWatcher_.setFuture(QtConcurrent::run([packId, cancel, alive, barGuard, stageGuard] {
+            QString error;
+            const bool ok = OfflineTranslation::installPackSync(
+                packId,
+                *cancel,
+                [cancel, alive, barGuard, stageGuard](const OfflineTranslationProgress& progress) {
+                    if (cancel->load() || !alive->load()) return;
+                    auto* app = QCoreApplication::instance();
+                    if (!app) return;
+                    const int pct = qBound(0, qRound(progress.fraction * 100.0), 100);
+                    const QString text = progress.stage;
+                    QMetaObject::invokeMethod(app, [barGuard, stageGuard, pct, text] {
+                        if (barGuard) barGuard->setValue(pct);
+                        if (stageGuard) stageGuard->setText(text);
+                    }, Qt::QueuedConnection);
+                },
+                &error);
+            return std::pair{ok, error};
+        }));
+    });
+
+    const auto prevRefresh = refreshOfflineModelCards_;
+    refreshOfflineModelCards_ = [prevRefresh, refreshOfflineCard] {
+        if (prevRefresh) prevRefresh();
+        refreshOfflineCard();
+    };
+    refreshOfflineCard();
+}
+
+void SettingsWindow::buildOfflineModelStorage(QVBoxLayout& page)
+{
+    page.addSpacing(8);
+    page.addWidget(label(QStringLiteral("离线模型存储"), "secondary"));
+
+    auto* card = new QFrame;
+    card->setObjectName(QStringLiteral("settingsOption"));
+    auto* layout = new QVBoxLayout(card);
+    layout->setContentsMargins(16, 14, 16, 14);
+    layout->setSpacing(8);
+
+    auto* topRow = new QHBoxLayout;
+    topRow->setSpacing(8);
+    auto* textCol = new QVBoxLayout;
+    textCol->setContentsMargins(0, 0, 0, 0);
+    textCol->setSpacing(3);
+    textCol->addWidget(label(QStringLiteral("模型存储目录"), "featureFieldLabel"));
+    auto* summary = label(ModelManager::directory(), "secondary");
+    summary->setObjectName(QStringLiteral("pluginDirectoryLabel"));
+    summary->setWordWrap(true);
+    textCol->addWidget(summary);
+    topRow->addLayout(textCol, 1);
+
+    auto* chooseDir = new QPushButton(QStringLiteral("更改目录"));
+    chooseDir->setObjectName(QStringLiteral("choosePluginDirectory"));
+    chooseDir->setProperty("buttonVariant", QStringLiteral("outline"));
+    chooseDir->setMinimumHeight(30);
+    auto* openDir = new QPushButton(QStringLiteral("打开目录"));
+    openDir->setObjectName(QStringLiteral("openPluginDirectory"));
+    openDir->setProperty("buttonVariant", QStringLiteral("outline"));
+    openDir->setMinimumHeight(30);
+    topRow->addWidget(chooseDir, 0, Qt::AlignVCenter);
+    topRow->addWidget(openDir, 0, Qt::AlignVCenter);
+    layout->addLayout(topRow);
+
+    const auto formatBadges = [] {
+        const auto langs = ModelManager::installedTesseractLanguages();
+        return langs.isEmpty()
+            ? QStringLiteral("用于存放本地离线文字识别与离线翻译模型包（当前尚未检测到额外语言包）")
+            : QStringLiteral("已检测本地语言包：%1").arg(langs.join(QStringLiteral(" · ")));
+    };
+    auto* langBadge = label(formatBadges(), "secondary");
+    langBadge->setObjectName(QStringLiteral("tesseractModelBadges"));
+    langBadge->setWordWrap(true);
+    layout->addWidget(langBadge);
+    page.addWidget(card);
+
+    connect(chooseDir, &QPushButton::clicked, this, [this, chooseDir, summary, langBadge, formatBadges] {
+        if (modelMigrationWatcher_.isRunning()) return;
+        const QString picked = QFileDialog::getExistingDirectory(this, QStringLiteral("选择离线模型存储目录"), ModelManager::directory());
+        if (picked.isEmpty()) return;
+        chooseDir->setEnabled(false);
+        showMessage(QStringLiteral("正在迁移离线模型目录，请稍候…"));
+        modelMigrationWatcher_.disconnect(this);
+        connect(&modelMigrationWatcher_, &QFutureWatcher<std::pair<bool, QString>>::finished, this,
+                [this, chooseDir, summary, langBadge, formatBadges] {
+                    chooseDir->setEnabled(true);
+                    const auto [ok, error] = modelMigrationWatcher_.result();
+                    if (ok) {
+                        summary->setText(ModelManager::directory());
+                        langBadge->setText(formatBadges());
+                        if (refreshOfflineModelCards_) refreshOfflineModelCards_();
+                        refreshOcrEngines();
+                        showMessage(QStringLiteral("已更新离线模型存储目录。"));
+                    } else {
+                        showMessage(error);
+                    }
+                });
+        modelMigrationWatcher_.setFuture(QtConcurrent::run([picked] {
+            QString error;
+            const bool ok = ModelManager::migrateDirectory(picked, &error);
+            return std::pair{ok, error};
+        }));
+    });
+    connect(openDir, &QPushButton::clicked, this, [] {
+        const QString dir = ModelManager::directory();
+        QDir().mkpath(dir);
+        QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
+    });
 }
 
 void SettingsWindow::buildFileOutput(QVBoxLayout& page, ThemeManager& themes)
@@ -543,6 +1105,8 @@ void SettingsWindow::buildFileOutput(QVBoxLayout& page, ThemeManager& themes)
     screenshotRadius_->setRange(0, 32);
     screenshotRadius_->setSuffix(QStringLiteral(" px"));
     addRow(page, QStringLiteral("截图导出圆角"), screenshotRadius_);
+    addRow(page, QStringLiteral("截图导出阴影"),
+           preferenceToggle(themes, "screenshotExportShadow", &CapturePreferences::screenshotExportShadow));
     page.addStretch();
 }
 

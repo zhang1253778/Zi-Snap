@@ -1,4 +1,5 @@
 #include "update_checker.h"
+#include "http_url.h"
 
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -9,9 +10,12 @@
 #include <QPointer>
 #include <QRegularExpression>
 
+#include <memory>
 #include <utility>
 
 namespace {
+
+constexpr qint64 kMaxReleasePayloadBytes = 512 * 1024;
 
 QList<int> parseVersionParts(QString raw)
 {
@@ -28,6 +32,16 @@ QList<int> parseVersionParts(QString raw)
     }
     while (parts.size() < 3) parts.append(0);
     return parts;
+}
+
+bool isAllowedEndpoint(const QUrl& url)
+{
+    const auto safe = safeHttpUrl(url.toString());
+    if (!safe.isValid()) return false;
+    const QString scheme = safe.scheme().toLower();
+    if (scheme == QLatin1String("https")) return true;
+    const QString host = safe.host().toLower();
+    return host == QLatin1String("127.0.0.1") || host == QLatin1String("localhost") || host == QLatin1String("::1");
 }
 
 } // namespace
@@ -50,6 +64,17 @@ QUrl UpdateChecker::defaultEndpoint()
 QUrl UpdateChecker::releasesPageUrl()
 {
     return QUrl(QStringLiteral("https://github.com/zhang1253778/Zi-Snap/releases"));
+}
+
+bool UpdateChecker::isSafeReleaseUrl(const QUrl& url)
+{
+    const auto safe = safeHttpUrl(url.toString());
+    if (!safe.isValid()) return false;
+    if (safe.scheme().compare(QLatin1String("https"), Qt::CaseInsensitive) != 0) return false;
+    if (safe.host().compare(QLatin1String("github.com"), Qt::CaseInsensitive) != 0) return false;
+    const QString path = safe.path();
+    return path.startsWith(QStringLiteral("/zhang1253778/Zi-Snap/"), Qt::CaseInsensitive)
+        || path.compare(QStringLiteral("/zhang1253778/Zi-Snap"), Qt::CaseInsensitive) == 0;
 }
 
 bool UpdateChecker::isNewerVersion(const QString& current, const QString& remote)
@@ -81,11 +106,13 @@ UpdateChecker::ReleaseInfo UpdateChecker::parseReleaseJson(const QByteArray& pay
     }
     QString cleanVersion = tag;
     if (cleanVersion.startsWith(u'v', Qt::CaseInsensitive)) cleanVersion.remove(0, 1);
-    const QString url = obj.value(QStringLiteral("html_url")).toString().trimmed();
+    const QString rawUrl = obj.value(QStringLiteral("html_url")).toString().trimmed();
+    const QUrl parsedUrl(rawUrl);
+    const QString safeUrl = isSafeReleaseUrl(parsedUrl) ? parsedUrl.toString() : releasesPageUrl().toString();
     const QString notes = obj.value(QStringLiteral("body")).toString().trimmed();
     return {
         .version = cleanVersion,
-        .url = url.isEmpty() ? releasesPageUrl().toString() : url,
+        .url = safeUrl,
         .notes = notes,
         .hasUpdate = isNewerVersion(currentVersion, cleanVersion),
     };
@@ -93,25 +120,52 @@ UpdateChecker::ReleaseInfo UpdateChecker::parseReleaseJson(const QByteArray& pay
 
 void UpdateChecker::checkLatest(const QString& currentVersion, Completed completed, const QUrl& endpoint)
 {
+    if (!isAllowedEndpoint(endpoint)) {
+        if (completed) completed({.error = QStringLiteral("拒绝访问不安全的更新地址。")});
+        return;
+    }
+
     QNetworkRequest request(endpoint);
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    request.setMaximumRedirectsAllowed(5);
     request.setRawHeader("Accept", "application/vnd.github+json");
     request.setRawHeader("User-Agent", "Zi-Snap");
     request.setTransferTimeout(10000);
 
     QPointer<UpdateChecker> guard(this);
     auto* reply = network_->get(request);
-    connect(reply, &QNetworkReply::finished, this, [guard, reply, currentVersion, completed = std::move(completed)]() mutable {
+    auto body = std::make_shared<QByteArray>();
+    auto oversized = std::make_shared<bool>(false);
+    connect(reply, &QNetworkReply::readyRead, this, [reply, body, oversized] {
+        if (*oversized) return;
+        const QByteArray chunk = reply->readAll();
+        if (body->size() + chunk.size() > kMaxReleasePayloadBytes) {
+            *oversized = true;
+            reply->abort();
+            return;
+        }
+        body->append(chunk);
+    });
+    connect(reply, &QNetworkReply::finished, this, [guard, reply, body, oversized, currentVersion, completed = std::move(completed)]() mutable {
         const auto status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const auto netError = reply->error();
-        const QByteArray body = reply->readAll();
+        if (!*oversized) {
+            const QByteArray tail = reply->readAll();
+            if (body->size() + tail.size() > kMaxReleasePayloadBytes) *oversized = true;
+            else body->append(tail);
+        }
         reply->deleteLater();
         if (!guard || !completed) return;
+        if (*oversized) {
+            completed({.error = QStringLiteral("更新响应体积异常，请稍后重试或手动打开发布页。")});
+            return;
+        }
         if (netError != QNetworkReply::NoError) {
             completed({.error = status == 404
                 ? QStringLiteral("仓库暂无正式 Release 发布。")
                 : QStringLiteral("无法连接更新服务，请稍后重试或手动打开发布页。")});
             return;
         }
-        completed(parseReleaseJson(body, currentVersion));
+        completed(parseReleaseJson(*body, currentVersion));
     });
 }

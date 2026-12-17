@@ -1,5 +1,13 @@
 cmake_minimum_required(VERSION 3.25)
-project(ZiSnap VERSION 0.1.0 LANGUAGES C CXX)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" _zisnap_default_version)
+string(STRIP "${_zisnap_default_version}" _zisnap_default_version)
+set(ZISNAP_VERSION_OVERRIDE "" CACHE STRING "Override semantic version (e.g. from CI release tag)")
+if(ZISNAP_VERSION_OVERRIDE)
+    set(_zisnap_project_version "${ZISNAP_VERSION_OVERRIDE}")
+else()
+    set(_zisnap_project_version "${_zisnap_default_version}")
+endif()
+project(ZiSnap VERSION ${_zisnap_project_version} LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -8,6 +16,7 @@ find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Concurrent Network)
 include(CTest)
 include(GNUInstallDirs)
 option(ZISNAP_DEPLOY_RUNTIME "Package the Qt runtime with ZiSnap" OFF)
+option(ZISNAP_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 
 add_library(zisnap_cgif STATIC
     third_party/cgif/cgif.c
@@ -33,7 +42,7 @@ add_library(zisnap_cld2 STATIC
     third_party/cld2/internal/compact_lang_det.cc
     third_party/cld2/internal/compact_lang_det_hint_code.cc
     third_party/cld2/internal/compact_lang_det_impl.cc
-    third_party/cld2/internal/debug.cc
+    third_party/cld2/internal/debug_empty.cc
     third_party/cld2/internal/fixunicodevalue.cc
     third_party/cld2/internal/generated_entities.cc
     third_party/cld2/internal/generated_language.cc
@@ -67,10 +76,12 @@ add_library(zisnap_core STATIC
     src/core/capture/capture_selection.cpp
     src/core/capture/capture_session_controller.cpp
     src/core/capture/long_image.cpp
+    src/core/config/app_logger.cpp
     src/core/config/capture_history.cpp
     src/core/config/capture_output.cpp
     src/core/config/capture_preferences.cpp
     src/core/config/clipboard_history.cpp
+    src/core/config/single_instance_guard.cpp
     src/core/imaging/collage_document.cpp
     src/core/imaging/coordinate_mapper.cpp
     src/core/imaging/document_merge.cpp
@@ -82,6 +93,10 @@ add_library(zisnap_core STATIC
     src/core/imaging/image_io.cpp
     src/core/text/model_manager.cpp
     src/core/text/ocr_service.cpp
+    src/core/text/offline_model_downloader.cpp
+    src/core/text/offline_translation.cpp
+    src/core/text/ppocr_engine.cpp
+    src/core/text/safe_archive.cpp
     src/core/text/text_ocr_tesseract.cpp
     src/core/text/translation_service.cpp
     src/core/text/update_checker.cpp
@@ -89,6 +104,9 @@ add_library(zisnap_core STATIC
 )
 target_include_directories(zisnap_core PUBLIC src/core PRIVATE src/internal)
 target_link_libraries(zisnap_core PUBLIC Qt6::Core Qt6::Gui PRIVATE Qt6::Concurrent Qt6::Network zisnap_cgif zisnap_quirc zisnap_cld2)
+if(WIN32)
+    target_link_libraries(zisnap_core PRIVATE ole32)
+endif()
 set_target_properties(zisnap_core PROPERTIES AUTOMOC ON)
 
 add_library(zisnap_platform STATIC
@@ -111,9 +129,9 @@ add_library(zisnap_ui STATIC
     src/ui/overlay/region_overlay.cpp
     src/ui/overlay/region_overlay_hud.cpp
     src/ui/overlay/region_overlay_tools.cpp
+    src/ui/settings/settings_about_page.cpp
     src/ui/settings/settings_appearance_page.cpp
     src/ui/settings/settings_features_page.cpp
-    src/ui/settings/settings_plugins_about_pages.cpp
     src/ui/settings/settings_shortcuts_page.cpp
     src/ui/settings/settings_window.cpp
     src/ui/text/text_tools.cpp
@@ -161,7 +179,13 @@ target_link_libraries(ZiSnap PRIVATE zisnap_ui zisnap_platform zisnap_core)
 foreach(target IN ITEMS zisnap_core zisnap_platform zisnap_ui ZiSnap)
     target_compile_features(${target} PRIVATE cxx_std_20)
     if(MSVC)
-        target_compile_options(${target} PRIVATE /utf-8)
+        target_compile_options(${target} PRIVATE /utf-8 /W4 /wd4100 /wd4127)
+    else()
+        target_compile_options(${target} PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
+        if(ZISNAP_ENABLE_SANITIZERS)
+            target_compile_options(${target} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+            target_link_options(${target} PRIVATE -fsanitize=address,undefined)
+        endif()
     endif()
 endforeach()
 
@@ -224,6 +248,11 @@ if(APPLE)
         )
     endif()
 elseif(WIN32)
+    configure_file(src/app/zisnap.rc.in "${CMAKE_CURRENT_BINARY_DIR}/zisnap.rc" @ONLY)
+    target_sources(ZiSnap PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/zisnap.rc")
+    if(MSVC)
+        target_sources(ZiSnap PRIVATE src/app/zisnap.manifest)
+    endif()
     target_sources(zisnap_platform PRIVATE src/platform/application_menu_qt.cpp
         src/platform/windows/screen_capture_windows.cpp src/platform/text_ocr.cpp src/platform/translation_key.cpp)
     target_link_libraries(zisnap_platform PRIVATE Qt6::Widgets dwmapi user32 ole32 uiautomationcore advapi32)

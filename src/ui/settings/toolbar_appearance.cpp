@@ -284,11 +284,8 @@ void ToolbarAppearance::setItems(const Layout& items, CaptureToolbar::Kind kind)
 
     const QString previewTitle = CaptureToolbar::kindName(kind) + QStringLiteral("预览");
     previewDialog_->setWindowTitle(previewTitle);
-    while (auto* row = preview_->takeAt(0)) {
-        delete row->widget();
-        delete row;
-    }
     auto& bar = *preview_->parentWidget();
+    UiHelpers::clearLayout(&bar);
     bar.setAccessibleName(previewTitle);
     for (const auto id : items_) {
         QWidget* widget = id == Item::Divider ? static_cast<QWidget*>(CaptureToolbarWidgets::divider(bar))

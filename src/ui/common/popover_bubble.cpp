@@ -1,5 +1,6 @@
 #include "popover_bubble.h"
 
+#include "common/ui_helpers.h"
 #include "theme/theme_manager.h"
 
 #include <QPainter>
@@ -45,19 +46,15 @@ PopoverBubble::Placement PopoverBubble::computePlacement(const QRect& workArea, 
 }
 
 PopoverBubble::PopoverBubble(QWidget* parent, bool topLevelPopup, Surface surface)
-    : QFrame(parent, topLevelPopup
-                 ? (Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint)
-                 : Qt::Widget),
+    : QFrame(parent),
       content_(new QWidget(this)),
       surface_(surface)
 {
     setFrameShape(QFrame::NoFrame);
-    setAttribute(Qt::WA_TranslucentBackground);
     if (topLevelPopup) {
-        setAttribute(Qt::WA_ShowWithoutActivating);
-#ifdef Q_OS_MACOS
-        setAttribute(Qt::WA_MacAlwaysShowToolWindow);
-#endif
+        UiHelpers::configureFloatingToolWindow(*this, true);
+    } else {
+        setAttribute(Qt::WA_TranslucentBackground);
     }
     auto* outer = new QVBoxLayout(this);
     outer->setSpacing(0);
@@ -69,25 +66,10 @@ PopoverBubble::PopoverBubble(QWidget* parent, bool topLevelPopup, Surface surfac
     }
 }
 
-void PopoverBubble::setSurface(Surface surface)
-{
-    if (surface_ == surface) return;
-    surface_ = surface;
-    update();
-}
-
 void PopoverBubble::setBorderless(bool borderless)
 {
     if (borderless_ == borderless) return;
     borderless_ = borderless;
-    update();
-}
-
-void PopoverBubble::setCaretVisible(bool visible)
-{
-    if (caretVisible_ == visible) return;
-    caretVisible_ = visible;
-    updateContentMargins();
     update();
 }
 

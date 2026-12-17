@@ -7,10 +7,13 @@
 #include <QCoreApplication>
 #include <QFile>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QIcon>
 #include <QImage>
 #include <QMenu>
+#include <QPointer>
 #include <QTimer>
+#include <QWidget>
 
 #include <utility>
 
@@ -79,6 +82,7 @@ ApplicationMenu::ApplicationMenu(const QIcon& icon, const std::function<void(QMe
     QTimer::singleShot(0, &native_->reopenContext, [native = native_.get()] { native->installReopenHandler(); });
 
     native_->item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
+    native_->item.visible = YES;
     NSStatusBarButton* button = native_->item.button;
     if (!button) return;
 
@@ -116,6 +120,63 @@ bool ApplicationMenu::isAvailable() const
 }
 
 bool ApplicationMenu::showSettingsAtStartup() const { return true; }
+
+void ApplicationMenu::setDockIconVisible(bool visible)
+{
+    if (QGuiApplication::platformName() != QLatin1String("cocoa") || !NSApp) return;
+    const NSApplicationActivationPolicy target = visible
+        ? NSApplicationActivationPolicyRegular
+        : NSApplicationActivationPolicyAccessory;
+    if (NSApp.activationPolicy != target) {
+        [NSApp setActivationPolicy:target];
+    }
+    if (native_->item && !native_->item.visible) {
+        native_->item.visible = YES;
+    }
+}
+
+void ApplicationMenu::activateApplication()
+{
+    if (QGuiApplication::platformName() != QLatin1String("cocoa") || !NSApp) return;
+    const auto activate = ^{
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        [NSRunningApplication.currentApplication activateWithOptions:NSApplicationActivateIgnoringOtherApps];
+#pragma clang diagnostic pop
+    };
+    activate();
+    dispatch_async(dispatch_get_main_queue(), activate);
+}
+
+void ApplicationMenu::bringWindowToFront(QWidget& window)
+{
+    if (window.isMinimized()) window.showNormal();
+    else if (!window.isVisible()) window.show();
+    window.raise();
+    window.activateWindow();
+    if (QGuiApplication::platformName() != QLatin1String("cocoa") || !NSApp) return;
+
+    const auto activateNative = [target = QPointer<QWidget>(&window)]() {
+        if (!NSApp || !target || target->isHidden() || !target->testAttribute(Qt::WA_WState_Created)) return;
+        NSView* view = (__bridge NSView*)reinterpret_cast<void*>(target->winId());
+        NSWindow* nsWindow = view.window;
+        if (nsWindow) {
+            if (nsWindow.isMiniaturized) [nsWindow deminiaturize:nil];
+            [nsWindow makeKeyAndOrderFront:nil];
+        }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        [NSRunningApplication.currentApplication activateWithOptions:NSApplicationActivateIgnoringOtherApps];
+#pragma clang diagnostic pop
+        if (nsWindow) {
+            [nsWindow makeKeyAndOrderFront:nil];
+        }
+    };
+    activateNative();
+    dispatch_async(dispatch_get_main_queue(), ^{
+        activateNative();
+    });
+}
 
 void configureBundlePluginPath()
 {

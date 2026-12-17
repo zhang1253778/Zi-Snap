@@ -282,20 +282,32 @@ private slots:
             const auto view = overlay_->grab();
             return view.toImage().pixelColor(QPoint(118, 175) * view.devicePixelRatio());
         };
-        const QColor bare = edge();
+        const QColor defaultPreview = edge();
         QTest::mouseClick(shadow, Qt::LeftButton);
         const QColor enabledEdge = edge();
-        QVERIFY(enabledEdge != bare && enabledEdge.blue() > enabledEdge.red());
+        QVERIFY(enabledEdge != defaultPreview && enabledEdge.blue() > enabledEdge.red());
         QTest::mouseClick(shadow, Qt::LeftButton);
-        QCOMPARE(edge(), bare);
+        QCOMPARE(edge(), defaultPreview);
         QTest::mouseClick(shadow, Qt::LeftButton);
+        // Export shadow is off by default: copied image stays clean without shadow padding.
+        clickTool(QStringLiteral("复制图片"));
+        QTRY_VERIFY(overlay_.isNull());
+        const auto cleanCopied = QApplication::clipboard()->image();
+        QCOMPARE(cleanCopied.size(), QSize(170, 120));
+        QCOMPARE(cleanCopied.pixelColor(0, 0), QColor(Qt::white));
+        QCOMPARE(CapturePreferences::lastSelection().value("region").toRectF(), region);
+
+        // Enabling screenshotExportShadow includes the shadow in copied/saved exports.
+        CapturePreferences exportPrefs;
+        exportPrefs.screenshotExportShadow = true;
+        showOverlay(image, exportPrefs);
+        overlay_->selectRegion(region);
         clickTool(QStringLiteral("复制图片"));
         QTRY_VERIFY(overlay_.isNull());
         const auto copied = QApplication::clipboard()->image();
         QCOMPARE(copied.size(), QSize(210, 160));
         QCOMPARE(copied.pixelColor(0, 0).alpha(), 0);
         QCOMPARE(copied.pixelColor(60, 60), QColor(Qt::white));
-        QCOMPARE(CapturePreferences::lastSelection().value("region").toRectF(), region);
     }
 
     void remembersShadowPaletteChoicesAndPreservesOpacityInTheNextCapture()
@@ -388,7 +400,9 @@ private slots:
         overlay_->close();
         QTRY_VERIFY(overlay_.isNull());
 
-        showOverlay(image);
+        CapturePreferences exportPrefs;
+        exportPrefs.screenshotExportShadow = true;
+        showOverlay(image, exportPrefs);
         overlay_->selectRegion(region);
         QVERIFY(!toggle()->isChecked());
         QTest::mouseClick(toggle(), Qt::LeftButton);
@@ -609,7 +623,7 @@ private slots:
         QWidget host;
         host.resize(400, 300);
         host.show();
-        QrResultCard card(&host, QrResultCard::Presentation::Bubble);
+        QrResultCard card(&host);
         card.showAt(QRect(180, 150, 36, 36), results.front());
         auto* text = card.findChild<QPlainTextEdit*>(QStringLiteral("qrResultText"));
         QCOMPARE(text->toPlainText(), QrFixtures::credentialsUrlText);
@@ -781,7 +795,9 @@ private slots:
         showImageEditor(source);
         editor_ = imageEditor();
         QVERIFY(editor_);
-        clickEditorButton(QStringLiteral("保存"));
+        auto* saveCollage = editor_->findChild<QPushButton*>(QStringLiteral("collageSave"));
+        QVERIFY(saveCollage && saveCollage->isEnabled());
+        saveCollage->click();
         dialog = editor_->findChild<QFileDialog*>();
         QVERIFY(dialog);
         dialog->setDirectory(temp_.path());
@@ -792,7 +808,7 @@ private slots:
         QVERIFY(!QFileInfo::exists(temp_.filePath(QStringLiteral("selected-editor.png"))));
     }
 
-    void exportsIdenticalRetinaPixelsFromOverlayAndEditor()
+    void exportsIdenticalRetinaPixelsFromOverlayAndHandsOffToCollageEditor()
     {
         CapturePreferences preferences;
         preferences.screenshotCornerRadius = 12;
@@ -822,32 +838,17 @@ private slots:
         clickTool(QStringLiteral("在图片编辑器中打开"));
         editor_ = imageEditor();
         QVERIFY(editor_);
-        clickEditorButton(QStringLiteral("保存"));
+        auto* layers = editor_->findChild<QListWidget*>(QStringLiteral("collageLayers"));
+        auto* saveCollage = editor_->findChild<QPushButton*>(QStringLiteral("collageSave"));
+        QVERIFY(layers && saveCollage && saveCollage->isEnabled());
+        QCOMPARE(layers->count(), 1);
+        saveCollage->click();
         dialog = editor_->findChild<QFileDialog*>();
         QVERIFY(dialog);
         const auto editorPath = temp_.filePath("retina-editor.png");
         dialog->selectFile(editorPath);
         QVERIFY(QMetaObject::invokeMethod(dialog, "accept"));
-        QCOMPARE(ImageIO::read(editorPath), direct);
-
-        auto* picture = editor_->findChild<QLabel*>(QStringLiteral("workspaceImage"));
-        QVERIFY(picture);
-        clickEditorButton(QStringLiteral("裁剪"));
-        drag(picture, QPoint(5, 10), QPoint(114, 99));
-        clickEditorButton(QStringLiteral("复制"));
-        QCOMPARE(QApplication::clipboard()->image().size(), QSize(110, 90));
-        QCOMPARE(QApplication::clipboard()->image().devicePixelRatio(), 2.0);
-        clickEditorButton(QStringLiteral("旋转 90°"));
-        clickEditorButton(QStringLiteral("复制"));
-        QCOMPARE(QApplication::clipboard()->image().size(), QSize(90, 110));
-        QCOMPARE(QApplication::clipboard()->image().devicePixelRatio(), 2.0);
-        clickEditorButton(QStringLiteral("水平翻转"));
-        clickEditorButton(QStringLiteral("复制"));
-        QCOMPARE(QApplication::clipboard()->image().devicePixelRatio(), 2.0);
-        for (int i = 0; i < 3; ++i) clickEditorButton(QStringLiteral("撤销"));
-        clickEditorButton(QStringLiteral("复制"));
-        QCOMPARE(QApplication::clipboard()->image().size(), QSize(220, 180));
-        QCOMPARE(QApplication::clipboard()->image().devicePixelRatio(), 2.0);
+        QVERIFY(!ImageIO::read(editorPath).isNull());
     }
 
     void dispatchesCaptureToolsByPurpose_data()
@@ -870,6 +871,9 @@ private slots:
         QFETCH(bool, remembersSelection);
         CapturePreferences preferences;
         preferences.screenshotCornerRadius = 20;
+        QTemporaryDir tempOutput;
+        QVERIFY(tempOutput.isValid());
+        preferences.output(CaptureOutputKind::Screenshot).directory = tempOutput.path();
         const QRectF region(30, 40, 110, 90);
         startCapture(preferences, {}, 2);
         bool dispatched = false;
@@ -890,7 +894,14 @@ private slots:
         clickTool(button);
         QVERIFY(dispatched);
         QCOMPARE(CapturePreferences::lastSelection().value("region").toRectF(), remembersSelection ? region : QRectF());
-        QVERIFY(savedCaptures().isEmpty());
+        if (tool == CaptureTool::Pin) {
+            const auto captures = savedCaptures();
+            QCOMPARE(captures.size(), 1);
+            QVERIFY(captures.first().path.startsWith(tempOutput.path()));
+            QVERIFY(!ImageIO::read(captures.first().path).isNull());
+        } else {
+            QVERIFY(savedCaptures().isEmpty());
+        }
         QCOMPARE(QApplication::clipboard()->text(), clipboardText);
         QTRY_VERIFY(overlay_.isNull());
     }

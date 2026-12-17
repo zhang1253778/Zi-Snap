@@ -30,6 +30,7 @@ public:
 
     static QUrl defaultEndpoint();
     static QUrl releasesPageUrl();
+    static bool isSafeReleaseUrl(const QUrl& url);
     static bool isNewerVersion(const QString& current, const QString& remote);
     static ReleaseInfo parseReleaseJson(const QByteArray& payload, const QString& currentVersion);
 

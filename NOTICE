@@ -24,7 +24,11 @@ This product is licensed under the Apache License, Version 2.0 — see the LICEN
    二维码识别库静态链接进 Zi-Snap。六个文件原样取自
    snowair-native-ref 的 Native/Src/quirc/ 源码快照。
 
-4) Qt 运行库及平台和图片格式插件随启用运行时部署的安装包分发。
+4) Qt 6 运行库及平台/图片格式插件 — https://www.qt.io/
+   Licensed under the GNU Lesser General Public License v3.0 (LGPL-3.0).
+   https://www.gnu.org/licenses/lgpl-3.0.html
+   以动态链接库形式随启用运行时部署的安装包分发，用户可按 LGPL-3.0 条款
+   自行替换兼容版本的 Qt 6 动态库；对应版本源码可从 Qt 官方仓库获取。
 
 5) PDF/PPTX 写入器和合并文档页面合成移植自 SnowAir（Apache-2.0），
    来源为 snowair-native-ref 的 Native/Src/Export/PdfWriter.cpp、
@@ -33,7 +37,36 @@ This product is licensed under the Apache License, Version 2.0 — see the LICEN
 6) Compact Language Detector 2 — https://github.com/CLD2Owners/cld2
    Copyright 2013 Google Inc. All Rights Reserved.
    Apache-2.0，源码版本 b56fa78a2fe44ac2851bae5bf4f4693a0644da7b。
-   使用上游标准模型与静态库源码。Zi-Snap 保持字节内容，改写两处窄化初始化以适配现代编译器。
+   使用上游标准模型与静态库源码。Zi-Snap 保持字节内容，改写两处窄化初始化以适配现代编译器，
+   并使用空桩 debug_empty.cc 替代调试输出实现。
+
+7) lw.PPOCR.C C ABI 头文件（src/internal/lw_infer.h）
+   https://github.com/lxw112190/lw.PPOCR.C
+   Copyright (c) lw.PPOCR.C contributors
+   Licensed under the MIT License.
+
+================================================================================
+按需下载的可选离线组件 / Optional On-Demand Offline Components
+================================================================================
+
+以下组件未打入基础安装包，由用户在「功能设置 → 识别与翻译」主动触发下载后使用：
+
+1) lw.PPOCR.C 预编译推理运行库（v1.2.0）
+   https://github.com/lxw112190/lw.PPOCR.C
+   Copyright (c) lw.PPOCR.C contributors
+   Licensed under the MIT License.
+
+2) PP-OCRv6 模型（DET / CLS / REC 与字典）
+   来自 PaddlePaddle / PaddleOCR
+   https://github.com/PaddlePaddle/PaddleOCR
+   Licensed under the Apache License, Version 2.0.
+
+3) Firefox Translations / Bergamot 离线翻译引擎与语言模型
+   - Bergamot 推理引擎与 Mozilla 语言模型：https://github.com/mozilla/translations
+     Licensed under the Mozilla Public License 2.0 (MPL-2.0).
+     https://www.mozilla.org/en-US/MPL/2.0/
+   - BergamotTranslatorSharp 原生运行库打包分发：https://www.nuget.org/packages/BergamotTranslatorSharp
+     Licensed under MIT / MPL-2.0.
 
 ================================================================================
 原项目沿革声明 / Upstream project attributions
@@ -50,17 +83,6 @@ This product is licensed under the Apache License, Version 2.0 — see the LICEN
    https://github.com/xland/Ling
    Copyright (c) 2025 liulun
    Licensed under the MIT License.
-
-3) lw.PPOCR.C
-   https://github.com/lxw112190/lw.PPOCR.C
-   Copyright (c) lw.PPOCR.C contributors
-   Licensed under the MIT License.
-   （SnowAir 的离线文字识别 PP-OCRv6 推理运行时）
-
-4) PP-OCRv6 模型（DET / CLS / REC 与字典）
-   来自 PaddlePaddle / PaddleOCR
-   https://github.com/PaddlePaddle/PaddleOCR
-   Licensed under the Apache License, Version 2.0.
 
 原项目的其他组件（如 Yoga、zxing-cpp）分别遵循各自的开源许可协议，
 其版权归各自作者所有。

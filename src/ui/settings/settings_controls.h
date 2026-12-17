@@ -100,7 +100,6 @@ public:
     explicit SegmentedTabBar(TrackStyle trackStyle = TrackStyle::Canvas, QWidget* parent = nullptr);
 
     void setTabDropdown(int index, bool enabled);
-    bool tabHasDropdown(int index) const;
     QRectF indicatorRect() const { return pillRect_; }
 
 signals:

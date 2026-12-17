@@ -79,8 +79,10 @@ void visitScalarPreferences(Prefs& state, Defaults& defaults, Visitor&& visit)
     visit(Section::Output, QLatin1StringView("capture/copyAutomatically"), state.copyAutomatically, defaults.copyAutomatically);
     visit(Section::Output, QLatin1StringView("capture/recordHistory"), state.recordHistory, defaults.recordHistory);
     visit(Section::Output, QLatin1StringView("capture/cornerRadius"), state.screenshotCornerRadius, defaults.screenshotCornerRadius, 0, 32);
+    visit(Section::Output, QLatin1StringView("capture/exportShadow"), state.screenshotExportShadow, defaults.screenshotExportShadow);
     // Recognition
     visit(Section::Recognition, QLatin1StringView("ocr/reflow"), state.ocrReflow, defaults.ocrReflow);
+    visit(Section::Recognition, QLatin1StringView("ocr/ppOcrVariant"), state.ppOcrVariant, defaults.ppOcrVariant, 0, 1);
     visit(Section::Recognition, QLatin1StringView("translation/dictionaryMode"), state.dictionaryMode, defaults.dictionaryMode);
     visit(Section::Recognition, QLatin1StringView("translation/newSession"), state.quickTranslateNewSession, defaults.quickTranslateNewSession);
     // Other
@@ -178,6 +180,8 @@ void CapturePreferences::setLastSelection(const QScreen& screen, const QRectF& r
 
 CapturePreferences::ScreenshotShadow CapturePreferences::loadScreenshotShadow()
 {
+    auto& cache = preferencesCache();
+    const QMutexLocker lock(&cache.mutex);
     const auto stored = QSettings().value(screenshotShadowKey).toMap();
     const ScreenshotShadow defaults;
     constexpr int shadowSchemaVersion = 2;
@@ -188,24 +192,33 @@ CapturePreferences::ScreenshotShadow CapturePreferences::loadScreenshotShadow()
               stored.value(QStringLiteral("color"), defaults.color).value<QColor>(),
           }
         : defaults;
-    auto& cache = preferencesCache();
-    const QMutexLocker lock(&cache.mutex);
     cache.shadow = shadow;
     return shadow;
 }
 
 CapturePreferences::ScreenshotShadow CapturePreferences::currentScreenshotShadow()
 {
-    {
-        auto& cache = preferencesCache();
-        const QMutexLocker lock(&cache.mutex);
-        if (cache.shadow) return *cache.shadow;
-    }
-    return loadScreenshotShadow();
+    auto& cache = preferencesCache();
+    const QMutexLocker lock(&cache.mutex);
+    if (cache.shadow) return *cache.shadow;
+    const auto stored = QSettings().value(screenshotShadowKey).toMap();
+    const ScreenshotShadow defaults;
+    constexpr int shadowSchemaVersion = 2;
+    const bool migrated = stored.value(QStringLiteral("version")).toInt() >= shadowSchemaVersion;
+    const ScreenshotShadow shadow = migrated
+        ? ScreenshotShadow{
+              stored.value(QStringLiteral("enabled"), defaults.enabled).toBool(),
+              stored.value(QStringLiteral("color"), defaults.color).value<QColor>(),
+          }
+        : defaults;
+    cache.shadow = shadow;
+    return shadow;
 }
 
 void CapturePreferences::saveScreenshotShadow(const ScreenshotShadow& shadow)
 {
+    auto& cache = preferencesCache();
+    const QMutexLocker lock(&cache.mutex);
     QSettings settings;
     settings.setValue(screenshotShadowKey, QVariantMap{
         {QStringLiteral("version"), 2},
@@ -213,8 +226,6 @@ void CapturePreferences::saveScreenshotShadow(const ScreenshotShadow& shadow)
         {QStringLiteral("color"), shadow.color},
     });
     settings.sync();
-    auto& cache = preferencesCache();
-    const QMutexLocker lock(&cache.mutex);
     cache.shadow = shadow;
 }
 
@@ -248,12 +259,14 @@ void CapturePreferences::InitialToolDefaults::applyTo(AnnotationDocument& docume
 
 CapturePreferences CapturePreferences::load()
 {
+    auto& cache = preferencesCache();
+    const QMutexLocker lock(&cache.mutex);
     QSettings settings;
     CapturePreferences state;
     const CapturePreferences defaults;
     visitScalarPreferences(state, defaults, ScalarPreferenceLoader{settings});
     const int engine = settings.value(ocrEngineKey, int(state.ocrEngine)).toInt();
-    if (engine >= int(OcrEngine::Automatic) && engine <= int(OcrEngine::Tesseract)) {
+    if (engine >= int(OcrEngine::Automatic) && engine <= int(OcrEngine::PpOcr)) {
         state.ocrEngine = OcrEngine(engine);
     }
     const int alignment = settings.value(QStringLiteral("capture/toolbarAlignment"), int(state.toolbarAlignment)).toInt();
@@ -289,11 +302,7 @@ CapturePreferences CapturePreferences::load()
         state.theme = static_cast<Qt::ColorScheme>(theme);
     }
     for (const auto kind : CaptureOutput::kinds) state.output(kind) = readOutput(settings, kind);
-    {
-        auto& cache = preferencesCache();
-        const QMutexLocker lock(&cache.mutex);
-        cache.preferences = state;
-    }
+    cache.preferences = state;
     return state;
 }
 
@@ -354,48 +363,48 @@ bool CapturePreferences::atDefaults(Section section) const
 
 bool CapturePreferences::save() const
 {
-    QSettings settings;
-    visitScalarPreferences(*this, *this, ScalarPreferenceSaver{settings});
-    settings.setValue(ocrEngineKey, int(ocrEngine));
-    settings.setValue(QStringLiteral("capture/toolbarAlignment"), int(toolbarAlignment));
-    if (captureToolbar == CaptureToolbar::defaults()) {
-        settings.remove(toolbarLayoutKey);
-    } else {
-        settings.setValue(toolbarLayoutKey, CaptureToolbar::encode(captureToolbar));
-    }
-    for (int k = 1; k < int(CaptureToolbar::Kind::Count); ++k) {
-        const auto kindKey = QStringLiteral("appearance/toolbarLayout_%1").arg(k);
-        if (toolbarLayouts[k] == CaptureToolbar::defaults(CaptureToolbar::Kind(k))) {
-            settings.remove(kindKey);
-        } else {
-            settings.setValue(kindKey, CaptureToolbar::encode(toolbarLayouts[k]));
-        }
-    }
-    for (const auto& action : ActionRegistry::actions()) {
-        if (!action.supportsGlobalShortcut()) continue;
-        settings.setValue(action.shortcutKey, shortcuts[int(action.id)].toString(QKeySequence::PortableText));
-    }
-    const auto defaultOverlay = ActionRegistry::defaultOverlayShortcuts();
-    for (int i = 0; i < int(OverlayShortcut::Count); ++i) {
-        const auto key = ActionRegistry::overlayShortcutKey(OverlayShortcut(i));
-        if (overlayShortcuts[i] == defaultOverlay[i]) settings.remove(key);
-        else settings.setValue(key, overlayShortcuts[i].toString(QKeySequence::PortableText));
-    }
-    settings.setValue(QStringLiteral("appearance/theme"), int(theme));
     QList<CaptureOutputKind> updatedRetention;
-    for (const auto kind : CaptureOutput::kinds) {
-        const auto& value = output(kind);
-        if (readOutput(settings, kind).retentionDays != value.retentionDays) updatedRetention.append(kind);
-        const auto key = outputKey(kind);
-        settings.setValue(key + QStringLiteral("directory"), value.directory);
-        settings.setValue(key + QStringLiteral("nameTemplate"), value.nameTemplate);
-        settings.setValue(key + QStringLiteral("retentionDays"), value.retentionDays);
-    }
-    settings.sync();
-    if (settings.status() != QSettings::NoError) return false;
     {
         auto& cache = preferencesCache();
         const QMutexLocker lock(&cache.mutex);
+        QSettings settings;
+        visitScalarPreferences(*this, *this, ScalarPreferenceSaver{settings});
+        settings.setValue(ocrEngineKey, int(ocrEngine));
+        settings.setValue(QStringLiteral("capture/toolbarAlignment"), int(toolbarAlignment));
+        if (captureToolbar == CaptureToolbar::defaults()) {
+            settings.remove(toolbarLayoutKey);
+        } else {
+            settings.setValue(toolbarLayoutKey, CaptureToolbar::encode(captureToolbar));
+        }
+        for (int k = 1; k < int(CaptureToolbar::Kind::Count); ++k) {
+            const auto kindKey = QStringLiteral("appearance/toolbarLayout_%1").arg(k);
+            if (toolbarLayouts[k] == CaptureToolbar::defaults(CaptureToolbar::Kind(k))) {
+                settings.remove(kindKey);
+            } else {
+                settings.setValue(kindKey, CaptureToolbar::encode(toolbarLayouts[k]));
+            }
+        }
+        for (const auto& action : ActionRegistry::actions()) {
+            if (!action.supportsGlobalShortcut()) continue;
+            settings.setValue(action.shortcutKey, shortcuts[int(action.id)].toString(QKeySequence::PortableText));
+        }
+        const auto defaultOverlay = ActionRegistry::defaultOverlayShortcuts();
+        for (int i = 0; i < int(OverlayShortcut::Count); ++i) {
+            const auto key = ActionRegistry::overlayShortcutKey(OverlayShortcut(i));
+            if (overlayShortcuts[i] == defaultOverlay[i]) settings.remove(key);
+            else settings.setValue(key, overlayShortcuts[i].toString(QKeySequence::PortableText));
+        }
+        settings.setValue(QStringLiteral("appearance/theme"), int(theme));
+        for (const auto kind : CaptureOutput::kinds) {
+            const auto& value = output(kind);
+            if (readOutput(settings, kind).retentionDays != value.retentionDays) updatedRetention.append(kind);
+            const auto key = outputKey(kind);
+            settings.setValue(key + QStringLiteral("directory"), value.directory);
+            settings.setValue(key + QStringLiteral("nameTemplate"), value.nameTemplate);
+            settings.setValue(key + QStringLiteral("retentionDays"), value.retentionDays);
+        }
+        settings.sync();
+        if (settings.status() != QSettings::NoError) return false;
         cache.preferences = *this;
     }
     for (const auto kind : updatedRetention) pruneSavedCaptures(kind, output(kind).retentionDays);

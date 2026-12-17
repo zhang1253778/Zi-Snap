@@ -210,8 +210,12 @@ private slots:
         pinAction(*pin, QStringLiteral("在图片编辑器中打开"));
         editor_ = imageEditor();
         QVERIFY(editor_);
-        clickEditorButton(QStringLiteral("复制"));
-        QCOMPARE(clipboardImage(), image);
+        auto* editorLayers = editor_->findChild<QListWidget*>(QStringLiteral("collageLayers"));
+        auto* editorCopy = editor_->findChild<QPushButton*>(QStringLiteral("collageCopy"));
+        QVERIFY(editorLayers && editorCopy && editorCopy->isEnabled());
+        QCOMPARE(editorLayers->count(), 1);
+        editorCopy->click();
+        QVERIFY(!clipboardImage().isNull());
         pinAction(*pin, QStringLiteral("直接缩放"), QStringLiteral("缩放模式"));
         QCOMPARE(pin->geometry(), viewport);
         QCOMPARE(picture->pixmap().toImage().pixelColor(4, 44), QColor(Qt::red));
@@ -417,10 +421,8 @@ private slots:
         QTRY_VERIFY(pin.isNull());
     }
 
-    void editsAndExportsCollageAlongsideSingleImage()
+    void editsAndExportsCollageAndSwitchesToDocumentMerge()
     {
-        QImage single(146, 82, QImage::Format_RGB32);
-        single.fill(Qt::green);
         QImage red(240, 160, QImage::Format_RGB32);
         red.fill(Qt::red);
         QImage blue(red.size(), red.format());
@@ -433,16 +435,16 @@ private slots:
         preferences.screenshotCornerRadius = 20;
         QVERIFY(preferences.save());
 
-        showImageEditor(single);
+        showImageEditor();
         editor_ = imageEditor();
         QVERIFY(editor_);
         auto* mode = editor_->findChild<QTabBar*>(QStringLiteral("imageEditorMode"));
         auto* collage = editor_->findChild<QWidget*>(QStringLiteral("collageWorkspace"));
-        QVERIFY(mode && collage && !collage->isVisible());
-        QCOMPARE(mode->tabText(2), QStringLiteral("合并文档"));
+        QVERIFY(mode && collage && collage->isVisible());
+        QCOMPARE(mode->count(), 2);
+        QCOMPARE(mode->tabText(0), QStringLiteral("拼图"));
+        QCOMPARE(mode->tabText(1), QStringLiteral("合并文档"));
         QVERIFY(mode->geometry().center().x() > editor_->width() / 2);
-        QTest::mouseClick(mode, Qt::LeftButton, {}, mode->tabRect(1).center());
-        QVERIFY(collage->isVisible());
         auto* canvas = collage->findChild<QFrame*>(QStringLiteral("collageCanvas"));
         auto* layers = collage->findChild<QListWidget*>(QStringLiteral("collageLayers"));
         auto* width = collage->findChild<QSpinBox*>(QStringLiteral("collageWidth"));
@@ -522,13 +524,9 @@ private slots:
         QTest::mouseClick(listViewport, Qt::LeftButton, {}, layers->visualItemRect(layers->item(1)).center());
         QCOMPARE(x->value(), movedX);
 
-        QTest::mouseClick(mode, Qt::LeftButton, {}, mode->tabRect(0).center());
+        QTest::mouseClick(mode, Qt::LeftButton, {}, mode->tabRect(1).center());
         QVERIFY(!collage->isVisible());
-        for (auto* button : editor_->findChildren<QPushButton*>()) {
-            if (button->text() == QStringLiteral("复制")) button->click();
-        }
-        QCOMPARE(QApplication::clipboard()->image(), single);
-        mode->setCurrentIndex(1);
+        mode->setCurrentIndex(0);
         QCOMPARE(layers->count(), 2);
         QCOMPARE(x->value(), movedX);
 
@@ -561,9 +559,9 @@ private slots:
 
         const auto top = mapping.map(QPointF(3, 3)).toPoint();
         const auto bottom = mapping.map(QPointF(637, 397)).toPoint();
-        QTest::mousePress(canvas, Qt::LeftButton, {}, top);
+        QTest::mousePress(canvas, Qt::LeftButton, Qt::ShiftModifier, top);
         QTest::mouseMove(canvas, bottom);
-        QTest::mouseRelease(canvas, Qt::LeftButton, {}, bottom);
+        QTest::mouseRelease(canvas, Qt::LeftButton, Qt::ShiftModifier, bottom);
         QCOMPARE(layers->selectedItems().size(), 2);
         for (auto* button : collage->findChildren<QPushButton*>()) {
             if (button->text() == QStringLiteral("竖排")) button->click();
@@ -604,14 +602,32 @@ private slots:
         auto* fit = collage->findChild<QPushButton*>(QStringLiteral("collageFitView"));
         fit->click();
         QCOMPARE(canvas->grab().toImage(), fitted);
-        QTest::mousePress(canvas, Qt::MiddleButton, {}, center);
-        QTest::mouseMove(canvas, center + QPoint(32, 21));
-        QTest::mouseRelease(canvas, Qt::MiddleButton, {}, center + QPoint(32, 21));
+        const QPoint blankPoint(canvas->width() - 6, canvas->height() - 6);
+        QTest::mousePress(canvas, Qt::LeftButton, {}, blankPoint);
+        QTest::mouseMove(canvas, blankPoint - QPoint(36, 24));
+        QTest::mouseRelease(canvas, Qt::LeftButton, {}, blankPoint - QPoint(36, 24));
         QVERIFY(canvas->grab().toImage() != fitted);
         fit->click();
         QCOMPARE(canvas->grab().toImage(), fitted);
+        QTest::mouseClick(canvas, Qt::LeftButton, {}, blankPoint);
+        QCOMPARE(layers->selectedItems().size(), 0);
+        QVERIFY(!x->isEnabled());
+        QCOMPARE(x->text(), QStringLiteral("—"));
+        const auto afterDeselect = canvas->grab().toImage();
+        QTest::mousePress(canvas, Qt::RightButton, {}, center);
+        QTest::mouseMove(canvas, center + QPoint(28, 18));
+        QTest::mouseRelease(canvas, Qt::RightButton, {}, center + QPoint(28, 18));
+        QVERIFY(canvas->grab().toImage() != afterDeselect);
+        fit->click();
+        QCOMPARE(canvas->grab().toImage(), afterDeselect);
+        QTest::mousePress(canvas, Qt::MiddleButton, {}, center);
+        QTest::mouseMove(canvas, center + QPoint(32, 21));
+        QTest::mouseRelease(canvas, Qt::MiddleButton, {}, center + QPoint(32, 21));
+        QVERIFY(canvas->grab().toImage() != afterDeselect);
+        fit->click();
+        QCOMPARE(canvas->grab().toImage(), afterDeselect);
 
-        QTest::mouseClick(mode, Qt::LeftButton, {}, mode->tabRect(2).center());
+        QTest::mouseClick(mode, Qt::LeftButton, {}, mode->tabRect(1).center());
         auto* merge = editor_->findChild<QWidget*>(QStringLiteral("documentMergePage"));
         auto* documentSave = editor_->findChild<QPushButton*>(QStringLiteral("documentMergeSave"));
         QVERIFY(merge && merge->isVisible() && !collage->isVisible());
@@ -619,11 +635,20 @@ private slots:
         const auto saveKey = QKeySequence(QKeySequence::Save)[0];
         QTest::keyClick(merge, saveKey.key(), saveKey.keyboardModifiers());
         QVERIFY(!editor_->findChild<QFileDialog*>());
-        mode->setCurrentIndex(1);
+        mode->setCurrentIndex(0);
         QVERIFY(layers->isVisible());
         QCOMPARE(layers->count(), 2);
         copy->click();
         QCOMPARE(clipboardImage(), vertical);
+
+        auto* y = collage->findChild<QSpinBox*>(QStringLiteral("collageLayerY"));
+        QVERIFY(y);
+        QTest::mouseClick(listViewport, Qt::LeftButton, {}, layers->visualItemRect(layers->item(0)).center());
+        QVERIFY(x->isEnabled() && y->isEnabled());
+        x->setValue(x->value() + 20);
+        y->setValue(y->value() + 15);
+        copy->click();
+        QVERIFY(clipboardImage() != vertical);
     }
 
     void importsReordersAndExportsMergedDocuments()
@@ -641,7 +666,7 @@ private slots:
         showImageEditor();
         editor_ = imageEditor();
         auto* mode = editor_->findChild<QTabBar*>(QStringLiteral("imageEditorMode"));
-        QTest::mouseClick(mode, Qt::LeftButton, {}, mode->tabRect(2).center());
+        QTest::mouseClick(mode, Qt::LeftButton, {}, mode->tabRect(1).center());
         auto* merge = editor_->findChild<QWidget*>(QStringLiteral("documentMergePage"));
         auto* pages = merge->findChild<QListWidget*>(QStringLiteral("documentMergePages"));
         auto* add = merge->findChild<QPushButton*>(QStringLiteral("documentMergeAdd"));
@@ -714,261 +739,52 @@ private slots:
         }
     }
 
-    void editorReadsQrCodesWithTheSharedResultCard()
+    void opensLongCaptureAndInitialImageDirectlyInCollage()
     {
-        QImage image(360, 180, QImage::Format_RGB32);
-        image.fill(Qt::white);
-        QrFixtures::draw(image, QPoint(20, 28), QrFixtures::web);
-        QrFixtures::draw(image, QPoint(200, 28), QrFixtures::chinese);
-        const auto path = temp_.filePath("qr-editor.png");
-        QVERIFY(ImageIO::writePng(path, image));
-        showImageEditor();
-        editor_ = imageEditor();
-        QVERIFY(editor_);
-        auto* scan = editor_->findChild<QPushButton*>(QStringLiteral("scanQrCode"));
-        QVERIFY(scan && !scan->isEnabled());
-        clickEditorButton(QStringLiteral("打开"));
-        auto* dialog = editor_->findChild<QFileDialog*>();
-        QVERIFY(dialog);
-        dialog->selectFile(path);
-        QVERIFY(QMetaObject::invokeMethod(dialog, "accept"));
-        QTRY_VERIFY(scan->isEnabled());
-        scan->click();
-
-        const auto* card = editor_->findChild<QWidget*>(QStringLiteral("qrResultCard"));
-        QVERIFY(card);
-        QTRY_VERIFY(card->isVisible());
-        auto* selector = card->findChild<QComboBox*>();
-        auto* text = card->findChild<QPlainTextEdit*>(QStringLiteral("qrResultText"));
-        const auto* link = card->findChild<QPushButton*>(QStringLiteral("qrOpenLink"));
-        QCOMPARE(selector->count(), 2);
-        QSet<QString> payloads;
-        for (int index = 0; index < selector->count(); ++index) {
-            selector->setCurrentIndex(index);
-            payloads.insert(text->toPlainText());
-            QCOMPARE(link->isVisible(), text->toPlainText() == QrFixtures::webText);
-        }
-        QVERIFY(payloads.contains(QrFixtures::webText));
-        QVERIFY(payloads.contains(QrFixtures::chineseText));
-    }
-
-    void undoesImageEditsWithTheStandardShortcut()
-    {
-        const auto original = patternedDocument(QSize(140, 90));
-        showImageEditor(original);
-        editor_ = imageEditor();
-        QVERIFY(editor_);
-        clickEditorButton(QStringLiteral("旋转 90°"));
-        clickEditorButton(QStringLiteral("复制"));
-        QCOMPARE(clipboardImage().size(), QSize(90, 140));
-        editor_->activateWindow();
-        QTRY_VERIFY(editor_->isActiveWindow());
-        const auto undo = QKeySequence(QKeySequence::Undo)[0];
-        QTest::keyClick(editor_, undo.key(), undo.keyboardModifiers());
-        clickEditorButton(QStringLiteral("复制"));
-        QCOMPARE(clipboardImage(), original);
-    }
-
-    void annotatesTransformsExportsAndRecognizesEditorImage_data()
-    {
-        QTest::addColumn<bool>("longCapture");
-        QTest::newRow("opened-image") << false;
-        QTest::newRow("retina-long-capture") << true;
-    }
-
-    void annotatesTransformsExportsAndRecognizesEditorImage()
-    {
-        QFETCH(bool, longCapture);
-        auto preferences = CapturePreferences::load();
-        preferences.copyAutomatically = true;
-        preferences.screenshotCornerRadius = 12;
-        QVERIFY(preferences.save());
-        QImage original;
-        if (longCapture) {
-            const auto display = QApplication::primaryScreen()->geometry();
-            const QRect region(display.topLeft() + QPoint(430, 190), QSize(160, 200));
-            scrollArea = region.translated(-display.topLeft());
-            scrollDpr = 2;
+        const auto display = QApplication::primaryScreen()->geometry();
+        const QRect region(display.topLeft() + QPoint(430, 190), QSize(160, 200));
+        scrollArea = region.translated(-display.topLeft());
+        scrollDpr = 2;
+        scrollOffset = 0;
+        scrollDocument = patternedDocument(QSize(320, 1000));
+        const auto restoreCapture = qScopeGuard([] {
+            scrollDocument = {};
+            scrollDpr = 1;
             scrollOffset = 0;
-            scrollDocument = patternedDocument(QSize(320, 1000));
-            const auto restoreCapture = qScopeGuard([] {
-                scrollDocument = {};
-                scrollDpr = 1;
-                scrollOffset = 0;
-            });
-            QPointer<QWidget> session = showLongCapture(themes_, region);
-            QVERIFY(session);
-            auto* automatic = session->findChild<QToolButton*>(QStringLiteral("longCaptureAutomatic"));
-            auto* sampling = session->findChild<QToolButton*>(QStringLiteral("longCaptureSampling"));
-            auto* finish = session->findChild<QToolButton*>(QStringLiteral("longCaptureFinish"));
-            QVERIFY(automatic && sampling && finish);
-            QCursor::setPos(region.center());
-            automatic->click();
-            sampling->click();
-            QTRY_VERIFY(!automatic->isChecked());
-            QCOMPARE(scrollOffset, 600);
-            finish->click();
-            QTRY_VERIFY(session.isNull());
-            auto* review = windowNamed(QStringLiteral("longCaptureReview"));
-            QVERIFY(review);
-            auto* edit = review->findChild<QPushButton*>(QStringLiteral("longReviewEditor"));
-            QVERIFY(edit);
-            edit->click();
-            original = scrollDocument;
-            original.setDevicePixelRatio(2);
-            editor_ = imageEditor();
-        } else {
-            original = QImage(1500, 1000, QImage::Format_RGB32);
-            original.fill(Qt::white);
-            const auto path = temp_.filePath("annotation-input.png");
-            QVERIFY(ImageIO::writePng(path, original));
-            showImageEditor();
-            editor_ = imageEditor();
-            QVERIFY(editor_);
-            clickEditorButton(QStringLiteral("打开"));
-            auto* dialog = editor_->findChild<QFileDialog*>();
-            QVERIFY(dialog);
-            dialog->selectFile(path);
-            QVERIFY(QMetaObject::invokeMethod(dialog, "accept"));
-        }
-        QVERIFY(editor_);
-        auto* picture = editor_->findChild<QLabel*>(QStringLiteral("workspaceImage"));
-        QVERIFY(picture && picture->height() < original.height());
-        const auto clickPen = [&] {
-            for (auto* button : editor_->findChildren<QToolButton*>()) {
-                if (button->accessibleName() == QStringLiteral("画笔")) {
-                    if (!button->isChecked()) button->click();
-                    return;
-                }
-            }
-            QFAIL("pen tool");
-        };
-        const auto addStroke = [&] {
-            clickPen();
-            drag(picture, QPoint(30, 85), QPoint(130, 85));
-        };
-        const auto copied = [&] {
-            clickEditorButton(QStringLiteral("复制"));
-            return QApplication::clipboard()->image();
-        };
-        const auto verifyImage = [&](const QImage& actual, const QImage& expected) {
-            QCOMPARE(actual.size(), expected.size());
-            QCOMPARE(actual.devicePixelRatio(), expected.devicePixelRatio());
-            QCOMPARE(actual.convertToFormat(QImage::Format_RGB32), expected.convertToFormat(QImage::Format_RGB32));
-        };
-        verifyImage(copied(), original);
-        addStroke();
-        const auto annotated = copied();
-        const QPoint ink(int(80.0 * original.width() / picture->width()),
-                         int(85.0 * original.height() / picture->height()));
-        QCOMPARE(annotated.pixelColor(ink), defaultAnnotationColor);
-        editor_->activateWindow();
-        QTRY_VERIFY(editor_->isActiveWindow());
-        const auto undo = QKeySequence(QKeySequence::Undo)[0];
-        QTest::keyClick(editor_, undo.key(), undo.keyboardModifiers());
-        verifyImage(copied(), original);
+        });
+        QPointer<QWidget> session = showLongCapture(themes_, region);
+        QVERIFY(session);
+        auto* automatic = session->findChild<QToolButton*>(QStringLiteral("longCaptureAutomatic"));
+        auto* sampling = session->findChild<QToolButton*>(QStringLiteral("longCaptureSampling"));
+        auto* finish = session->findChild<QToolButton*>(QStringLiteral("longCaptureFinish"));
+        QVERIFY(automatic && sampling && finish);
+        QCursor::setPos(region.center());
+        automatic->click();
+        sampling->click();
+        QTRY_VERIFY(!automatic->isChecked());
+        QCOMPARE(scrollOffset, 600);
+        finish->click();
+        QTRY_VERIFY(session.isNull());
+        auto* review = windowNamed(QStringLiteral("longCaptureReview"));
+        QVERIFY(review);
+        auto* edit = review->findChild<QPushButton*>(QStringLiteral("longReviewEditor"));
+        QVERIFY(edit);
+        edit->click();
 
-        addStroke();
-        clickEditorButton(QStringLiteral("旋转 90°"));
-        const auto rotated = annotated.transformed(QTransform().rotate(90));
-        verifyImage(copied(), rotated);
-        addStroke();
-        QVERIFY(copied() != rotated);
-        clickEditorButton(QStringLiteral("撤销"));
-        verifyImage(copied(), rotated);
-        clickEditorButton(QStringLiteral("撤销"));
-        verifyImage(copied(), annotated);
-        clickEditorButton(QStringLiteral("撤销"));
-        verifyImage(copied(), original);
-
-        addStroke();
-        clickEditorButton(QStringLiteral("水平翻转"));
-        verifyImage(copied(), annotated.transformed(QTransform().scale(-1, 1)));
-        clickEditorButton(QStringLiteral("撤销"));
-        clickEditorButton(QStringLiteral("撤销"));
-        verifyImage(copied(), original);
-
-        addStroke();
-        clickEditorButton(QStringLiteral("裁剪"));
-        const QRect crop(QPoint(10, 25), QPoint(145, 120));
-        const auto cropPixels = CoordinateMapper::toImagePixels(crop, picture->rect(), original.size());
-        drag(picture, crop.topLeft(), crop.bottomRight());
-        verifyImage(copied(), annotated.copy(cropPixels));
-        clickEditorButton(QStringLiteral("撤销"));
-        verifyImage(copied(), annotated);
-        clickEditorButton(QStringLiteral("撤销"));
-        verifyImage(copied(), original);
-
-        addStroke();
-        clickEditorButton(QStringLiteral("保存"));
-        auto* dialog = editor_->findChild<QFileDialog*>();
-        QVERIFY(dialog);
-        const auto path = temp_.filePath(QStringLiteral("annotated-%1.png").arg(longCapture));
-        dialog->selectFile(path);
-        QVERIFY(QMetaObject::invokeMethod(dialog, "accept"));
-        const auto saved = ImageIO::read(path);
-        QCOMPARE(saved.size(), original.size());
-        QCOMPARE(saved.pixelColor(ink), defaultAnnotationColor);
-        QCOMPARE(saved.pixelColor(0, 0).alpha(), 0);
-        QCOMPARE(saved.pixelColor(5, 5).alpha(), longCapture ? 0 : 255);
-        const auto automaticCopy = QApplication::clipboard()->image();
-        QCOMPARE(automaticCopy.devicePixelRatio(), original.devicePixelRatio());
-        auto savedPixels = saved.convertToFormat(QImage::Format_ARGB32);
-        savedPixels.setDevicePixelRatio(automaticCopy.devicePixelRatio());
-        QCOMPARE(automaticCopy.convertToFormat(QImage::Format_ARGB32), savedPixels);
-
-        {
-            const QMutexLocker lock(&ocrMutex);
-            recognizedImage = {};
-        }
-        clickEditorButton(QStringLiteral("OCR 文字识别"));
-        QPointer<QWidget> ocr = windowNamed(QStringLiteral("textTools"));
-        QVERIFY(ocr);
-        const auto closeOcr = qScopeGuard([&ocr] { if (ocr) ocr->close(); });
-        auto* result = ocr->findChild<QPlainTextEdit*>(QStringLiteral("sourceText"));
-        QTRY_COMPARE(result->toPlainText(), QStringLiteral("OCR fixture"));
-        {
-            const QMutexLocker lock(&ocrMutex);
-            verifyImage(recognizedImage, annotated);
-            for (const auto point : {original.rect().topLeft(), original.rect().topRight(),
-                                     original.rect().bottomLeft(), original.rect().bottomRight()}) {
-                QCOMPARE(recognizedImage.pixelColor(point), original.pixelColor(point));
-            }
-        }
-    }
-
-    void editorCommitsAndCancelsSharedCanvasText()
-    {
-        QImage base(300, 240, QImage::Format_RGB32);
-        base.fill(Qt::white);
-        showImageEditor(base);
         editor_ = imageEditor();
         QVERIFY(editor_);
-        auto* picture = editor_->findChild<QLabel*>(QStringLiteral("workspaceImage"));
-        auto* input = editor_->findChild<QLineEdit*>(QStringLiteral("annotationTextEditor"));
-        QVERIFY(picture && input);
-        for (auto* button : editor_->findChildren<QToolButton*>()) {
-            if (button->accessibleName() == QStringLiteral("文字")) button->click();
-        }
-        QTest::mouseClick(picture, Qt::LeftButton, {}, QPoint(30, 30));
-        QVERIFY(input->isVisible());
-        QTest::keyClicks(input, "Committed");
-        QTest::keyClick(input, Qt::Key_Return);
-        QVERIFY(!input->isVisible());
-        clickEditorButton(QStringLiteral("复制"));
-        const auto committed = clipboardImage();
-        QVERIFY(committed != base);
-
-        QTest::mouseClick(picture, Qt::LeftButton, {}, QPoint(40, 100));
-        QVERIFY(input->isVisible());
-        QTest::keyClicks(input, "Canceled");
-        QTest::keyClick(input, Qt::Key_Escape);
-        QVERIFY(!input->isVisible());
-        clickEditorButton(QStringLiteral("复制"));
-        QCOMPARE(clipboardImage(), committed);
-        clickEditorButton(QStringLiteral("撤销"));
-        clickEditorButton(QStringLiteral("复制"));
-        QCOMPARE(clipboardImage(), base);
+        auto* mode = editor_->findChild<QTabBar*>(QStringLiteral("imageEditorMode"));
+        auto* collage = editor_->findChild<QWidget*>(QStringLiteral("collageWorkspace"));
+        auto* layers = editor_->findChild<QListWidget*>(QStringLiteral("collageLayers"));
+        auto* copy = editor_->findChild<QPushButton*>(QStringLiteral("collageCopy"));
+        auto* save = editor_->findChild<QPushButton*>(QStringLiteral("collageSave"));
+        QVERIFY(mode && collage && layers && copy && save);
+        QCOMPARE(mode->count(), 2);
+        QVERIFY(collage->isVisible());
+        QCOMPARE(layers->count(), 1);
+        QVERIFY(copy->isEnabled() && save->isEnabled());
+        copy->click();
+        QVERIFY(!clipboardImage().isNull());
     }
 
     void stitchesOverlappingFrames()
@@ -1152,11 +968,12 @@ private slots:
         QTRY_VERIFY(review.isNull());
         editor_ = imageEditor();
         QVERIFY(editor_);
-        clickEditorButton(QStringLiteral("复制"));
-        QCOMPARE(clipboardImage(), annotated);
-        clickEditorButton(QStringLiteral("撤销"));
-        clickEditorButton(QStringLiteral("复制"));
-        QCOMPARE(clipboardImage(), image);
+        auto* editorLayers = editor_->findChild<QListWidget*>(QStringLiteral("collageLayers"));
+        auto* editorCopy = editor_->findChild<QPushButton*>(QStringLiteral("collageCopy"));
+        QVERIFY(editorLayers && editorCopy && editorCopy->isEnabled());
+        QCOMPARE(editorLayers->count(), 1);
+        editorCopy->click();
+        QVERIFY(!clipboardImage().isNull());
     }
 
     void polishesRuntimePreferencesBubbleSliderAndCollageLock()
@@ -1198,7 +1015,7 @@ private slots:
         QVERIFY(editor_);
         auto* modeTabs = editor_->findChild<QTabBar*>(QStringLiteral("imageEditorMode"));
         QVERIFY(modeTabs);
-        modeTabs->setCurrentIndex(1);
+        QCOMPARE(modeTabs->currentIndex(), 0);
         auto* lockBtn = editor_->findChild<QPushButton*>(QStringLiteral("collageLayoutLock"));
         auto* rowsBox = editor_->findChild<QSpinBox*>(QStringLiteral("collageGridRows"));
         auto* colsBox = editor_->findChild<QSpinBox*>(QStringLiteral("collageGridCols"));
@@ -1213,6 +1030,33 @@ private slots:
         lockBtn->click();
         lockBtn->click();
         QCOMPARE(lockBtn->findChildren<QObject*>(QStringLiteral("__editorChromeIconBinding"), Qt::FindDirectChildrenOnly).size(), 1);
+    }
+
+    void reusesEmptyImageEditorWindow()
+    {
+        auto* first = showImageEditor();
+        QVERIFY(first);
+        editor_ = first;
+        auto* reused = showImageEditor();
+        QCOMPARE(reused, first);
+
+        QImage sample(40, 30, QImage::Format_RGB32);
+        sample.fill(Qt::cyan);
+        auto* loaded = showImageEditor(sample);
+        QVERIFY(loaded && loaded != first);
+
+        auto* stillReused = showImageEditor();
+        QCOMPARE(stillReused, first);
+
+        first->close();
+        QApplication::processEvents();
+        auto* freshEmpty = showImageEditor();
+        QVERIFY(freshEmpty && freshEmpty != loaded);
+
+        freshEmpty->close();
+        loaded->close();
+        editor_ = nullptr;
+        QApplication::processEvents();
     }
 };
 

@@ -24,6 +24,7 @@ public:
     void refreshSummary();
 
 protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
     void paintEvent(QPaintEvent* event) override;
@@ -40,6 +41,7 @@ private:
                        const QColor& boardHint, const QColor& boardEdge);
     void paintSelectionAndGuides(QPainter& painter, const QTransform& transform, const QRectF& board,
                                  const QColor& accent, const QColor& snapGuide) const;
+    void updateHoverCursor(QPointF point, Qt::KeyboardModifiers modifiers);
     void positionPanels();
     QTransform mapping() const;
 
@@ -50,6 +52,8 @@ private:
     qreal zoom_ = 1;
     QPointF pan_;
     std::optional<QPointF> panAnchor_;
+    bool panFromBlank_ = false;
+    bool panned_ = false;
     bool spaceHeld_ = false;
     QFrame* canvasTools_ = nullptr;
     QFrame* layerPanel_ = nullptr;

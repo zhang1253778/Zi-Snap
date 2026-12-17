@@ -46,6 +46,7 @@ struct CapturePreferences
     bool recordHistory = true;
     int recordFramesPerSecond = 30;
     int screenshotCornerRadius = 0;
+    bool screenshotExportShadow = false;
     bool whiteboard = false;
     bool cancelConfirmDialog = false;
     bool pinAutoOcr = false;
@@ -65,6 +66,7 @@ struct CapturePreferences
     bool recordDefaultPierce = false;
     bool hideToolbarInRecord = false;
     bool ocrReflow = false;
+    int ppOcrVariant = 0; // 0 = Tiny (~7MB), 1 = Small (~31MB)
     bool dictionaryMode = false;
     bool quickTranslateNewSession = false;
     bool clipboardHistoryEnabled = false;

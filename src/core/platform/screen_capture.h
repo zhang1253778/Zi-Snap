@@ -45,4 +45,11 @@ void captureScreen(QScreen& screen, QObject& context, bool findWindows,
 #ifdef Q_OS_MACOS
 void setScreenshotOverlayLevel(QWidget& overlay);
 bool requestWindowElementAccess();
+void installExternalAppFocusTracker();
+void rememberForegroundAppBeforeCapture();
+void orderWindowsBelowRememberedApp(const QList<QWidget*>& ownWindows);
+void restoreForegroundAppAfterCapture(const QList<QWidget*>& ownWindows = {});
+void orderWindowsBackOnMac(const QList<QWidget*>& ownWindows);
+void restoreLastExternalAppOnMac(const QList<QWidget*>& ownWindows = {});
+void clearRememberedForegroundApp();
 #endif
