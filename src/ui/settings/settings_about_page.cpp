@@ -2,6 +2,7 @@
 
 #include "config/app_logger.h"
 #include "text/update_checker.h"
+#include "theme/brand_icons.h"
 #include "theme/snowair_icons.h"
 #include "theme/theme_manager.h"
 
@@ -33,12 +34,14 @@ void SettingsWindow::buildAbout()
     page->setSpacing(0);
 
     page->addSpacing(12);
-    auto* logo = label(QString(QChar(SnowAirIcon::Logo)), "brandMark");
-    logo->setFont(snowAirIconFont(56));
+    auto* logo = new QLabel;
+    logo->setObjectName(QStringLiteral("brandMark"));
+    logo->setPixmap(BrandIcons::appPixmap(72));
+    logo->setFixedHeight(76);
     logo->setAlignment(Qt::AlignCenter);
     page->addWidget(logo);
 
-    page->addSpacing(4);
+    page->addSpacing(6);
     auto* title = label(QStringLiteral("Zi-Snap"), "brandText");
     auto titleFont = title->font();
     titleFont.setPixelSize(46);

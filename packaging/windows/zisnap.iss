@@ -10,6 +10,9 @@
 #ifndef OutputBaseName
   #define OutputBaseName "Zi-Snap-windows-x64-setup"
 #endif
+#ifndef AppIcon
+  #define AppIcon "..\..\src\app\resources\ZiSnap.ico"
+#endif
 
 [Setup]
 AppId={{7E8B5F21-3C4A-4B9E-8F12-6A9D2C4E1B08}
@@ -32,6 +35,7 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+SetupIconFile={#AppIcon}
 UninstallDisplayIcon={app}\bin\ZiSnap.exe
 
 [Languages]

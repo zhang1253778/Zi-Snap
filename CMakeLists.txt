@@ -136,6 +136,7 @@ add_library(zisnap_ui STATIC
     src/ui/settings/settings_shortcuts_page.cpp
     src/ui/settings/settings_window.cpp
     src/ui/text/text_tools.cpp
+    src/ui/theme/brand_icons.cpp
     src/ui/theme/theme_manager.cpp
     src/ui/annotation/annotation_canvas.cpp
     src/ui/annotation/annotation_options_bar.cpp
@@ -166,6 +167,44 @@ add_library(zisnap_ui STATIC
     src/ui/settings/toolbar_appearance.cpp
 )
 set_target_properties(zisnap_ui PROPERTIES AUTOMOC ON)
+qt_add_resources(zisnap_ui "zisnap_brand"
+    PREFIX "/zisnap"
+    BASE "${ZISNAP_RESOURCES}"
+    FILES
+        "${ZISNAP_RESOURCES}/icons/app/icon-16.png"
+        "${ZISNAP_RESOURCES}/icons/app/icon-24.png"
+        "${ZISNAP_RESOURCES}/icons/app/icon-32.png"
+        "${ZISNAP_RESOURCES}/icons/app/icon-48.png"
+        "${ZISNAP_RESOURCES}/icons/app/icon-64.png"
+        "${ZISNAP_RESOURCES}/icons/app/icon-128.png"
+        "${ZISNAP_RESOURCES}/icons/app/icon-256.png"
+        "${ZISNAP_RESOURCES}/icons/tray/ZiSnapTemplate.png"
+        "${ZISNAP_RESOURCES}/icons/tray/ZiSnapTemplate@2x.png"
+        "${ZISNAP_RESOURCES}/icons/tray/tray-light-16.png"
+        "${ZISNAP_RESOURCES}/icons/tray/tray-light-24.png"
+        "${ZISNAP_RESOURCES}/icons/tray/tray-light-32.png"
+        "${ZISNAP_RESOURCES}/icons/tray/tray-light-36.png"
+        "${ZISNAP_RESOURCES}/icons/tray/tray-light-44.png"
+        "${ZISNAP_RESOURCES}/icons/tray/tray-light-64.png"
+        "${ZISNAP_RESOURCES}/icons/tray/tray-dark-16.png"
+        "${ZISNAP_RESOURCES}/icons/tray/tray-dark-24.png"
+        "${ZISNAP_RESOURCES}/icons/tray/tray-dark-32.png"
+        "${ZISNAP_RESOURCES}/icons/tray/tray-dark-36.png"
+        "${ZISNAP_RESOURCES}/icons/tray/tray-dark-44.png"
+        "${ZISNAP_RESOURCES}/icons/tray/tray-dark-64.png"
+        "${ZISNAP_RESOURCES}/icons/tray/tray-light-accent-16.png"
+        "${ZISNAP_RESOURCES}/icons/tray/tray-light-accent-24.png"
+        "${ZISNAP_RESOURCES}/icons/tray/tray-light-accent-32.png"
+        "${ZISNAP_RESOURCES}/icons/tray/tray-light-accent-36.png"
+        "${ZISNAP_RESOURCES}/icons/tray/tray-light-accent-44.png"
+        "${ZISNAP_RESOURCES}/icons/tray/tray-light-accent-64.png"
+        "${ZISNAP_RESOURCES}/icons/tray/tray-dark-accent-16.png"
+        "${ZISNAP_RESOURCES}/icons/tray/tray-dark-accent-24.png"
+        "${ZISNAP_RESOURCES}/icons/tray/tray-dark-accent-32.png"
+        "${ZISNAP_RESOURCES}/icons/tray/tray-dark-accent-36.png"
+        "${ZISNAP_RESOURCES}/icons/tray/tray-dark-accent-44.png"
+        "${ZISNAP_RESOURCES}/icons/tray/tray-dark-accent-64.png"
+)
 target_include_directories(zisnap_ui PUBLIC src/ui)
 target_link_libraries(zisnap_ui PUBLIC Qt6::Widgets zisnap_core PRIVATE Qt6::Concurrent zisnap_platform)
 
@@ -255,12 +294,16 @@ if(APPLE)
         )
         add_dependencies(ZiSnap zisnap_check_local_signing)
         add_custom_command(TARGET ZiSnap POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_BUNDLE_CONTENT_DIR:ZiSnap>/Resources"
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${ZISNAP_MACOS_ICON}" "$<TARGET_BUNDLE_CONTENT_DIR:ZiSnap>/Resources/ZiSnap.icns"
             COMMAND "${CODESIGN_EXECUTABLE}" --force --sign "${ZISNAP_CODESIGN_IDENTITY}" --timestamp=none "$<TARGET_BUNDLE_DIR:ZiSnap>"
             VERBATIM
         )
     endif()
 elseif(WIN32)
+    set(ZISNAP_WIN_ICON "${ZISNAP_RESOURCES}/ZiSnap.ico")
     configure_file(src/app/zisnap.rc.in "${CMAKE_CURRENT_BINARY_DIR}/zisnap.rc" @ONLY)
+    set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/zisnap.rc" PROPERTIES OBJECT_DEPENDS "${ZISNAP_WIN_ICON}")
     target_sources(ZiSnap PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/zisnap.rc")
     if(MSVC)
         target_sources(ZiSnap PRIVATE src/app/zisnap.manifest)

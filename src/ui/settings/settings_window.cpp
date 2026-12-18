@@ -4,6 +4,7 @@
 #include "settings/toolbar_appearance.h"
 #include "text/quick_translation_page.h"
 #include "text/translation_service.h"
+#include "theme/brand_icons.h"
 #include "theme/snowair_icons.h"
 #include "theme/theme_manager.h"
 
@@ -40,7 +41,7 @@ struct PageInfo {
 constexpr std::array<PageInfo, 7> pageInfo{{
     {"全局热键", SnowAirIcon::Hotkey}, {"快捷翻译", SnowAirIcon::Quick}, {"系统按键", SnowAirIcon::SystemKeys},
     {"外观设置", SnowAirIcon::Appearance}, {"功能设置", SnowAirIcon::Function}, {"历史记录", SnowAirIcon::Folder},
-    {"关于", SnowAirIcon::Logo},
+    {"关于", 0},
 }};
 
 } // namespace
@@ -120,8 +121,9 @@ SettingsWindow::SettingsWindow(ThemeManager& themes, ClipboardHistory& clipboard
 
     auto* brand = new QHBoxLayout;
     brand->setSpacing(8);
-    auto* mark = label(QString(QChar(SnowAirIcon::Logo)), "brandMark");
-    mark->setFont(snowAirIconFont(40));
+    auto* mark = new QLabel;
+    mark->setObjectName(QStringLiteral("brandMark"));
+    mark->setPixmap(BrandIcons::appPixmap(40));
     mark->setAlignment(Qt::AlignCenter);
     mark->setFixedSize(44, 44);
     brand->addWidget(mark);
@@ -154,9 +156,15 @@ SettingsWindow::SettingsWindow(ThemeManager& themes, ClipboardHistory& clipboard
             const QColor col = item->isChecked()
                 ? themes.iconColor(ThemeManager::IconRole::Primary)
                 : themes.iconColor(ThemeManager::IconRole::Secondary);
-            p.setPen(col);
-            p.setFont(snowAirIconFont(17));
-            p.drawText(QRect(0, 0, 18, 18), Qt::AlignCenter, QString(QChar(glyph)));
+            if (glyph == 0) {
+                const QPixmap markPm = BrandIcons::monochromeMark(16, col).pixmap(QSize(16, 16), dpr);
+                p.setRenderHint(QPainter::SmoothPixmapTransform);
+                p.drawPixmap(QRect(1, 1, 16, 16), markPm);
+            } else {
+                p.setPen(col);
+                p.setFont(snowAirIconFont(17));
+                p.drawText(QRect(0, 0, 18, 18), Qt::AlignCenter, QString(QChar(glyph)));
+            }
             item->setIcon(QIcon(pm));
         };
         connect(&themes, &ThemeManager::themeChanged, item, refreshNavIcon);

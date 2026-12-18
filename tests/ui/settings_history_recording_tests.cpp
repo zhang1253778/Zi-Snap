@@ -19,6 +19,7 @@
 #include "platform/screen_capture.h"
 #include "settings/settings_window.h"
 #include "text/text_tools.h"
+#include "theme/brand_icons.h"
 #include "theme/theme_manager.h"
 #include "text/translation_service.h"
 #include "translation_key.h"
@@ -2168,6 +2169,40 @@ private slots:
         QVERIFY(resetKeys->isEnabled());
         resetKeys->click();
         QCOMPARE(prefs.overlayShortcuts[int(OverlayShortcut::Ocr)], ActionRegistry::defaultOverlayShortcuts()[int(OverlayShortcut::Ocr)]);
+    }
+
+    void loadsBrandIconsAcrossWindowTrayAndSettings()
+    {
+        const QIcon app = BrandIcons::appIcon();
+        QVERIFY(!app.isNull());
+        QVERIFY(app.availableSizes().size() >= 7);
+        QVERIFY(!BrandIcons::appPixmap(40, 2.0).isNull());
+        QCOMPARE(BrandIcons::appPixmap(40, 2.0).size(), QSize(80, 80));
+        QVERIFY(!BrandIcons::monochromeMark(16, QColor(Qt::black)).isNull());
+        QVERIFY(!BrandIcons::trayMacTemplateIcon().isNull());
+        QVERIFY(!BrandIcons::trayLightIcon().isNull());
+        QVERIFY(!BrandIcons::trayDarkIcon().isNull());
+        QVERIFY(!BrandIcons::trayLightAccentIcon().isNull());
+        QVERIFY(!BrandIcons::trayDarkAccentIcon().isNull());
+
+        CapturePreferences prefs;
+        SettingsWindow window(themes_, clipboardHistory_, prefs, [](const CapturePreferences&, SettingsWindow::Change) {
+            return SettingsWindow::ApplyResult{};
+        }, [](ActionId) {}, [](bool) {});
+        const auto marks = window.findChildren<QLabel*>(QStringLiteral("brandMark"));
+        QCOMPARE(marks.size(), 2);
+        for (const auto* mark : marks) {
+            QVERIFY(mark->text().isEmpty());
+            QVERIFY(!mark->pixmap().isNull());
+        }
+        bool foundAboutNav = false;
+        for (const auto* button : window.findChildren<QPushButton*>(QStringLiteral("navigationItem"))) {
+            if (button->text() == QStringLiteral("关于")) {
+                foundAboutNav = true;
+                QVERIFY(!button->icon().isNull());
+            }
+        }
+        QVERIFY(foundAboutNav);
     }
 };
 

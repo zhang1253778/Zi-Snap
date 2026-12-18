@@ -20,6 +20,7 @@
 #include "text/model_manager.h"
 #include "text/offline_translation.h"
 #include "text/ppocr_engine.h"
+#include "theme/brand_icons.h"
 #include "theme/snowair_icons.h"
 #include "theme/theme_manager.h"
 
@@ -83,8 +84,14 @@ public:
     {
         for (const auto kind : CaptureOutput::kinds) pruneSavedCaptures(kind, preferences_.output(kind).retentionDays);
         updateClipboardMonitor();
-        const auto icon = snowAirIcon(SnowAirIcon::Logo, 24, QColor("#34c759"));
-        applicationMenu_.emplace(icon, [this](QMenu& menu) { populateMenu(menu); }, [this](ApplicationMenu::Activation action) {
+        ApplicationMenu::TrayIcons trayIcons{
+            BrandIcons::trayLightIcon(),
+            BrandIcons::trayDarkIcon(),
+            BrandIcons::trayLightAccentIcon(),
+            BrandIcons::trayDarkAccentIcon(),
+            BrandIcons::trayMacTemplateIcon(),
+        };
+        applicationMenu_.emplace(std::move(trayIcons), [this](QMenu& menu) { populateMenu(menu); }, [this](ApplicationMenu::Activation action) {
             using Activation = ApplicationMenu::Activation;
             if (action != Activation::Capture && showRecordingControls()) return;
             if (action == Activation::Reopen) handleReopen();
@@ -874,7 +881,15 @@ private:
         case CaptureTool::Pin: showPinnedImage(std::move(image), position); break;
         case CaptureTool::Long: showLongCapture(themes_, position); break;
         case CaptureTool::Record:
-            if (!showRecordingControls()) recordingControls_ = showRecordingSession(themes_, position, preferences_.recordFramesPerSecond);
+            if (!showRecordingControls()) {
+                recordingControls_ = showRecordingSession(themes_, position, preferences_.recordFramesPerSecond);
+                if (recordingControls_) {
+                    if (applicationMenu_) applicationMenu_->setActive(true);
+                    connect(recordingControls_, &QObject::destroyed, this, [this] {
+                        if (!cleanedUp_ && applicationMenu_) applicationMenu_->setActive(false);
+                    });
+                }
+            }
             break;
         case CaptureTool::Editor:
             openImageEditor(std::move(image));
@@ -966,7 +981,7 @@ int main(int argc, char* argv[])
     app.setOrganizationDomain(QStringLiteral("zhang1253778.github.io"));
     app.setApplicationName(QStringLiteral("ZiSnap"));
     app.setApplicationVersion(QStringLiteral(ZISNAP_VERSION));
-    app.setWindowIcon(snowAirIcon(SnowAirIcon::Logo, 48, QColor("#34c759")));
+    app.setWindowIcon(BrandIcons::appIcon());
     AppLogger::install();
     qCInfo(logApp) << "Zi-Snap starting version" << ZISNAP_VERSION;
 

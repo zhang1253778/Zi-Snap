@@ -360,7 +360,6 @@ QString buildSettingsQss()
         QLabel#settingHelpText, #settingsWindow QLabel#settingHelpText { color: {{hoverTipFg}}; font-size: 12px; }
         #settingsWindow QLabel#secondary, #settingsWindow QLabel[role="secondary"], #settingsWindow QLabel#version { color: {{secondary}}; font-size: 12px; }
         #settingsWindow QLabel#version { font-size: 11px; color: {{faint}}; }
-        #settingsWindow QLabel#brandMark { color: {{accent}}; font-size: 40px; }
         #settingsWindow QLabel#brandText { font-size: 16px; }
         #settingsWindow QLabel#pageTitle { font-size: 18px; }
         #settingsWindow QLabel#keyValue { color: {{secondary}}; }

@@ -42,6 +42,57 @@
 }
 @end
 
+namespace {
+
+NSImage* makeMultiScaleStatusImage(const QIcon& icon, qreal pointSize, bool isTemplate)
+{
+    if (icon.isNull()) return nil;
+    NSImage* image = [[NSImage alloc] initWithSize:NSMakeSize(pointSize, pointSize)];
+    for (const qreal scale : {1.0, 2.0}) {
+        const int pixelSize = qRound(pointSize * scale);
+        QPixmap pm = icon.pixmap(QSize(qRound(pointSize), qRound(pointSize)), scale);
+        if (pm.isNull()) continue;
+        QImage qimg = pm.toImage().convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        if (qimg.width() != pixelSize || qimg.height() != pixelSize) {
+            qimg = qimg.scaled(pixelSize, pixelSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        }
+        if (CGImageRef cg = qimg.toCGImage()) {
+            NSBitmapImageRep* rep = [[NSBitmapImageRep alloc] initWithCGImage:cg];
+            rep.size = NSMakeSize(pointSize, pointSize);
+            [image addRepresentation:rep];
+            CGImageRelease(cg);
+        }
+    }
+    if (image.representations.count == 0) return nil;
+    [image setTemplate:isTemplate];
+    return image;
+}
+
+NSImage* makeDynamicAccentStatusImage(const QIcon& lightAccent, const QIcon& darkAccent, qreal pointSize)
+{
+    NSImage* lightImage = makeMultiScaleStatusImage(lightAccent, pointSize, NO);
+    NSImage* darkImage = makeMultiScaleStatusImage(darkAccent, pointSize, NO);
+    if (!lightImage && !darkImage) return nil;
+    NSImage* dynamic = [NSImage imageWithSize:NSMakeSize(pointSize, pointSize)
+                                      flipped:NO
+                               drawingHandler:^BOOL(NSRect dstRect) {
+        NSAppearance* appearance = NSAppearance.currentDrawingAppearance;
+        NSAppearanceName match = [appearance bestMatchFromAppearancesWithNames:@[
+            NSAppearanceNameAqua,
+            NSAppearanceNameDarkAqua
+        ]];
+        const bool isDark = [match isEqualToString:NSAppearanceNameDarkAqua];
+        NSImage* chosen = (isDark && darkImage) ? darkImage : (lightImage ? lightImage : darkImage);
+        if (!chosen) return NO;
+        [chosen drawInRect:dstRect fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0];
+        return YES;
+    }];
+    [dynamic setTemplate:NO];
+    return dynamic;
+}
+
+} // namespace
+
 struct ApplicationMenu::Native
 {
     QMenu menu;
@@ -50,6 +101,9 @@ struct ApplicationMenu::Native
     std::function<void(Activation)> activate;
     NSStatusItem* item = nil;
     ZiSnapMenuBarTarget* target = nil;
+    NSImage* idleImage = nil;
+    NSImage* activeImage = nil;
+    bool active = false;
     AEEventHandlerUPP previousReopen = nullptr;
     SRefCon previousRefcon = 0;
     bool reopenInstalled = false;
@@ -69,7 +123,7 @@ struct ApplicationMenu::Native
     }
 };
 
-ApplicationMenu::ApplicationMenu(const QIcon& icon, const std::function<void(QMenu&)>& populate,
+ApplicationMenu::ApplicationMenu(TrayIcons icons, const std::function<void(QMenu&)>& populate,
                                  std::function<void(Activation)> activate)
     : native_(std::make_unique<Native>())
 {
@@ -86,9 +140,11 @@ ApplicationMenu::ApplicationMenu(const QIcon& icon, const std::function<void(QMe
     NSStatusBarButton* button = native_->item.button;
     if (!button) return;
 
-    if (CGImageRef image = icon.pixmap(QSize(36, 36)).toImage().toCGImage()) {
-        button.image = [[NSImage alloc] initWithCGImage:image size:NSMakeSize(18, 18)];
-        CGImageRelease(image);
+    const QIcon& templateSource = !icons.macTemplate.isNull() ? icons.macTemplate : icons.light;
+    native_->idleImage = makeMultiScaleStatusImage(templateSource, 18.0, YES);
+    native_->activeImage = makeDynamicAccentStatusImage(icons.lightAccent, icons.darkAccent, 18.0);
+    if (native_->idleImage) {
+        button.image = native_->idleImage;
     } else {
         button.title = @"Zi";
     }
@@ -120,6 +176,21 @@ bool ApplicationMenu::isAvailable() const
 }
 
 bool ApplicationMenu::showSettingsAtStartup() const { return true; }
+
+void ApplicationMenu::setActive(bool active)
+{
+    native_->active = active;
+    NSStatusBarButton* button = native_->item ? native_->item.button : nil;
+    if (!button) return;
+    NSImage* image = (active && native_->activeImage) ? native_->activeImage : native_->idleImage;
+    if (image) {
+        button.image = image;
+        button.title = @"";
+    }
+    button.toolTip = active
+        ? @"Zi-Snap · 正在录屏，单击切回控制栏，右键打开菜单"
+        : @"Zi-Snap · 单击截图，右键打开菜单";
+}
 
 void ApplicationMenu::setDockIconVisible(bool visible)
 {

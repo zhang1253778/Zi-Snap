@@ -71,7 +71,6 @@ inline constexpr wchar_t Blur2 = L'\ue633';
 inline constexpr wchar_t Translate = L'\ue631';
 inline constexpr wchar_t SoftPen = L'\ue64f';
 inline constexpr wchar_t Cursor = L'\ue634';
-inline constexpr wchar_t Logo = L'\ue636';
 inline constexpr wchar_t Dash = L'\ue60c';
 inline constexpr wchar_t Watermark = L'\ue60e';
 inline constexpr wchar_t UnlockAspect = L'\ue611';
