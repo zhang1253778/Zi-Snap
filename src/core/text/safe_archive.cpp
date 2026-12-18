@@ -15,7 +15,7 @@
 #include <vector>
 
 #ifdef Q_OS_WIN
-#include <windows.h>
+#include <qt_windows.h>
 #else
 #include <cerrno>
 #include <cstdio>
