@@ -304,21 +304,33 @@ bool ExportService::recordPinnedCapture(QImage image, const CapturePreferences& 
     return savePng(path, std::move(image), archivePreferences, context);
 }
 
-bool ExportService::copyImage(QImage image, const ExportContext& context)
+static void writeClipboard(QMimeData* data, ExportService::ClipboardOrigin origin)
+{
+    if (origin == ExportService::ClipboardOrigin::History) {
+        data->setData(QString::fromLatin1(ExportService::historyClipboardFormat), QByteArrayLiteral("1"));
+    }
+    QGuiApplication::clipboard()->setMimeData(data);
+}
+
+bool ExportService::copyImage(QImage image, const ExportContext& context, ClipboardOrigin origin)
 {
     if (image.isNull()) return false;
     applyEffects(image, context);
-    QGuiApplication::clipboard()->setImage(image);
+    auto* data = new QMimeData;
+    data->setImageData(image);
+    writeClipboard(data, origin);
     rememberSelection(context);
     return true;
 }
 
-void ExportService::copyText(const QString& text)
+void ExportService::copyText(const QString& text, ClipboardOrigin origin)
 {
-    QGuiApplication::clipboard()->setText(text);
+    auto* data = new QMimeData;
+    data->setText(text);
+    writeClipboard(data, origin);
 }
 
-bool ExportService::copyFiles(const QStringList& paths)
+bool ExportService::copyFiles(const QStringList& paths, ClipboardOrigin origin)
 {
     if (paths.isEmpty()) return false;
     QList<QUrl> urls;
@@ -329,7 +341,7 @@ bool ExportService::copyFiles(const QStringList& paths)
     }
     auto* data = new QMimeData;
     data->setUrls(urls);
-    QGuiApplication::clipboard()->setMimeData(data);
+    writeClipboard(data, origin);
     return true;
 }
 

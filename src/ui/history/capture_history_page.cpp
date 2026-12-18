@@ -12,6 +12,7 @@
 #include "settings/settings_controls.h"
 #include "theme/theme_manager.h"
 
+#include <QCheckBox>
 #include <QDateEdit>
 #include <QDesktopServices>
 #include <QFileInfo>
@@ -74,6 +75,12 @@ CaptureHistoryPage::CaptureHistoryPage(ThemeManager& themes, ClipboardHistory& c
     tagFilter_->setAccessibleName(QStringLiteral("标签筛选"));
     tagFilter_->setFixedWidth(126);
     filters->addWidget(tagFilter_);
+    if (category_ == Category::Clipboard) {
+        favoritesOnly_ = new QCheckBox(QStringLiteral("仅收藏"), this);
+        favoritesOnly_->setObjectName(QStringLiteral("clipboardFavoritesOnly"));
+        filters->addWidget(favoritesOnly_);
+        connect(favoritesOnly_, &QCheckBox::toggled, this, &CaptureHistoryPage::refresh);
+    }
     layout->addLayout(filters);
 
     auto* dates = new QWidget;
@@ -222,13 +229,16 @@ void CaptureHistoryPage::refresh()
         filter.through = through_->date();
     }
     const bool valid = range != Custom || filter.from <= filter.through;
+    const bool favoritesOnly = favoritesOnly_ && favoritesOnly_->isChecked();
     QList<Entry> records;
     if (valid) {
         for (const auto& item : indexed_) {
             if (filter.matches(item)) records.append({item});
         }
         if (category_ == Category::Clipboard) {
-            for (const auto& clip : clipboard_.entries({filter.fileName, filter.tag, filter.from, filter.through})) {
+            using Type = ClipboardHistoryFilter::Type;
+            for (const auto& clip : clipboard_.entries({filter.fileName, filter.tag, filter.from, filter.through,
+                                                        favoritesOnly ? Type::Favorites : Type::All})) {
                 records.append({{.path = clip.path, .savedAt = clip.copiedAt, .tags = clip.tags}, clip});
             }
         }
@@ -237,7 +247,7 @@ void CaptureHistoryPage::refresh()
     clear_->setEnabled(category_ == Category::Clipboard ? !clipboard_.isEmpty() : !indexed_.isEmpty());
     auto message = QStringLiteral("未找到符合筛选条件的记录。");
     if (!valid) message = QStringLiteral("起始日期不能晚于结束日期。");
-    else if (filter.fileName.trimmed().isEmpty() && filter.tag.isEmpty() && range == All) {
+    else if (filter.fileName.trimmed().isEmpty() && filter.tag.isEmpty() && range == All && !favoritesOnly) {
         if (category_ == Category::Screenshot) {
             message = QStringLiteral("还没有已保存的截图记录。\n截图后点击「保存图片」，或在「功能设置 → 基本功能 → 截图完成执行」中选择「保存并复制图片」。");
         } else if (category_ == Category::Recording) {
@@ -245,7 +255,7 @@ void CaptureHistoryPage::refresh()
         } else {
             message = CapturePreferences::current().clipboardHistoryEnabled
                 ? QStringLiteral("复制的文字、图片和文件会显示在这里。")
-                : QStringLiteral("开启上方「记录剪贴板」后，新复制的文字、图片和文件会显示在这里。");
+                : QStringLiteral("记录已暂停。可在「功能设置 → 剪贴板」恢复记录。");
         }
     }
     empty_->setText(message);
@@ -322,7 +332,7 @@ void CaptureHistoryPage::loadThumbnail()
 
 void CaptureHistoryPage::startPreview(Card& card)
 {
-    preview_->schedule(card, card.entry().media, card.entry().clipboard);
+    if (CapturePreferences::current().historyHoverPreview) preview_->schedule(card, card.entry().media, card.entry().clipboard);
 }
 
 void CaptureHistoryPage::leavePreview(const Card& card)
@@ -353,6 +363,10 @@ void CaptureHistoryPage::runAction(const Entry& entry, Action action, QWidget& a
                 status_->setText(QStringLiteral("系统无法打开此链接。"));
                 status_->show();
             }
+        } else if (action == Action::Favorite) {
+            const bool saved = clipboard_.setFavorite(record.path, !clip.favorite);
+            status_->setText(saved ? QString{} : QStringLiteral("无法更新收藏"));
+            status_->setVisible(!saved);
         } else if (action == Action::Remove) {
             const bool removed = clipboard_.removeEntry(record.path);
             status_->setText(removed ? QString{} : QStringLiteral("无法删除这条剪贴板记录"));

@@ -1,4 +1,5 @@
 #include "platform/screen_capture.h"
+#include "clipboard_paste.h"
 
 #include <QWidget>
 #include "cg_image.h"
@@ -6,6 +7,7 @@
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <Carbon/Carbon.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 
 #include <QGuiApplication>
@@ -26,12 +28,22 @@ struct RememberedForegroundApp
     NSRunningApplication* lastExternalApp = nil;
     id workspaceObserver = nil;
     uint64_t generation = 0;
+    uint64_t externalFocusGeneration = 0;
 };
 
 RememberedForegroundApp& rememberedForegroundApp()
 {
     static RememberedForegroundApp state;
     return state;
+}
+
+void trackExternalApplication(NSRunningApplication* app)
+{
+    const auto pid = app.processIdentifier;
+    if (pid <= 0 || pid == getpid()) return;
+    auto& state = rememberedForegroundApp();
+    if (state.lastExternalApp.processIdentifier != pid) ++state.externalFocusGeneration;
+    state.lastExternalApp = app;
 }
 
 NSWindow* nativeWindow(QWidget& widget)
@@ -118,13 +130,16 @@ struct VisibleWindows
     QList<pid_t> owners;
 };
 
+NSArray<NSDictionary*>* onScreenWindows()
+{
+    return CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+                                                       kCGNullWindowID));
+}
+
 VisibleWindows visibleWindows(CGRect display, pid_t processId, const QSet<CGWindowID>& includedWindowIds)
 {
-    const auto options = kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements;
-    NSArray<NSDictionary*>* entries = CFBridgingRelease(
-        CGWindowListCopyWindowInfo(options, kCGNullWindowID));
     VisibleWindows windows;
-    for (NSDictionary* entry in entries) {
+    for (NSDictionary* entry in onScreenWindows()) {
         NSNumber* owner = entry[(__bridge NSString*)kCGWindowOwnerPID];
         NSNumber* layer = entry[(__bridge NSString*)kCGWindowLayer];
         NSNumber* windowNumber = entry[(__bridge NSString*)kCGWindowNumber];
@@ -183,20 +198,26 @@ QRectF elementBounds(pid_t owner, QPointF globalPosition)
     }
 }
 
+NSArray<NSDictionary*>* visibleApplicationWindows(pid_t pid)
+{
+    auto* windows = [NSMutableArray<NSDictionary*> array];
+    for (NSDictionary* entry in onScreenWindows()) {
+        NSNumber* owner = entry[(__bridge NSString*)kCGWindowOwnerPID];
+        NSNumber* layer = entry[(__bridge NSString*)kCGWindowLayer];
+        if (owner && owner.intValue == pid && layer && layer.intValue == 0) [windows addObject:entry];
+    }
+    return windows;
+}
+
 QList<QRectF> frontmostAppWindows()
 {
     const pid_t active = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
     if (active <= 0 || active == getpid()) return {};
-    const auto options = kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements;
-    NSArray<NSDictionary*>* entries = CFBridgingRelease(CGWindowListCopyWindowInfo(options, kCGNullWindowID));
     QList<QRectF> result;
-    for (NSDictionary* entry in entries) {
-        NSNumber* owner = entry[(__bridge NSString*)kCGWindowOwnerPID];
-        NSNumber* layer = entry[(__bridge NSString*)kCGWindowLayer];
+    for (NSDictionary* entry in visibleApplicationWindows(active)) {
         CFDictionaryRef value = (__bridge CFDictionaryRef)entry[(__bridge NSString*)kCGWindowBounds];
         CGRect bounds;
-        if (!owner || owner.intValue != active || !layer || layer.intValue != 0 || !value
-            || !CGRectMakeWithDictionaryRepresentation(value, &bounds) || CGRectIsEmpty(bounds)) continue;
+        if (!value || !CGRectMakeWithDictionaryRepresentation(value, &bounds) || CGRectIsEmpty(bounds)) continue;
         result.append(QRectF(bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height));
     }
     return result;
@@ -237,20 +258,14 @@ void installExternalAppFocusTracker()
     auto& state = rememberedForegroundApp();
     if (state.workspaceObserver) return;
 
-    NSRunningApplication* active = NSWorkspace.sharedWorkspace.frontmostApplication;
-    if (active && active.processIdentifier > 0 && active.processIdentifier != getpid()) {
-        state.lastExternalApp = active;
-    }
+    trackExternalApplication(NSWorkspace.sharedWorkspace.frontmostApplication);
 
     state.workspaceObserver = [NSWorkspace.sharedWorkspace.notificationCenter
         addObserverForName:NSWorkspaceDidActivateApplicationNotification
                     object:nil
                      queue:NSOperationQueue.mainQueue
                 usingBlock:^(NSNotification* notification) {
-                    NSRunningApplication* activated = notification.userInfo[NSWorkspaceApplicationKey];
-                    if (activated && activated.processIdentifier > 0 && activated.processIdentifier != getpid()) {
-                        rememberedForegroundApp().lastExternalApp = activated;
-                    }
+                    trackExternalApplication(notification.userInfo[NSWorkspaceApplicationKey]);
                 }];
 }
 
@@ -265,7 +280,7 @@ void rememberForegroundAppBeforeCapture()
         return;
     }
     state.app = active;
-    state.lastExternalApp = active;
+    trackExternalApplication(active);
 }
 
 void orderWindowsBelowRememberedApp(const QList<QWidget*>& ownWindows)
@@ -345,6 +360,98 @@ bool isForegroundAppFullscreen()
     return false;
 }
 
+std::uint64_t clipboardSequenceNumber()
+{
+    return QGuiApplication::platformName() == QLatin1String("cocoa") ? NSPasteboard.generalPasteboard.changeCount : 0;
+}
+
+namespace {
+
+id clipboardAccessibilityAttribute(id element, CFStringRef attribute)
+{
+    CFTypeRef value = nullptr;
+    if (AXUIElementCopyAttributeValue((__bridge AXUIElementRef)element, attribute, &value) != kAXErrorSuccess) return nil;
+    return CFBridgingRelease(value);
+}
+
+id focusedClipboardField(id application, pid_t pid)
+{
+    if (id field = clipboardAccessibilityAttribute(application, kAXFocusedUIElementAttribute)) return field;
+    id system = CFBridgingRelease(AXUIElementCreateSystemWide());
+    id field = clipboardAccessibilityAttribute(system, kAXFocusedUIElementAttribute);
+    pid_t owner = 0;
+    if (field && AXUIElementGetPid((__bridge AXUIElementRef)field, &owner) == kAXErrorSuccess && owner == pid) return field;
+    return nil;
+}
+
+id focusedClipboardWindow(id application, pid_t pid)
+{
+    if (id window = clipboardAccessibilityAttribute(application, kAXFocusedWindowAttribute)) return window;
+    if (id field = focusedClipboardField(application, pid)) return clipboardAccessibilityAttribute(field, kAXWindowAttribute);
+    return nil;
+}
+
+CGWindowID frontClipboardWindowId(pid_t pid)
+{
+    NSDictionary* window = visibleApplicationWindows(pid).firstObject;
+    return [window[(__bridge NSString*)kCGWindowNumber] unsignedIntValue];
+}
+
+} // namespace
+
+ClipboardPasteTarget foregroundClipboardPasteTarget()
+{
+    if (QGuiApplication::platformName() != QLatin1String("cocoa")) return {};
+    NSRunningApplication* app = NSWorkspace.sharedWorkspace.frontmostApplication;
+    if (!app || app.processIdentifier == getpid()) return {};
+    const auto pid = app.processIdentifier;
+    trackExternalApplication(app);
+    const auto focusGeneration = rememberedForegroundApp().externalFocusGeneration;
+    const auto restore = [app, pid, focusGeneration] {
+        if (rememberedForegroundApp().externalFocusGeneration != focusGeneration) return;
+        NSRunningApplication* current = NSWorkspace.sharedWorkspace.frontmostApplication;
+        if (!current || current.processIdentifier == getpid()
+            || (current.processIdentifier == pid && NSApp.isActive && NSApp.keyWindow)) {
+            activateRememberedApplication(app);
+        }
+    };
+    using Result = ClipboardPasteResult;
+    if (!CGPreflightPostEventAccess() || !hasWindowElementAccess()) return {restore, [] { return Result::AccessDenied; }};
+    id accessibilityApp = CFBridgingRelease(AXUIElementCreateApplication(pid));
+    AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)accessibilityApp, 0.075f);
+    id window = focusedClipboardWindow(accessibilityApp, pid);
+    const auto windowId = frontClipboardWindowId(pid);
+    if (!window && !windowId) return {restore, [] { return Result::NoTargetWindow; }};
+    return {restore, [pid, app, accessibilityApp, window, windowId, focusGeneration] {
+        if (app.terminated || rememberedForegroundApp().externalFocusGeneration != focusGeneration) return Result::TargetChanged;
+        const auto frontmost = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+        if (!frontmost || frontmost == getpid()) return Result::WaitingForFocus;
+        if (frontmost != pid) return Result::TargetChanged;
+        // Some editors rebuild AX elements as focus returns. Use the original native window
+        // as a fallback and let the verified application route Paste to its current caret.
+        const bool sameAccessibilityWindow = window && [window isEqual:focusedClipboardWindow(accessibilityApp, pid)];
+        const auto currentWindowId = !sameAccessibilityWindow && windowId ? frontClipboardWindowId(pid) : 0;
+        if (!matchesClipboardPasteWindow(sameAccessibilityWindow, windowId, currentWindowId)) {
+            return Result::WaitingForFocus;
+        }
+        if (NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != pid) return Result::TargetChanged;
+        constexpr auto modifiers = kCGEventFlagMaskCommand | kCGEventFlagMaskControl
+            | kCGEventFlagMaskAlternate | kCGEventFlagMaskShift;
+        if (CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState) & modifiers) return Result::WaitingForFocus;
+        const auto down = CGEventCreateKeyboardEvent(nullptr, kVK_ANSI_V, true);
+        const auto up = CGEventCreateKeyboardEvent(nullptr, kVK_ANSI_V, false);
+        if (down && up) {
+            CGEventSetFlags(down, kCGEventFlagMaskCommand);
+            CGEventSetFlags(up, kCGEventFlagMaskCommand);
+            CGEventPostToPid(pid, down);
+            CGEventPostToPid(pid, up);
+        }
+        if (down) CFRelease(down);
+        if (up) CFRelease(up);
+        return down && up ? Result::Sent : Result::Unavailable;
+    }};
+}
+
 bool scrollCaptureTarget()
 {
     if (!CGPreflightPostEventAccess()) return false;
@@ -353,6 +460,11 @@ bool scrollCaptureTarget()
     CGEventPost(kCGHIDEventTap, event);
     CFRelease(event);
     return true;
+}
+
+bool hasWindowElementAccess()
+{
+    return AXIsProcessTrusted();
 }
 
 bool requestWindowElementAccess()
@@ -428,7 +540,7 @@ void captureScreen(QScreen& screen, QObject& context, bool findWindows,
                 const CGRect displayBounds = CGDisplayBounds(displayId);
                 const auto windows = findWindows ? visibleWindows(displayBounds, processId, includedWindowIds) : VisibleWindows{};
                 ElementLookup findElement;
-                if (findElements && !windows.owners.isEmpty() && AXIsProcessTrusted()) {
+                if (findElements && !windows.owners.isEmpty() && hasWindowElementAccess()) {
                     const QPointF origin(displayBounds.origin.x, displayBounds.origin.y);
                     findElement = [owners = windows.owners, origin, processId](qsizetype window, QPointF position) -> QRectF {
                         if (window < 0 || window >= owners.size() || owners[window] == processId) return {};

@@ -5,6 +5,8 @@
 #include "capture_recording.h"
 #include "capture/capture_session.h"
 #include "clipboard_monitor.h"
+#include "clipboard_paste.h"
+#include "clipboard/clipboard_popup.h"
 #include "config/capture_history.h"
 #include "config/clipboard_history.h"
 #include "editor/image_workspace.h"
@@ -70,6 +72,7 @@
 #include <QScrollBar>
 #include <QSet>
 #include <QSettings>
+#include <QShortcut>
 #include <QSignalSpy>
 #include <QSpinBox>
 #include <QStyleHints>
@@ -95,6 +98,252 @@ class SettingsHistoryRecordingTests final : public CaptureUiTestBase
     Q_OBJECT
 
 private slots:
+    void quickClipboardSearchesSharedHistoryAndRestoresSelection()
+    {
+        auto preferences = CapturePreferences::load();
+        preferences.clipboardHistoryEnabled = false;
+        preferences.clipboardAutoPaste = true;
+        QVERIFY(preferences.save());
+        ClipboardHistory history(temp_.filePath(QStringLiteral("quick-clipboard")));
+        history.recordText(QStringLiteral("first fixture"));
+        history.recordText(QStringLiteral("second fixture"));
+        QImage image(32, 24, QImage::Format_ARGB32);
+        image.fill(Qt::red);
+        history.recordImage(image);
+        using CloseAction = ClipboardPopup::CloseAction;
+        std::optional<CloseAction> request;
+        QString pastedPath;
+        bool prepared = false;
+        ClipboardPopup popup(history, {
+            .finished = [&](CloseAction action, QString path) {
+                QVERIFY(prepared && !popup.isVisible());
+                request = action;
+                pastedPath = std::move(path);
+            },
+            .prepareFocusHandoff = [&] {
+                QVERIFY(popup.isVisible());
+                prepared = true;
+            },
+        });
+        popup.openAt(QPoint(40, 40));
+        auto* search = popup.findChild<QLineEdit*>(QStringLiteral("clipboardQuickSearch"));
+        auto* list = popup.findChild<QListWidget*>(QStringLiteral("clipboardQuickList"));
+        QVERIFY(!popup.findChild<QTabBar*>(QStringLiteral("clipboardQuickTypes")));
+        QVERIFY(!popup.findChild<QPushButton*>(QStringLiteral("clipboardQuickRecording")));
+        QVERIFY(popup.findChild<QLabel*>(QStringLiteral("clipboardQuickStatus"))->text().contains(QStringLiteral("记录已暂停")));
+        QCOMPARE(list->count(), 3);
+        QCOMPARE(list->item(0)->text(), QStringLiteral("图片 32 × 24"));
+        QCOMPARE(list->item(1)->text(), QStringLiteral("second fixture"));
+        search->setText(QStringLiteral("first"));
+        QCOMPARE(list->count(), 1);
+        QTest::keyClick(search, Qt::Key_Return);
+        QCOMPARE(request, std::optional(CloseAction::Paste));
+        QCOMPARE(pastedPath, history.entries({.keyword = QStringLiteral("first")}).first().path);
+        QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("first fixture"));
+        QVERIFY(!popup.isVisible());
+    }
+
+    void clipboardPasteAcceptsAStableWindowWithoutAnAccessibilityMatch()
+    {
+        QVERIFY(matchesClipboardPasteWindow(true, 0, 0));
+        QVERIFY(matchesClipboardPasteWindow(false, 41, 41));
+        QVERIFY(!matchesClipboardPasteWindow(false, 41, 42));
+        QVERIFY(!matchesClipboardPasteWindow(false, 41, 0));
+        QVERIFY(!matchesClipboardPasteWindow(false, 0, 0));
+    }
+
+    void quickClipboardPinKeepsPanelOpenOnOutsideClick()
+    {
+        ClipboardHistory history(temp_.filePath(QStringLiteral("quick-clipboard-pin")));
+        using CloseAction = ClipboardPopup::CloseAction;
+        std::optional<CloseAction> closed;
+        bool targetDiscarded = false;
+        ClipboardPopup popup(history, {.finished = [&](CloseAction action, QString) { closed = action; },
+                                       .discardPasteTarget = [&] { targetDiscarded = true; }});
+        popup.openAt(QPoint(40, 40));
+        auto* pin = popup.findChild<QPushButton*>(QStringLiteral("clipboardQuickPin"));
+        QVERIFY(pin && pin->isCheckable());
+        QVERIFY(!pin->isChecked());
+        pin->click();
+        QVERIFY(pin->isChecked());
+        popup.dismissFromOutside();
+        QVERIFY(popup.isVisible());
+        QVERIFY(targetDiscarded);
+        QVERIFY(!closed.has_value());
+        pin->click();
+        QVERIFY(!pin->isChecked());
+        popup.dismissFromOutside();
+        QVERIFY(!popup.isVisible());
+        QCOMPARE(closed, std::optional(CloseAction::ReleaseTarget));
+    }
+
+    void quickClipboardHeaderUsesIconsAndPanelHoverTips()
+    {
+        ClipboardHistory history(temp_.filePath(QStringLiteral("quick-clipboard-pin-hover")));
+        ClipboardPopup popup(history, {.finished = [](ClipboardPopup::CloseAction, QString) {}});
+        popup.openAt(QPoint(40, 40));
+        auto* tip = popup.findChild<FloatingTip*>();
+        QVERIFY(tip);
+        for (const auto* name : {"clipboardQuickPin", "clipboardQuickSettings", "clipboardQuickClose"}) {
+            auto* button = popup.findChild<QPushButton*>(QString::fromLatin1(name));
+            QVERIFY(button);
+            QVERIFY(button->text().isEmpty());
+            QVERIFY(!button->icon().isNull());
+            QVERIFY(!button->accessibleName().isEmpty());
+            const auto position = button->rect().center();
+            QEnterEvent enter(position, button->mapTo(&popup, position), button->mapToGlobal(position));
+            QApplication::sendEvent(button, &enter);
+            QTRY_VERIFY(tip->isVisible());
+            QCOMPARE(tip->window(), &popup);
+            QVERIFY(!tip->windowHandle());
+            QVERIFY(popup.rect().contains(tip->geometry()));
+            QVERIFY(!button->isChecked());
+            QEvent leave(QEvent::Leave);
+            QApplication::sendEvent(button, &leave);
+            QVERIFY(!tip->isVisible());
+        }
+    }
+
+    void clipboardQuickSettingsCascadeBeyondPanelAndConfirmUnusedDeletion()
+    {
+        ClipboardHistory history(temp_.filePath(QStringLiteral("quick-clipboard-options")));
+        history.recordText(QStringLiteral("favorite"));
+        QVERIFY(history.setFavorite(history.entries().first().path, true));
+        history.recordText(QStringLiteral("first line\nsecond line\nthird line"));
+        bool openedSettings = false;
+        ClipboardPopup popup(history, {.finished = [](ClipboardPopup::CloseAction, QString) {},
+            .settings = [&] { openedSettings = true; },
+            .applyPreferences = [](const CapturePreferences& preferences) { return preferences.save(); }});
+        popup.openAt(QPoint(40, 40));
+        auto* settings = popup.findChild<QPushButton*>(QStringLiteral("clipboardQuickSettings"));
+        auto* list = popup.findChild<QListWidget*>(QStringLiteral("clipboardQuickList"));
+        const auto openMenu = [&] {
+            settings->click();
+            return popup.findChildren<PopupMenu*>().last();
+        };
+        const auto trigger = [](PopupMenu& menu, const QString& text) {
+            const int row = menu.findRow(text);
+            QVERIFY(row >= 0);
+            menu.triggerRow(row);
+        };
+        const auto rowCenter = [](const PopupMenu& menu, int row, int separators = 0) {
+            return QPoint(menu.width() / 2, PopupMenu::kMenuPadY + (row - separators) * PopupMenu::kRowHeight
+                + separators * PopupMenu::kSeparatorHeight + PopupMenu::kRowHeight / 2);
+        };
+        const auto hover = [](PopupMenu& menu, QPoint position) {
+            QMouseEvent move(QEvent::MouseMove, position, menu.mapToGlobal(position), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(&menu, &move);
+        };
+        const auto singleLineHeight = list->sizeHintForRow(0);
+        QPointer<PopupMenu> menu = openMenu();
+        QVERIFY(menu->isVisible() && !menu->isWindow());
+        const QRect panelBounds(popup.mapToGlobal(QPoint()), popup.size());
+        const QRect menuBounds(menu->mapToGlobal(QPoint()), menu->size());
+        const auto workArea = popup.screen()->availableGeometry();
+        hover(*menu, rowCenter(*menu, menu->findRow(QStringLiteral("快速选项"))));
+        QPointer<PopupMenu> options = popup.findChildren<PopupMenu*>().last();
+        QVERIFY(options != menu && options->isVisible() && options->isWindow());
+        QCOMPARE(options->parentWidget(), &popup);
+        QVERIFY(options->windowFlags().testFlag(Qt::WindowDoesNotAcceptFocus));
+        QVERIFY(workArea.contains(options->geometry()));
+        QVERIFY(!panelBounds.contains(options->geometry()));
+        QVERIFY(!menuBounds.intersects(options->geometry()));
+
+        hover(*menu, rowCenter(*menu, menu->findRow(QStringLiteral("粘贴后移到顶部"))));
+        hover(*options, rowCenter(*options, options->findRow(QStringLiteral("每剪贴项行数"))));
+        QPointer<PopupMenu> rows = popup.findChildren<PopupMenu*>().last();
+        QVERIFY(rows != options && rows != menu && rows->isVisible() && rows->isWindow());
+        QCOMPARE(rows->parentWidget(), &popup);
+        QVERIFY(workArea.contains(rows->geometry()));
+        QVERIFY(!options->geometry().intersects(rows->geometry()));
+        QTest::qWait(180);
+        QVERIFY(menu && options && rows && menu->isVisible() && options->isVisible() && rows->isVisible());
+        QTest::mouseClick(rows, Qt::LeftButton, {}, rowCenter(*rows, rows->findRow(QStringLiteral("3 行"))));
+        QVERIFY(!openedSettings);
+        QCOMPARE(CapturePreferences::current().clipboardPreviewLines, 3);
+        QVERIFY(popup.isVisible());
+        QVERIFY(list->sizeHintForRow(0) > singleLineHeight);
+
+        menu = openMenu();
+        trigger(*menu, QStringLiteral("粘贴后移到顶部"));
+        QVERIFY(CapturePreferences::current().clipboardMovePastedToTop);
+        menu = openMenu();
+        hover(*menu, rowCenter(*menu, menu->findRow(QStringLiteral("删除所有未使用的剪贴项…")), 1));
+        QCOMPARE(popup.findChildren<PopupMenu*>().last(), menu);
+        trigger(*menu, QStringLiteral("删除所有未使用的剪贴项…"));
+        QPointer<PopupMenu> confirmation = popup.findChildren<PopupMenu*>().last();
+        QVERIFY(confirmation != menu && confirmation->isVisible());
+        QCOMPARE(history.entries().size(), 2);
+        auto* search = popup.findChild<QLineEdit*>(QStringLiteral("clipboardQuickSearch"));
+        QTest::keyClick(search, Qt::Key_Escape);
+        QVERIFY(menu && menu->isVisible() && (!confirmation || !confirmation->isVisible()));
+        QCOMPARE(history.entries().size(), 2);
+        trigger(*menu, QStringLiteral("删除所有未使用的剪贴项…"));
+        confirmation = popup.findChildren<PopupMenu*>().last();
+        QVERIFY(confirmation->findRow(QStringLiteral("将删除 1 条未使用的记录")) >= 0);
+        trigger(*confirmation, QStringLiteral("确认删除"));
+        QCOMPARE(history.entries().size(), 1);
+        QVERIFY(history.entries().first().favorite);
+        QVERIFY(popup.isVisible());
+    }
+
+    void quickClipboardDoubleClickWaitsForMouseRelease()
+    {
+        ClipboardHistory history(temp_.filePath(QStringLiteral("quick-clipboard-double-click")));
+        history.recordText(QStringLiteral("double-click fixture"));
+        using CloseAction = ClipboardPopup::CloseAction;
+        std::optional<CloseAction> closed;
+        ClipboardPopup popup(history, {.finished = [&](CloseAction action, QString) { closed = action; }});
+        popup.openAt(QPoint(40, 40));
+        auto* list = popup.findChild<QListWidget*>(QStringLiteral("clipboardQuickList"));
+        auto* viewport = list->viewport();
+        const auto position = list->visualItemRect(list->item(0)).center();
+        QSignalSpy doubleClicked(list, &QListWidget::doubleClicked);
+        QTest::mouseClick(viewport, Qt::LeftButton, {}, position);
+        QTest::mouseDClick(viewport, Qt::LeftButton, {}, position);
+        QCOMPARE(doubleClicked.size(), 1);
+        QCoreApplication::processEvents();
+        QVERIFY(popup.isVisible());
+        QVERIFY(!closed.has_value());
+        QTest::mouseRelease(viewport, Qt::LeftButton, {}, position);
+        QTRY_COMPARE(closed, std::optional(CloseAction::Paste));
+        QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("double-click fixture"));
+        QVERIFY(!popup.isVisible());
+    }
+
+    void quickClipboardTogglesFavoritesAndSelectsByNumber()
+    {
+        ClipboardHistory history(temp_.filePath(QStringLiteral("quick-clipboard-keys")));
+        history.recordText(QStringLiteral("first fixture"));
+        history.recordText(QStringLiteral("second fixture"));
+        using CloseAction = ClipboardPopup::CloseAction;
+        std::optional<CloseAction> closed;
+        ClipboardPopup popup(history, {.finished = [&](CloseAction action, QString) { closed = action; }});
+        popup.openAt(QPoint(40, 40));
+        auto* list = popup.findChild<QListWidget*>(QStringLiteral("clipboardQuickList"));
+        const auto triggerShortcut = [&](const QKeySequence& sequence) {
+            for (auto* shortcut : popup.findChildren<QShortcut*>()) {
+                if (shortcut->key() != sequence) continue;
+                QVERIFY(QMetaObject::invokeMethod(shortcut, "activated"));
+                return;
+            }
+            QFAIL("Missing clipboard shortcut");
+        };
+        QCOMPARE(list->count(), 2);
+        triggerShortcut(QKeySequence(Qt::CTRL | Qt::Key_D));
+        const auto favorites = history.entries({.type = ClipboardHistoryFilter::Type::Favorites});
+        QCOMPARE(favorites.size(), 1);
+        QCOMPARE(favorites.first().text, QStringLiteral("second fixture"));
+        QCOMPARE(list->count(), 2);
+        QCOMPARE(list->item(0)->text(), QStringLiteral("★ second fixture"));
+        triggerShortcut(QKeySequence(Qt::CTRL | Qt::Key_2));
+        QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("first fixture"));
+        QCOMPARE(closed, std::optional(CloseAction::Paste));
+        popup.openAt(QPoint(40, 40));
+        popup.hide();
+        QCOMPARE(closed, std::optional(CloseAction::ReleaseTarget));
+    }
+
     void initTestCase() { initUiTestCase(); }
     void init() { resetUiTestState(); }
     void cleanup() { cleanupUiTestState(); }
@@ -184,7 +433,7 @@ private slots:
         for (auto* other : otherRows) QVERIFY(!other->isVisible());
     }
 
-    void recordsConflictsClearsAndResetsNewGlobalShortcuts()
+    void ordersAndEditsGlobalShortcuts()
     {
         CapturePreferences applied;
         int saves = 0;
@@ -195,16 +444,19 @@ private slots:
         }, [](ActionId) {}, [](bool) {});
         settings.show();
         const auto buttons = settings.findChildren<QPushButton*>(QStringLiteral("shortcutRecord"));
-        QCOMPARE(buttons.size(), 8);
+        QCOMPARE(buttons.size(), globalShortcutCount);
+        QCOMPARE(buttons[0]->accessibleName(), QStringLiteral("区域截图"));
+        QCOMPARE(buttons[1]->accessibleName(), QStringLiteral("快捷剪贴板"));
+        auto* translate = buttons[2];
+        QCOMPARE(translate->accessibleName(), QStringLiteral("快捷翻译"));
+        QCOMPARE(translate->text(), QStringLiteral("点击设置"));
         const auto recordFor = [&](const QString& name) {
             for (auto* button : buttons) if (button->accessibleName() == name) return button;
             return static_cast<QPushButton*>(nullptr);
         };
         auto* longCapture = recordFor(QStringLiteral("滚动长截图"));
-        auto* translate = recordFor(QStringLiteral("快捷翻译"));
-        QVERIFY(longCapture && translate);
+        QVERIFY(longCapture);
         QCOMPARE(longCapture->text(), QStringLiteral("点击设置"));
-        QCOMPARE(translate->text(), QStringLiteral("点击设置"));
 
         const auto record = [](QPushButton* button, Qt::Key key) {
             button->click();
@@ -234,6 +486,56 @@ private slots:
         }
         QCOMPARE(saves, 4);
         QCOMPARE(applied.shortcuts, ActionRegistry::defaultShortcuts());
+    }
+
+    void settingsHelpUsesInvertedTextInBothThemes()
+    {
+        const auto restoreTheme = qScopeGuard([&] { themes_.setPreference(Qt::ColorScheme::Light); });
+        SettingsWindow settings(themes_, clipboardHistory_, {}, [](const CapturePreferences&, SettingsWindow::Change) {
+            return SettingsWindow::ApplyResult{};
+        }, [](ActionId) {}, [](bool) {});
+        settings.show();
+        settings.selectClipboardSettings();
+        auto* tabs = settings.findChild<QTabBar*>(QStringLiteral("featureTabs"));
+        const auto buttons = settings.findChildren<QPushButton*>(QStringLiteral("settingHelp"));
+        QVERIFY(tabs && !buttons.isEmpty());
+
+        for (const auto scheme : {Qt::ColorScheme::Light, Qt::ColorScheme::Dark}) {
+            themes_.setPreference(scheme);
+            const auto& tokens = themes_.tokens();
+            QSet<QPushButton*> checked;
+            for (int tab = 0; tab < tabs->count(); ++tab) {
+                tabs->setCurrentIndex(tab);
+                for (auto* help : buttons) {
+                    if (!help->isVisible()) continue;
+                    const auto position = help->rect().center();
+                    QEnterEvent enter(position, help->mapTo(&settings, position), help->mapToGlobal(position));
+                    QApplication::sendEvent(help, &enter);
+                    const auto labels = settings.findChildren<QLabel*>(QStringLiteral("settingHelpText"));
+                    const auto visible = std::ranges::find_if(labels, &QLabel::isVisible);
+                    QVERIFY2(visible != labels.end(), qPrintable(help->accessibleName()));
+                    auto* label = *visible;
+                    QVERIFY(!label->text().isEmpty());
+                    QCOMPARE(label->palette().color(QPalette::WindowText), tokens.hoverTipFg);
+
+                    auto* bubble = label->window();
+                    const auto painted = bubble->grab().toImage().convertToFormat(QImage::Format_ARGB32);
+                    QCOMPARE(painted.pixelColor(qRound(4 * painted.devicePixelRatio()), painted.height() / 2), tokens.hoverTipBg);
+                    bool contrastingText = false;
+                    for (int y = 0; y < painted.height() && !contrastingText; ++y) {
+                        const auto* pixels = reinterpret_cast<const QRgb*>(painted.constScanLine(y));
+                        contrastingText = std::any_of(pixels, pixels + painted.width(), [&](QRgb pixel) {
+                            return qAlpha(pixel) == 255 && qAbs(QColor::fromRgb(pixel).lightness() - tokens.hoverTipFg.lightness()) <= 24;
+                        });
+                    }
+                    QVERIFY2(contrastingText, qPrintable(help->accessibleName()));
+                    QEvent leave(QEvent::Leave);
+                    QApplication::sendEvent(help, &leave);
+                    checked.insert(help);
+                }
+            }
+            QCOMPARE(checked.size(), buttons.size());
+        }
     }
 
     void appliesThemeToOpenWindowsAndFollowsSystem()
@@ -643,7 +945,7 @@ private slots:
         QVERIFY(savedCaptures().isEmpty());
         QCOMPARE(savedCaptures({}, Kind::Recording).size(), 1);
 
-        // Clipboard tab hides directory bar and shows clipboard toggle & records
+        // Clipboard tab hides the media directory bar.
         tabs->setCurrentIndex(1);
         QVERIFY(!dirPath->isVisible());
         auto* clipPage = window.findChild<QWidget*>(QStringLiteral("clipboardHistory"));
@@ -665,31 +967,77 @@ private slots:
         QVERIFY(savedCaptures({}, Kind::Recording).isEmpty());
     }
 
-    void optsInAndPausesClipboardHistory()
+#ifdef Q_OS_MACOS
+    void refreshesAccessibilityStatusInBothFeatureTabs()
+    {
+        accessibilityPermissionGranted = false;
+        accessibilityPermissionRequests = 0;
+        const auto resetPermission = qScopeGuard([] {
+            accessibilityPermissionGranted = false;
+            accessibilityPermissionRequests = 0;
+        });
+        SettingsWindow window(themes_, clipboardHistory_, {}, [](const CapturePreferences&, SettingsWindow::Change) {
+            return SettingsWindow::ApplyResult{};
+        }, [](ActionId) {}, [](bool) {});
+        window.show();
+        window.selectClipboardSettings();
+        const auto buttons = window.findChildren<QPushButton*>(QStringLiteral("accessibilityPermission"));
+        QCOMPARE(buttons.size(), 2);
+        for (const auto* button : buttons) {
+            QCOMPARE(button->text(), QStringLiteral("请求权限"));
+            QVERIFY(button->isEnabled());
+        }
+        QCOMPARE(accessibilityPermissionRequests, 0);
+        const auto clipboardButton = std::ranges::find_if(buttons, &QPushButton::isVisible);
+        QVERIFY(clipboardButton != buttons.end());
+        (*clipboardButton)->click();
+        QCOMPARE(accessibilityPermissionRequests, 1);
+
+        accessibilityPermissionGranted = true;
+        emit qApp->applicationStateChanged(Qt::ApplicationActive);
+        for (auto* button : buttons) {
+            QCOMPARE(button->text(), QStringLiteral("已开启"));
+            QVERIFY(!button->isEnabled());
+            button->click();
+        }
+        QCOMPARE(accessibilityPermissionRequests, 1);
+        QVERIFY(window.findChild<QLabel*>(QStringLiteral("message"))->text().isEmpty());
+
+        accessibilityPermissionGranted = false;
+        window.findChild<QTabBar*>(QStringLiteral("featureTabs"))->setCurrentIndex(0);
+        for (const auto* button : buttons) {
+            QCOMPARE(button->text(), QStringLiteral("请求权限"));
+            QVERIFY(button->isEnabled());
+        }
+        QCOMPARE(accessibilityPermissionRequests, 1);
+    }
+#endif
+
+    void recordsClipboardByDefaultAndPausesThroughSettings()
     {
         const auto preferences = CapturePreferences::load();
-        QVERIFY(!preferences.clipboardHistoryEnabled);
-        ClipboardHistory history(temp_.filePath(QStringLiteral("clipboard-opt-in")));
-        std::unique_ptr<QObject> monitor;
+        QVERIFY(preferences.clipboardHistoryEnabled);
+        ClipboardHistory history(temp_.filePath(QStringLiteral("clipboard-recording-settings")));
+        auto* clipboard = QApplication::clipboard();
+        clipboard->setText(QStringLiteral("启动前"));
+        QCoreApplication::processEvents();
+        auto monitor = monitorClipboard(history);
         SettingsWindow window(themes_, history, preferences, [&](const CapturePreferences& next, SettingsWindow::Change) {
             if (!next.save()) return SettingsWindow::ApplyResult{QStringLiteral("保存失败")};
             monitor = next.clipboardHistoryEnabled ? monitorClipboard(history) : nullptr;
             return SettingsWindow::ApplyResult{};
         }, [](ActionId) {}, [](bool) {});
         window.show();
-        window.selectHistoryPage();
-        auto* tabs = window.findChild<QTabBar*>(QStringLiteral("historyTabs"));
-        tabs->setCurrentIndex(1);
+        window.selectClipboardSettings();
+        auto* tabs = window.findChild<QTabBar*>(QStringLiteral("featureTabs"));
+        QVERIFY(tabs);
+        QCOMPARE(tabs->currentIndex(), tabs->count() - 2);
         auto* toggle = window.findChild<QCheckBox*>(QStringLiteral("clipboardHistoryEnabled"));
-        QVERIFY(toggle && toggle->isVisible() && !toggle->isChecked());
+        QVERIFY(toggle && toggle->isVisible() && toggle->isChecked());
 
-        auto* clipboard = QApplication::clipboard();
-        clipboard->setText(QStringLiteral("启用前"));
-        toggle->click();
-        QVERIFY(CapturePreferences::load().clipboardHistoryEnabled);
         QCoreApplication::processEvents();
         QVERIFY(history.isEmpty());
-        const auto recorded = QStringLiteral("启用后");
+        const auto recorded = QStringLiteral("启动后");
         clipboard->setText(recorded);
         QTRY_COMPARE(history.entries().size(), 1);
 
@@ -1231,7 +1579,8 @@ private slots:
         QTest::newRow("recording") << 1;
         QTest::newRow("output") << 2;
         QTest::newRow("recognition") << 3;
-        QTest::newRow("other") << 4;
+        QTest::newRow("clipboard") << 4;
+        QTest::newRow("other") << 5;
     }
 
     void restoresOnlyTheActiveFeatureTab()
@@ -1253,6 +1602,14 @@ private slots:
         custom.ocrReflow = true;
         custom.quickTranslateNewSession = true;
         custom.historyHoverPreview = false;
+        custom.clipboardHistoryEnabled = false;
+        custom.clipboardHoverPreview = false;
+        custom.clipboardAutoPaste = false;
+        custom.clipboardRecordText = false;
+        custom.clipboardRecordImages = false;
+        custom.clipboardRecordFiles = false;
+        custom.clipboardEntryLimit = 40;
+        custom.clipboardDiskBudgetMiB = 128;
         custom.featureTips = false;
         custom.recordFramesPerSecond = 9;
         custom.copyAutomatically = true;
@@ -1286,7 +1643,7 @@ private slots:
         auto* reset = window.findChild<QPushButton*>(QStringLiteral("resetFeatureTab"));
         QVERIFY(tabs && tabs->isVisible() && reset && reset->isVisible());
         const QStringList titles{QStringLiteral("基本功能"), QStringLiteral("视频录制"), QStringLiteral("文件输出"),
-                                 QStringLiteral("识别模型"), QStringLiteral("其他功能")};
+                                 QStringLiteral("识别模型"), QStringLiteral("剪贴板"), QStringLiteral("其他功能")};
         QCOMPARE(tabs->count(), titles.size());
         QCOMPARE(tabs->elideMode(), Qt::ElideNone);
         for (int index = 0; index < titles.size(); ++index) QCOMPARE(tabs->tabText(index), titles.at(index));
@@ -1321,15 +1678,24 @@ private slots:
         QCOMPARE(actual.recordMicrophone, tab == 1 ? defaults.recordMicrophone : custom.recordMicrophone);
         QCOMPARE(actual.ocrReflow, tab == 3 ? defaults.ocrReflow : custom.ocrReflow);
         QCOMPARE(actual.quickTranslateNewSession, tab == 3 ? defaults.quickTranslateNewSession : custom.quickTranslateNewSession);
-        QCOMPARE(actual.historyHoverPreview, tab == 4 ? defaults.historyHoverPreview : custom.historyHoverPreview);
-        QCOMPARE(actual.featureTips, tab == 4 ? defaults.featureTips : custom.featureTips);
+        QCOMPARE(actual.historyHoverPreview, tab == 5 ? defaults.historyHoverPreview : custom.historyHoverPreview);
+        const auto& clipboard = tab == 4 ? defaults : custom;
+        QCOMPARE(actual.clipboardHistoryEnabled, clipboard.clipboardHistoryEnabled);
+        QCOMPARE(actual.clipboardHoverPreview, clipboard.clipboardHoverPreview);
+        QCOMPARE(actual.clipboardAutoPaste, clipboard.clipboardAutoPaste);
+        QCOMPARE(actual.clipboardRecordText, clipboard.clipboardRecordText);
+        QCOMPARE(actual.clipboardRecordImages, clipboard.clipboardRecordImages);
+        QCOMPARE(actual.clipboardRecordFiles, clipboard.clipboardRecordFiles);
+        QCOMPARE(actual.clipboardEntryLimit, clipboard.clipboardEntryLimit);
+        QCOMPARE(actual.clipboardDiskBudgetMiB, clipboard.clipboardDiskBudgetMiB);
+        QCOMPARE(actual.featureTips, tab == 5 ? defaults.featureTips : custom.featureTips);
         QCOMPARE(actual.recordFramesPerSecond, tab == 1 ? defaults.recordFramesPerSecond : custom.recordFramesPerSecond);
         QCOMPARE(actual.copyAutomatically, tab == 2 ? defaults.copyAutomatically : custom.copyAutomatically);
         QCOMPARE(actual.recordHistory, tab == 2 ? defaults.recordHistory : custom.recordHistory);
         QCOMPARE(actual.screenshotCornerRadius, tab == 2 ? defaults.screenshotCornerRadius : custom.screenshotCornerRadius);
         QCOMPARE(actual.fileOutput, tab == 2 ? defaults.fileOutput : custom.fileOutput);
         QCOMPARE(actual.ocrEngine, tab == 3 ? defaults.ocrEngine : custom.ocrEngine);
-        QCOMPARE(actual.toolbarAlignment, tab == 4 ? defaults.toolbarAlignment : custom.toolbarAlignment);
+        QCOMPARE(actual.toolbarAlignment, tab == 5 ? defaults.toolbarAlignment : custom.toolbarAlignment);
         QCOMPARE(actual.theme, custom.theme);
         const auto saved = TranslationService::loadSettings();
         const auto& expected = tab == 3 ? translationDefaults : translation;

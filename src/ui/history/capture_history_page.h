@@ -16,6 +16,7 @@
 #include <optional>
 
 class HistoryPreviewPopup;
+class QCheckBox;
 class QComboBox;
 class QDateEdit;
 class QGridLayout;
@@ -47,7 +48,7 @@ private:
         std::optional<ClipboardHistoryEntry> clipboard;
         bool operator==(const Entry&) const = default;
     };
-    enum class Action { Copy, Pin, Open, Folder, Remove, Preview };
+    enum class Action { Copy, Pin, Open, Folder, Remove, Preview, Favorite };
 
     static constexpr int kMaxThumbnailWorkers = 4;
     static constexpr int kMaxThumbnailCache = 160;
@@ -79,6 +80,7 @@ private:
     QLineEdit* fileName_;
     QComboBox* time_;
     QComboBox* tagFilter_;
+    QCheckBox* favoritesOnly_ = nullptr;
     QDateEdit* from_;
     QDateEdit* through_;
     QStackedWidget* body_;

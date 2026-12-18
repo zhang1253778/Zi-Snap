@@ -79,6 +79,7 @@ QString expandTokens(QString qss, const ThemeManager::Tokens& t, bool dark)
         {QLatin1StringView("{{toolbarAccent}}"), t.toolbarAccent.name()},
         {QLatin1StringView("{{infoHudBg}}"), cssRgba(t.infoHudBg)},
         {QLatin1StringView("{{infoHudFg}}"), cssRgba(t.infoHudFg)},
+        {QLatin1StringView("{{hoverTipFg}}"), t.hoverTipFg.name()},
     };
     for (const auto& [key, value] : table) qss.replace(key, value);
     return qss;
@@ -227,9 +228,25 @@ QString buildEditorQss()
 QString buildHistoryQss()
 {
     return QStringLiteral(R"QSS(
-        QFrame#captureHistoryCard, QFrame#historyPreview {
+        QFrame#captureHistoryCard, QFrame#historyPreview, QFrame#clipboardPopup {
             background: {{card}}; border: 1px solid {{border}}; border-radius: 10px;
         }
+        #clipboardPopup QPushButton { padding: 0; }
+        #clipboardPopup QPushButton:hover,
+        #clipboardPopup QPushButton:focus { border-color: {{secondary}}; background: {{outlineHover}}; }
+        #clipboardPopup QPushButton:pressed { background: {{selected}}; }
+        #clipboardPopup QPushButton:checked {
+            background: {{successBg}}; border-color: {{successBorder}}; color: {{successFg}};
+        }
+        #clipboardPopup QPushButton:checked:hover,
+        #clipboardPopup QPushButton:checked:focus { border-color: {{successFg}}; }
+        #clipboardPopup QPushButton:checked:pressed { background: {{successBorder}}; }
+        #clipboardPopup QLineEdit { min-height: 24px; }
+        #clipboardPopup QListWidget {
+            background: {{card}}; alternate-background-color: {{surface}};
+            border: 1px solid {{border}}; border-radius: 6px;
+        }
+        #clipboardPopup QListWidget::item:selected { background: {{selected}}; color: {{foreground}}; }
         #captureHistoryCard QLabel#historyThumbnail, #captureHistoryCard QLabel#clipboardCardText {
             background: {{historyThumbBg}}; color: {{secondary}}; border-radius: 8px; font-size: 12px;
         }
@@ -340,6 +357,7 @@ QString buildSettingsQss()
         #settingsWindow QLabel, #settingsWindow QPushButton, #settingsWindow QComboBox, #settingsWindow QCheckBox, #settingsWindow QLineEdit {
             color: {{foreground}}; font-size: 13px;
         }
+        QLabel#settingHelpText, #settingsWindow QLabel#settingHelpText { color: {{hoverTipFg}}; font-size: 12px; }
         #settingsWindow QLabel#secondary, #settingsWindow QLabel[role="secondary"], #settingsWindow QLabel#version { color: {{secondary}}; font-size: 12px; }
         #settingsWindow QLabel#version { font-size: 11px; color: {{faint}}; }
         #settingsWindow QLabel#brandMark { color: {{accent}}; font-size: 40px; }

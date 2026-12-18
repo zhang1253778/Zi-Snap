@@ -7,6 +7,9 @@
 #include "platform/ocr_backend.h"
 
 #include <QVariantMap>
+#include <QPoint>
+
+#include <optional>
 
 class AnnotationDocument;
 class QScreen;
@@ -16,7 +19,8 @@ struct CapturePreferences
     enum class ToolbarAlignment { Left = 0, Right = 1, Center = 2 };
     enum class PinWheel { Zoom, Crop, Opacity };
     enum class FinishAction { CopyImage, SaveCopyImage, SaveCopyFile };
-    enum class Section { Basic, Recording, Output, Recognition, Other, Toolbar, Appearance, SystemKeys };
+    enum class ClipboardPopupPosition { Cursor, ScreenCenter, LastPosition };
+    enum class Section { Basic, Recording, Output, Recognition, Other, Clipboard, Toolbar, Appearance, SystemKeys };
 
     struct InitialToolDefaults
     {
@@ -69,7 +73,18 @@ struct CapturePreferences
     int ppOcrVariant = 0; // 0 = Tiny (~7MB), 1 = Small (~31MB)
     bool dictionaryMode = false;
     bool quickTranslateNewSession = false;
-    bool clipboardHistoryEnabled = false;
+    bool clipboardHistoryEnabled = true;
+    bool clipboardAutoPaste = true;
+    bool clipboardHoverPreview = true;
+    int clipboardPreviewLines = 1;
+    int clipboardTransparency = 0;
+    ClipboardPopupPosition clipboardPopupPosition = ClipboardPopupPosition::Cursor;
+    bool clipboardMovePastedToTop = false;
+    int clipboardEntryLimit = 100;
+    int clipboardDiskBudgetMiB = 256;
+    bool clipboardRecordText = true;
+    bool clipboardRecordImages = true;
+    bool clipboardRecordFiles = true;
     bool historyHoverPreview = true;
     bool featureTips = true;
     bool shortcutTips = true;
@@ -107,6 +122,8 @@ struct CapturePreferences
     static CaptureOutputSettings currentOutput(CaptureOutputKind kind);
     static QVariantMap lastSelection();
     static void setLastSelection(const QScreen& screen, const QRectF& region);
+    static std::optional<QPoint> lastClipboardPopupPosition();
+    static void setLastClipboardPopupPosition(QPoint position);
     static ScreenshotShadow loadScreenshotShadow();
     static ScreenshotShadow currentScreenshotShadow();
     static void saveScreenshotShadow(const ScreenshotShadow& shadow);

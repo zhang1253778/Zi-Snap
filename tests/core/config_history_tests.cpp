@@ -36,7 +36,7 @@ private slots:
 
     void persistsSettingsAppearanceAndBehavior()
     {
-        QVERIFY(!CapturePreferences::load().clipboardHistoryEnabled);
+        QVERIFY(CapturePreferences::load().clipboardHistoryEnabled);
         CapturePreferences preferences;
         preferences.finishAction = CapturePreferences::FinishAction::SaveCopyFile;
         preferences.pinWheel = CapturePreferences::PinWheel::Opacity;
@@ -51,7 +51,7 @@ private slots:
         preferences.recordMicrophone = true;
         preferences.ocrReflow = true;
         preferences.quickTranslateNewSession = true;
-        preferences.clipboardHistoryEnabled = true;
+        preferences.clipboardHistoryEnabled = false;
         preferences.historyHoverPreview = false;
         preferences.featureTips = false;
         preferences.toolbarAppearance = {2, CaptureToolbar::Theme::Custom, QColor("#123456"), QColor("#eeeeee"), QColor("#ff8800")};
@@ -190,18 +190,20 @@ private slots:
         QCOMPARE(settings.value(pinKey).toStringList(), pin);
         QCOMPARE(settings.value(sizeKey).toInt(), 2);
     }
-    void registersEightGlobalActionsWithStableKeysAndDefaults()
+    void registersGlobalActionsWithStableKeysAndDefaults()
     {
         const std::array expectedKeys{
-            QStringLiteral("capture/shortcut"), QStringLiteral("capture/fullScreenShortcut"),
-            QStringLiteral("capture/repeatShortcut"), QStringLiteral("capture/focusedWindowShortcut"),
-            QStringLiteral("record/shortcut"), QStringLiteral("demo/shortcut"),
-            QStringLiteral("capture/longShortcut"), QStringLiteral("translation/shortcut")
+            QStringLiteral("capture/shortcut"), QStringLiteral("clipboard/shortcut"), QStringLiteral("translation/shortcut"),
+            QStringLiteral("capture/fullScreenShortcut"), QStringLiteral("capture/repeatShortcut"),
+            QStringLiteral("capture/focusedWindowShortcut"), QStringLiteral("capture/longShortcut"),
+            QStringLiteral("record/shortcut"), QStringLiteral("demo/shortcut")
         };
 #ifdef Q_OS_MACOS
         const QKeySequence defaultRegion(Qt::META | Qt::ALT | Qt::Key_A);
+        const QKeySequence defaultClipboard(Qt::META | Qt::ALT | Qt::Key_V);
 #else
         const QKeySequence defaultRegion(Qt::CTRL | Qt::Key_1);
+        const QKeySequence defaultClipboard(Qt::CTRL | Qt::ALT | Qt::Key_V);
 #endif
         QSet<QString> keys;
         QSet<int> ids;
@@ -220,21 +222,56 @@ private slots:
             QCOMPARE(action.shortcutKey, expectedKeys[id]);
             QVERIFY(!keys.contains(action.shortcutKey));
             keys.insert(action.shortcutKey);
-            QCOMPARE(action.defaultShortcut, action.id == ActionId::Region ? defaultRegion : QKeySequence());
+            if (action.id == ActionId::Region) QCOMPARE(action.defaultShortcut, defaultRegion);
+            else if (action.id == ActionId::Clipboard) QCOMPARE(action.defaultShortcut, defaultClipboard);
+            else QVERIFY(action.defaultShortcut.isEmpty());
             QCOMPARE(defaults[id], action.defaultShortcut);
         }
-        QCOMPARE(keys.size(), 8);
+        QCOMPARE(keys.size(), globalShortcutCount);
         QCOMPARE(CapturePreferences::load().shortcuts, defaults);
+        QSettings settings;
+        settings.setValue(QStringLiteral("translation/shortcut"), QStringLiteral("Alt+T"));
 
         auto preferences = CapturePreferences::load();
+        QCOMPARE(preferences.shortcuts[int(ActionId::QuickTranslate)], QKeySequence(Qt::AltModifier | Qt::Key_T));
         preferences.shortcuts[int(ActionId::LongCapture)] = QKeySequence(Qt::AltModifier | Qt::Key_L);
-        preferences.shortcuts[int(ActionId::QuickTranslate)] = QKeySequence(Qt::AltModifier | Qt::Key_T);
+        preferences.shortcuts[int(ActionId::Clipboard)] = QKeySequence(Qt::AltModifier | Qt::Key_3);
         QVERIFY(preferences.save());
         QCOMPARE(CapturePreferences::load().shortcuts, preferences.shortcuts);
-        const QSettings settings;
         QCOMPARE(settings.value(expectedKeys[int(ActionId::LongCapture)]).toString(), QStringLiteral("Alt+L"));
-        QCOMPARE(settings.value(expectedKeys[int(ActionId::QuickTranslate)]).toString(), QStringLiteral("Alt+T"));
+        QCOMPARE(settings.value(expectedKeys[int(ActionId::Clipboard)]).toString(), QStringLiteral("Alt+3"));
     }
+#ifdef Q_OS_MACOS
+    void migratesTheLegacyClipboardShortcutOnce()
+    {
+        QSettings settings;
+        settings.setValue(QStringLiteral("clipboard/shortcut"), QStringLiteral("Alt+V"));
+        const auto index = int(ActionId::Clipboard);
+        auto preferences = CapturePreferences::load();
+        QCOMPARE(preferences.shortcuts[index], ActionRegistry::info(ActionId::Clipboard).defaultShortcut);
+        preferences.shortcuts[index] = QKeySequence(Qt::ALT | Qt::Key_V);
+        QVERIFY(preferences.save());
+        QCOMPARE(CapturePreferences::load().shortcuts[index], preferences.shortcuts[index]);
+    }
+#endif
+
+    void clipboardLimitsKeepAtLeastOneRecord()
+    {
+        const auto directory = temp_.filePath(QStringLiteral("clipboard-low-limits"));
+        {
+            ClipboardHistory history(directory, -5, 0);
+            history.recordText(QStringLiteral("first"));
+            history.recordText(QStringLiteral("second"));
+            QCOMPARE(history.entries().size(), 1);
+        }
+        ClipboardHistory history(directory);
+        history.recordText(QStringLiteral("third"));
+        QCOMPARE(history.entries().size(), 2);
+        history.setLimits(-9, 0);
+        QCOMPARE(history.entries().size(), 1);
+        QCOMPARE(history.entries().first().text, QStringLiteral("third"));
+    }
+
     void usesIndependentOutputDirectoriesAndExpandsNameTemplates()
     {
         using Kind = CaptureOutputKind;
@@ -345,6 +382,72 @@ private slots:
         QCOMPARE(photos.size(), 1);
         QVERIFY(restored.restore(photos.first()));
         QCOMPARE(QGuiApplication::clipboard()->image().convertToFormat(image.format()), image);
+    }
+
+    void clipboardQuickPreferencesPersistAndReset()
+    {
+        auto preferences = CapturePreferences::load();
+        preferences.clipboardPreviewLines = 4;
+        preferences.clipboardTransparency = 20;
+        preferences.clipboardPopupPosition = CapturePreferences::ClipboardPopupPosition::LastPosition;
+        preferences.clipboardMovePastedToTop = true;
+        QVERIFY(preferences.save());
+        const QPoint position(-580, 120);
+        CapturePreferences::setLastClipboardPopupPosition(position);
+        QCOMPARE(CapturePreferences::lastClipboardPopupPosition(), std::optional(position));
+
+        auto restored = CapturePreferences::load();
+        QCOMPARE(restored.clipboardPreviewLines, 4);
+        QCOMPARE(restored.clipboardTransparency, 20);
+        QCOMPARE(restored.clipboardPopupPosition, CapturePreferences::ClipboardPopupPosition::LastPosition);
+        QVERIFY(restored.clipboardMovePastedToTop);
+        restored.reset(CapturePreferences::Section::Clipboard);
+        QCOMPARE(restored.clipboardPreviewLines, 1);
+        QCOMPARE(restored.clipboardTransparency, 0);
+        QCOMPARE(restored.clipboardPopupPosition, CapturePreferences::ClipboardPopupPosition::Cursor);
+        QVERIFY(!restored.clipboardMovePastedToTop);
+    }
+
+    void clipboardReusePersistsAndCleanupRechecksProtectedEntries()
+    {
+        const auto directory = temp_.filePath(QStringLiteral("clipboard-usage"));
+        {
+            ClipboardHistory seed(directory);
+            seed.recordText(QStringLiteral("legacy"));
+            QVERIFY(QFile::remove(seed.entries().first().path + QStringLiteral(".usage")));
+        }
+        ClipboardHistory history(directory);
+        const auto legacy = history.entries().first();
+        QVERIFY(history.unusedEntryPaths().isEmpty());
+        history.recordText(QStringLiteral("used"));
+        history.recordText(QStringLiteral("favorite"));
+        history.recordText(QStringLiteral("unused"));
+        const auto used = history.entries({.keyword = QStringLiteral("used")}).last();
+        QCOMPARE(used.text, QStringLiteral("used"));
+        const auto favorite = history.entries({.keyword = QStringLiteral("favorite")}).first();
+        const auto unused = history.entries({.keyword = QStringLiteral("unused")}).first();
+        const auto candidates = history.unusedEntryPaths();
+        QCOMPARE(candidates.size(), 3);
+        QVERIFY(history.setFavorite(favorite.path, true));
+        QVERIFY(history.restore(used, ClipboardHistory::RestoreMode::QuickPaste));
+        history.captureClipboard();
+        QCOMPARE(history.entries().first().path, unused.path);
+        QCOMPARE(history.entries({.includePasteOrder = true}).first().path, unused.path);
+
+        history.promotePastedEntry(used.path);
+        QCOMPARE(history.entries({.includePasteOrder = true}).first().path, used.path);
+        QVERIFY(history.removeUnusedEntries(candidates));
+        QVERIFY(!QFileInfo::exists(unused.path));
+        QVERIFY(!QFileInfo::exists(unused.path + QStringLiteral(".usage")));
+
+        ClipboardHistory reopened(directory);
+        QCOMPARE(reopened.entries().size(), 3);
+        QCOMPARE(reopened.entries({.type = ClipboardHistoryFilter::Type::Favorites}).first().path, favorite.path);
+        const auto promoted = reopened.entries({.includePasteOrder = true}).first();
+        QCOMPARE(promoted.path, used.path);
+        QCOMPARE(promoted.copiedAt, used.copiedAt);
+        QVERIFY(QFileInfo::exists(legacy.path));
+        QVERIFY(reopened.unusedEntryPaths().isEmpty());
     }
     void persistsFileClipboardBatchesAndRestoresFileUrls()
     {
@@ -574,6 +677,46 @@ private slots:
         QVERIFY(!trashCaptureHistoryFiles({blockerDir}));
         QCOMPARE(savedCaptures().size(), 1);
     }
+    void clipboardFavoritesSurviveReopenAndTakePriorityOverOrdinaryEntries()
+    {
+        const auto directory = temp_.filePath(QStringLiteral("clipboard-favorites"));
+        {
+            ClipboardHistory history(directory);
+            history.recordText(QStringLiteral("favorite text"));
+            const auto path = history.entries().first().path;
+            QVERIFY(history.setFavorite(path, true));
+            for (int i = 0; i < 101; ++i) history.recordText(QStringLiteral("ordinary %1").arg(i));
+            QCOMPARE(history.entries().size(), 100);
+            QCOMPARE(history.entries({.type = ClipboardHistoryFilter::Type::Favorites}).size(), 1);
+        }
+        ClipboardHistory reopened(directory);
+        const auto favorites = reopened.entries({.type = ClipboardHistoryFilter::Type::Favorites});
+        QCOMPARE(favorites.size(), 1);
+        QCOMPARE(favorites.first().text, QStringLiteral("favorite text"));
+        QVERIFY(reopened.setFavorite(favorites.first().path, false));
+        QVERIFY(reopened.entries({.type = ClipboardHistoryFilter::Type::Favorites}).isEmpty());
+        reopened.setLimits(20, ClipboardHistory::kDefaultDiskByteBudget);
+        QCOMPARE(reopened.entries().size(), 20);
+        ClipboardHistory restricted(directory, 10);
+        QCOMPARE(restricted.entries().size(), 10);
+        QVERIFY(reopened.entries({.type = ClipboardHistoryFilter::Type::Image}).isEmpty());
+    }
+
+    void clipboardImageQueueKeepsOnlyTheNewestWaitingImage()
+    {
+        ClipboardHistory history(temp_.filePath(QStringLiteral("bounded-clipboard-queue")));
+        for (const auto color : {Qt::red, Qt::green, Qt::blue}) {
+            QImage image(64, 48, QImage::Format_ARGB32);
+            image.fill(color);
+            history.recordImageAsync(image);
+        }
+        QTRY_COMPARE(history.entries().size(), 2);
+        QVERIFY(history.restore(history.entries().first()));
+        QCOMPARE(QGuiApplication::clipboard()->image().pixelColor(0, 0), QColor(Qt::blue));
+        QVERIFY(history.restore(history.entries().last()));
+        QCOMPARE(QGuiApplication::clipboard()->image().pixelColor(0, 0), QColor(Qt::red));
+    }
+
     void recordsClipboardImagesAsynchronouslyAndRestoresPixels()
     {
         const auto directory = temp_.filePath(QStringLiteral("async-clipboard"));

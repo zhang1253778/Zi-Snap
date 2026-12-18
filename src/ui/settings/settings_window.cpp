@@ -82,8 +82,9 @@ QSpinBox* SettingsWindow::preferenceNumber(const char* name, int CapturePreferen
 
 void SettingsWindow::updateResetButtons()
 {
-    bool atDefaults = preferences_.atDefaults(static_cast<CapturePreferences::Section>(featureTabs_->currentIndex()));
-    if (featureTabs_->currentIndex() == Recognition) {
+    const int tab = featureTabs_->currentIndex();
+    bool atDefaults = preferences_.atDefaults(featureTabInfo[tab].section);
+    if (tab == Recognition) {
         const auto saved = TranslationService::loadSettings();
         const TranslationService::Settings defaults;
         atDefaults = atDefaults && saved.provider == defaults.provider && saved.screenshotSource == defaults.screenshotSource
@@ -211,8 +212,8 @@ SettingsWindow::SettingsWindow(ThemeManager& themes, ClipboardHistory& clipboard
     auto* featureHeader = new QHBoxLayout;
     featureHeader->setSpacing(8);
     featureTabs_ = settingsTabs(QStringLiteral("featureTabs"), QStringLiteral("功能设置页签"));
-    for (const auto* title : {"基本功能", "视频录制", "文件输出", "识别模型", "其他功能"}) {
-        featureTabs_->addTab(QString::fromUtf8(title));
+    for (const auto& tab : featureTabInfo) {
+        featureTabs_->addTab(QString::fromUtf8(tab.title));
     }
     featureHeader->addWidget(featureTabs_, 1);
     auto* resetFeatures = new QPushButton(QStringLiteral("恢复默认"));
@@ -228,6 +229,9 @@ SettingsWindow::SettingsWindow(ThemeManager& themes, ClipboardHistory& clipboard
     connect(featureTabs_, &QTabBar::currentChanged, this, [this](int tab) {
         featurePages_->setCurrentIndex(tab);
         if (tab == Recognition) refreshOcrEngines();
+#ifdef Q_OS_MACOS
+        if (tab == Basic || tab == Clipboard) refreshAccessibilityPermission();
+#endif
         updateResetButtons();
     });
     connect(resetFeatures, &QPushButton::clicked, this, &SettingsWindow::restoreFeatureDefaults);
@@ -243,7 +247,13 @@ SettingsWindow::SettingsWindow(ThemeManager& themes, ClipboardHistory& clipboard
     buildOfflineModelStorage(*recognition);
     recognition->addStretch();
 
+    buildClipboard(*addScrollPage(*featurePages_, {}), themes);
     buildOther(*addScrollPage(*featurePages_, {}), themes);
+#ifdef Q_OS_MACOS
+    connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+        if (state == Qt::ApplicationActive && isVisible()) refreshAccessibilityPermission();
+    });
+#endif
     buildHistory(themes, clipboardHistory);
     buildAbout();
 
@@ -317,7 +327,6 @@ void SettingsWindow::buildHistory(ThemeManager& themes, ClipboardHistory& clipbo
     header->addStretch();
     layout->addLayout(header);
 
-    // Context bar: fixed 44px height across all 3 tabs (save directory bar on Screenshot/Recording, toggle on Clipboard)
     auto* dirBar = new QFrame;
     dirBar->setObjectName(QStringLiteral("settingsOption"));
     dirBar->setMinimumHeight(44);
@@ -340,12 +349,6 @@ void SettingsWindow::buildHistory(ThemeManager& themes, ClipboardHistory& clipbo
     dirRow->addWidget(openDir);
     layout->addWidget(dirBar);
 
-    auto* clipboardToggle = preferenceToggle(themes, "clipboardHistoryEnabled", &CapturePreferences::clipboardHistoryEnabled);
-    auto* clipboardOption = settingsOption(QStringLiteral("记录剪贴板"), clipboardToggle,
-        QStringLiteral("开启后，新复制的内容会保存在本机。关闭后暂停记录，已有历史仍可查看或清空。"));
-    clipboardOption->hide();
-    layout->addWidget(clipboardOption);
-
     historyPages_ = new QStackedWidget;
     using Category = CaptureHistoryPage::Category;
     for (const auto category : {Category::Screenshot, Category::Clipboard, Category::Recording}) {
@@ -358,10 +361,9 @@ void SettingsWindow::buildHistory(ThemeManager& themes, ClipboardHistory& clipbo
         return historyTabs_->currentIndex() == int(Category::Recording)
             ? CaptureOutputKind::Recording : CaptureOutputKind::Screenshot;
     };
-    const auto updateDirectoryBar = [this, dirBar, dirLabel, dirPath, clipboardOption, currentKind] {
+    const auto updateDirectoryBar = [this, dirBar, dirLabel, dirPath, currentKind] {
         const bool isClipboard = historyTabs_->currentIndex() == clipboardTab;
         dirBar->setVisible(!isClipboard);
-        clipboardOption->setVisible(isClipboard);
         if (isClipboard) {
             static_cast<CaptureHistoryPage*>(historyPages_->widget(clipboardTab))->reload();
             return;
@@ -404,6 +406,24 @@ void SettingsWindow::selectHistoryPage()
     else item->setChecked(true);
 }
 
+void SettingsWindow::selectClipboardHistory()
+{
+    selectHistoryPage();
+    historyTabs_->setCurrentIndex(int(CaptureHistoryPage::Category::Clipboard));
+}
+
+void SettingsWindow::selectClipboardSettings()
+{
+    navigation_->button(featuresPage_)->setChecked(true);
+    featureTabs_->setCurrentIndex(Clipboard);
+}
+
+void SettingsWindow::selectTranslationPage(const QString& text)
+{
+    selectTranslationPage();
+    quickTranslation_->setInput(text);
+}
+
 void SettingsWindow::selectTranslationPage()
 {
     navigation_->button(pages_->indexOf(quickTranslation_))->setChecked(true);
@@ -420,6 +440,9 @@ void SettingsWindow::selectTranslationSettings()
 void SettingsWindow::showEvent(QShowEvent* event)
 {
     QWidget::showEvent(event);
+#ifdef Q_OS_MACOS
+    refreshAccessibilityPermission();
+#endif
     if (pages_->currentIndex() == featuresPage_ && featureTabs_->currentIndex() == Recognition) refreshOcrEngines();
 }
 

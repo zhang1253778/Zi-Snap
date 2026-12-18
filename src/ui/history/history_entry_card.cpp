@@ -201,6 +201,11 @@ CaptureHistoryPage::Card::Card(CaptureHistoryPage& page, Entry entry)
                                                                                                          : QStringLiteral("MM-dd")));
         timestamp->setToolTip(stamp);
         heading->addWidget(timestamp);
+        if (entry_.clipboard->favorite) {
+            auto* favorite = HistoryMedia::secondaryLabel(QStringLiteral("已收藏"));
+            favorite->setObjectName(QStringLiteral("clipboardCardFavorite"));
+            heading->addWidget(favorite);
+        }
         heading->addStretch();
         auto* copy = addButton(*heading, Action::Copy, QStringLiteral("复制到剪贴板"), "historyRestoreClipboard", 0);
         copy->setText(QStringLiteral("复制"));
@@ -325,6 +330,9 @@ void CaptureHistoryPage::Card::contextMenuEvent(QContextMenuEvent* event)
     if (entry_.clipboard) {
         menu->addAction(QStringLiteral("查看详情"), this, [this] { page_.runAction(entry_, Action::Preview, *this); });
         menu->addAction(QStringLiteral("复制到剪贴板"), this, [this] { page_.runAction(entry_, Action::Copy, *this); });
+        auto* favorite = menu->addAction(entry_.clipboard->favorite ? QStringLiteral("取消收藏") : QStringLiteral("收藏"));
+        connect(favorite, &QAction::triggered, this, [this] { page_.runAction(entry_, Action::Favorite, *this); },
+                Qt::QueuedConnection);
     } else {
         menu->addAction(QStringLiteral("打开所在目录"), this, [this] { page_.runAction(entry_, Action::Folder, *this); });
     }

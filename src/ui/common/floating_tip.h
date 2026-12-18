@@ -16,6 +16,8 @@ class FloatingTip final : public QWidget
     Q_OBJECT
 
 public:
+    enum class Placement { FloatingWindow, InsideParent, PassiveWindow };
+
     static constexpr int kDefaultDelayMs = 450;
     static constexpr int kGap = 6;
     static constexpr int kRadius = 6;
@@ -23,7 +25,7 @@ public:
     static QPoint computePosition(const QRect& workArea, const QRect& anchor,
                                   const QSize& tipSize, int gap = kGap);
 
-    explicit FloatingTip(QWidget* ownerWindow = nullptr);
+    explicit FloatingTip(QWidget* ownerWindow = nullptr, Placement placement = Placement::FloatingWindow);
 
     void setDelayMs(int delayMs);
     void setSuppressed(std::function<bool()> suppressed);
@@ -37,10 +39,11 @@ public:
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
     void paintEvent(QPaintEvent* event) override;
 
 private:
-    void scheduleShow(QWidget* owner, const QRect& globalRect, const QString& text);
+    void scheduleShow(QWidget* owner, const QRect& anchor, const QString& text);
     void showNow();
     QSize measureSize(const QString& text) const;
 
@@ -50,5 +53,6 @@ private:
     QPointer<QWidget> activeOwner_;
     QRect anchorRect_;
     QString text_;
+    Placement placement_;
     int delayMs_ = kDefaultDelayMs;
 };

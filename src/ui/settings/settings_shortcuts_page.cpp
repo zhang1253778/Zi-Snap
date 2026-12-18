@@ -21,16 +21,9 @@ void SettingsWindow::buildGlobalShortcuts()
     resetHotkey->setObjectName(QStringLiteral("resetGlobalShortcuts"));
     auto* hotkeys = addPage(*pages_, QStringLiteral("全局热键"),
                             QStringLiteral("点击录制热键，Esc 取消，退格或 Delete 清空。"), resetHotkey);
-    hotkeys->addWidget(label(QStringLiteral("截图"), "secondary"));
-    auto hotkeyGroup = ActionInfo::MenuGroup::Capture;
-    for (const auto& action : ActionRegistry::actions()) {
-        if (!action.supportsGlobalShortcut()) continue;
-        if (hotkeyGroup != action.menuGroup) {
-            hotkeys->addWidget(label(QStringLiteral("工具"), "secondary"));
-            hotkeyGroup = action.menuGroup;
-        }
-        const int index = int(action.id);
-        const auto& name = action.name;
+    globalShortcutsPage_ = pages_->count() - 1;
+    for (int index = 0; index < globalShortcutCount; ++index) {
+        const auto& name = ActionRegistry::info(ActionId(index)).name;
         auto* control = new QWidget;
         auto* buttons = new QHBoxLayout(control);
         buttons->setContentsMargins(0, 0, 0, 0);

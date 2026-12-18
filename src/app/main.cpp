@@ -1,5 +1,8 @@
 #include "application_menu.h"
 #include "clipboard_monitor.h"
+#include "clipboard_paste.h"
+#include "clipboard/clipboard_popup.h"
+#include "common/floating_tip.h"
 #include "config/app_logger.h"
 #include "config/capture_history.h"
 #include "config/capture_preferences.h"
@@ -144,6 +147,10 @@ public:
             if (shortcuts_[i]) shortcuts_[i]->setSequence({});
         }
         clipboardMonitor_.reset();
+        ++clipboardPasteRequest_;
+        clipboardTip_.reset();
+        clipboardTarget_ = {};
+        clipboardPopup_.reset();
         if (overlay_) overlay_->close();
         QList<QPointer<QWidget>> toolWindows;
         for (auto* top : QApplication::topLevelWidgets()) {
@@ -172,6 +179,10 @@ protected:
     {
         if (QCoreApplication::closingDown()) return false;
         const auto type = event->type();
+        if (type == QEvent::MouseButtonPress) {
+            if (auto* widget = qobject_cast<QWidget*>(watched); widget && isRegularAppWindow(widget->window())) cancelClipboardPaste();
+            return false;
+        }
 #ifdef Q_OS_MACOS
         if (type == QEvent::ApplicationDeactivate) {
             regularWindowOwnsFocus_ = false;
@@ -282,6 +293,7 @@ private:
             settings_.selectTranslationPage();
             presentSettings();
             break;
+        case ActionId::Clipboard: showClipboard(); break;
         case ActionId::History:
             showSettings();
             settings_.selectHistoryPage();
@@ -293,6 +305,121 @@ private:
         case ActionId::Quit: requestQuit(); break;
         case ActionId::Count: Q_UNREACHABLE();
         }
+    }
+
+    void showClipboard()
+    {
+        cancelClipboardPaste();
+        if (clipboardPopup_ && clipboardPopup_->isVisible()) {
+            clipboardPopup_->dismiss();
+            return;
+        }
+        clipboardTarget_ = foregroundClipboardPasteTarget();
+        if (!clipboardPopup_) {
+            clipboardPopup_ = std::make_unique<ClipboardPopup>(clipboardHistory_, ClipboardPopup::Actions{
+                .finished = [this](ClipboardPopup::CloseAction action, QString path) {
+                    using CloseAction = ClipboardPopup::CloseAction;
+                    auto target = std::exchange(clipboardTarget_, {});
+                    if (action == CloseAction::ReleaseTarget) return;
+                    const auto request = ++clipboardPasteRequest_;
+                    const auto sequence = clipboardSequenceNumber();
+                    if (target.restore) {
+#ifdef Q_OS_MACOS
+                        orderWindowsBackOnMac(visibleRegularWindows());
+#endif
+                        const auto restore = [this, request, focus = target.restore] {
+                            if (request == clipboardPasteRequest_) focus();
+                        };
+                        QTimer::singleShot(0, this, restore);
+#ifdef Q_OS_MACOS
+                        QTimer::singleShot(60, this, restore);
+#endif
+                    }
+                    if (action != CloseAction::Paste) return;
+                    const bool promote = preferences_.clipboardMovePastedToTop;
+                    QTimer::singleShot(40, this, [this, request, sequence, target = std::move(target),
+                                                 path = std::move(path), promote] {
+                        pasteClipboardWhenFocused(request, sequence, target, path, promote, 10);
+                    });
+                },
+                .settings = [this] { settings_.selectClipboardSettings(); presentSettings(); },
+                .history = [this] { settings_.selectClipboardHistory(); presentSettings(); },
+                .translate = [this](const QString& text) { presentSettings(); settings_.selectTranslationPage(text); },
+                .edit = [this](QImage image) { openImageEditor(std::move(image)); },
+                .applyPreferences = [this](const CapturePreferences& next) { return settings_.apply(next); },
+#ifdef Q_OS_MACOS
+                .prepareFocusHandoff = [this] {
+                    if (!clipboardTarget_.restore) return;
+                    beginSuppressRegularActivation(650);
+                    regularWindowOwnsFocus_ = false;
+                    orderWindowsBackOnMac(visibleRegularWindows());
+                    clipboardTarget_.restore();
+                },
+#endif
+                .discardPasteTarget = [this] { clipboardTarget_ = {}; },
+            });
+        }
+        clipboardPopup_->openAt(QCursor::pos());
+    }
+
+    void cancelClipboardPaste()
+    {
+        ++clipboardPasteRequest_;
+        if (clipboardTip_) clipboardTip_->hideFor();
+    }
+
+    void pasteClipboardWhenFocused(quint64 request, std::uint64_t sequence, const ClipboardPasteTarget& target,
+                                  const QString& path, bool promote, int retries)
+    {
+        if (request != clipboardPasteRequest_) return;
+        if (clipboardSequenceNumber() != sequence) {
+            showClipboardTip(QStringLiteral("剪贴板已变更，已取消自动粘贴"));
+            return;
+        }
+        using Result = ClipboardPasteResult;
+        const auto result = target.paste ? target.paste() : Result::NoTargetWindow;
+        if (result == Result::Sent) {
+            if (promote) clipboardHistory_.promotePastedEntry(path);
+        } else if (result == Result::WaitingForFocus && retries > 0) {
+            if (target.restore) target.restore();
+            QTimer::singleShot(45, this, [this, request, sequence, target, path, promote, retries] {
+                pasteClipboardWhenFocused(request, sequence, target, path, promote, retries - 1);
+            });
+        } else {
+            QString message;
+            switch (result) {
+            case Result::AccessDenied:
+                message = QStringLiteral("已复制。自动粘贴需要为 ZiSnap 开启辅助功能权限");
+                break;
+            case Result::NoTargetWindow:
+                message = QStringLiteral("已复制。请先将光标放在目标应用的输入框，再呼出剪贴板");
+                break;
+            case Result::TargetChanged:
+                message = QStringLiteral("已复制。原应用已切换，请手动粘贴");
+                break;
+            case Result::WaitingForFocus:
+                message = QStringLiteral("已复制。未能恢复原窗口焦点，请手动粘贴");
+                break;
+            case Result::Unavailable:
+                message = QStringLiteral("已复制。系统未能发送粘贴指令，请手动粘贴");
+                break;
+            case Result::Sent: Q_UNREACHABLE();
+            }
+            qCInfo(logApp).noquote() << "Quick clipboard paste:" << message;
+            showClipboardTip(message);
+        }
+    }
+
+    void showClipboardTip(const QString& text)
+    {
+        if (!clipboardTip_) {
+            clipboardTip_ = std::make_unique<FloatingTip>(nullptr, FloatingTip::Placement::PassiveWindow);
+            clipboardTip_->setDelayMs(0);
+        }
+        clipboardTip_->showAt(clipboardPopup_.get(), QCursor::pos(), text);
+        QTimer::singleShot(2800, this, [this, request = clipboardPasteRequest_] {
+            if (request == clipboardPasteRequest_) clipboardTip_->hideFor();
+        });
     }
 
     SettingsWindow::ApplyResult apply(const CapturePreferences& next, SettingsWindow::Change change)
@@ -326,6 +453,7 @@ private:
             return {QStringLiteral("无法写入设置，请检查本机权限。")};
         }
         preferences_ = next;
+        clipboardHistory_.setLimits(preferences_.clipboardEntryLimit, preferences_.clipboardDiskBudgetMiB * 1024LL * 1024);
         updateClipboardMonitor();
         themes_.setPreference(preferences_.theme);
         if (updateShortcut) refreshShortcutStatus();
@@ -379,6 +507,7 @@ private:
 
     void presentWindow(QWidget& window)
     {
+        cancelClipboardPaste();
 #ifdef Q_OS_MACOS
         regularWindowOwnsFocus_ = true;
         clearRememberedForegroundApp();
@@ -553,10 +682,10 @@ private:
         return regularWindows;
     }
 
-    void beginSuppressRegularActivation()
+    void beginSuppressRegularActivation(int durationMs = 140)
     {
         ++suppressRegularActivation_;
-        QTimer::singleShot(140, this, [this] {
+        QTimer::singleShot(durationMs, this, [this] {
             if (suppressRegularActivation_ > 0) --suppressRegularActivation_;
         });
     }
@@ -786,9 +915,14 @@ private:
     ThemeManager themes_;
     std::array<std::optional<GlobalShortcut>, globalShortcutCount> shortcuts_;
     ClipboardHistory clipboardHistory_{
-        QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)).filePath(QStringLiteral("clipboard"))};
+        QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)).filePath(QStringLiteral("clipboard")),
+        preferences_.clipboardEntryLimit, preferences_.clipboardDiskBudgetMiB * 1024LL * 1024};
     std::unique_ptr<QObject> clipboardMonitor_;
     SettingsWindow settings_;
+    std::unique_ptr<ClipboardPopup> clipboardPopup_;
+    std::unique_ptr<FloatingTip> clipboardTip_;
+    ClipboardPasteTarget clipboardTarget_;
+    quint64 clipboardPasteRequest_ = 0;
     std::optional<ApplicationMenu> applicationMenu_;
     QTimer dockSyncTimer_;
 };

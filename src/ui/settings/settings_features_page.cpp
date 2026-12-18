@@ -15,6 +15,7 @@
 #include "theme/theme_manager.h"
 #include "translation_key.h"
 
+#include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QCoreApplication>
@@ -41,6 +42,12 @@
 
 using namespace SettingsUi;
 
+#ifdef Q_OS_MACOS
+namespace {
+const auto accessibilityInstructions = QStringLiteral("请在系统设置的辅助功能中允许 Zi-Snap。");
+}
+#endif
+
 void SettingsWindow::buildBasic(QVBoxLayout& page, ThemeManager& themes)
 {
     auto* capture = optionGrid(page, QStringLiteral("截图"));
@@ -56,12 +63,7 @@ void SettingsWindow::buildBasic(QVBoxLayout& page, ThemeManager& themes)
     option(*capture, QStringLiteral("取消截图确认"), preferenceToggle(themes, "cancelConfirmDialog", &CapturePreferences::cancelConfirmDialog),
         QStringLiteral("选区内存在未保存的标注时，取消前先确认，避免误触丢失内容。"));
 #ifdef Q_OS_MACOS
-    auto* permission = new QPushButton(QStringLiteral("请求权限"));
-    option(*capture, QStringLiteral("辅助功能权限"), permission);
-    connect(permission, &QPushButton::clicked, this, [this] {
-        showMessage(requestWindowElementAccess() ? QStringLiteral("辅助功能权限已开启。")
-            : QStringLiteral("请在系统设置的辅助功能中允许 Zi-Snap。"));
-    });
+    option(*capture, QStringLiteral("辅助功能权限"), accessibilityPermissionButton());
 #endif
     auto* pin = optionGrid(page, QStringLiteral("贴图"));
     option(*pin, QStringLiteral("自动文本识别"), preferenceToggle(themes, "pinAutoOcr", &CapturePreferences::pinAutoOcr),
@@ -1124,11 +1126,48 @@ void SettingsWindow::refreshFileOutput()
     }
 }
 
+void SettingsWindow::buildClipboard(QVBoxLayout& page, ThemeManager& themes)
+{
+    addRow(page, QStringLiteral("记录剪贴板历史"),
+           preferenceToggle(themes, "clipboardHistoryEnabled", &CapturePreferences::clipboardHistoryEnabled),
+           compactRowHeight, label(QStringLiteral("新复制的内容保存在本机。关闭后暂停记录，已有历史仍可使用。"), "secondary"));
+    addRow(page, QStringLiteral("选中后自动粘贴"),
+           preferenceToggle(themes, "clipboardAutoPaste", &CapturePreferences::clipboardAutoPaste));
+#ifdef Q_OS_MACOS
+    auto* clipboardPermission = accessibilityPermissionButton();
+    clipboardPermission->setToolTip(QStringLiteral("自动粘贴需要 macOS 辅助功能权限"));
+    addRow(page, QStringLiteral("辅助功能权限"), clipboardPermission);
+#endif
+    addRow(page, QStringLiteral("记录文本和链接"),
+           preferenceToggle(themes, "clipboardRecordText", &CapturePreferences::clipboardRecordText));
+    addRow(page, QStringLiteral("记录图片"),
+           preferenceToggle(themes, "clipboardRecordImages", &CapturePreferences::clipboardRecordImages));
+    addRow(page, QStringLiteral("记录文件"),
+           preferenceToggle(themes, "clipboardRecordFiles", &CapturePreferences::clipboardRecordFiles));
+    addRow(page, QStringLiteral("悬停预览"),
+           preferenceToggle(themes, "quickClipboardHoverPreview", &CapturePreferences::clipboardHoverPreview));
+    auto* clipboardShortcut = new QPushButton(QStringLiteral("设置呼出快捷键"));
+    connect(clipboardShortcut, &QPushButton::clicked, this, [this] { navigation_->button(globalShortcutsPage_)->setChecked(true); });
+    addRow(page, QStringLiteral("快捷键"), clipboardShortcut);
+    auto* entryLimit = preferenceNumber("clipboardEntryLimit", &CapturePreferences::clipboardEntryLimit, 20, 300);
+    entryLimit->setFixedWidth(140);
+    entryLimit->setSuffix(QStringLiteral(" 条"));
+    addRow(page, QStringLiteral("保留条数"), entryLimit);
+    auto* diskBudget = preferenceNumber("clipboardDiskBudgetMiB", &CapturePreferences::clipboardDiskBudgetMiB, 64, 1024);
+    diskBudget->setFixedWidth(140);
+    diskBudget->setSuffix(QStringLiteral(" MiB"));
+    addRow(page, QStringLiteral("磁盘预算"), diskBudget);
+    auto* manageClipboard = new QPushButton(QStringLiteral("管理与清理历史"));
+    connect(manageClipboard, &QPushButton::clicked, this, &SettingsWindow::selectClipboardHistory);
+    addRow(page, QStringLiteral("本机历史"), manageClipboard);
+    page.addStretch();
+}
+
 void SettingsWindow::restoreFeatureDefaults()
 {
     auto next = preferences_;
     const int tab = featureTabs_->currentIndex();
-    next.reset(static_cast<CapturePreferences::Section>(tab));
+    next.reset(featureTabInfo[tab].section);
     if (!apply(next) || tab != Recognition) return;
 
     TranslationService::Settings translationDefaults;
@@ -1143,6 +1182,36 @@ void SettingsWindow::restoreFeatureDefaults()
     }
     else showMessage(QStringLiteral("无法恢复翻译默认设置。"));
 }
+
+#ifdef Q_OS_MACOS
+QPushButton* SettingsWindow::accessibilityPermissionButton()
+{
+    auto* button = new QPushButton;
+    button->setObjectName(QStringLiteral("accessibilityPermission"));
+    connect(button, &QPushButton::clicked, this, &SettingsWindow::requestAccessibilityPermission);
+    accessibilityPermissionButtons_.append(button);
+    return button;
+}
+
+bool SettingsWindow::refreshAccessibilityPermission()
+{
+    const bool granted = hasWindowElementAccess();
+    const auto text = granted ? QStringLiteral("已开启") : QStringLiteral("请求权限");
+    for (auto* button : accessibilityPermissionButtons_) {
+        button->setText(text);
+        button->setAccessibleDescription(text);
+        button->setEnabled(!granted);
+    }
+    if (granted && message_->text() == accessibilityInstructions) showMessage();
+    return granted;
+}
+
+void SettingsWindow::requestAccessibilityPermission()
+{
+    if (!hasWindowElementAccess()) requestWindowElementAccess();
+    showMessage(refreshAccessibilityPermission() ? QString{} : accessibilityInstructions);
+}
+#endif
 
 void SettingsWindow::refreshOcrEngines()
 {

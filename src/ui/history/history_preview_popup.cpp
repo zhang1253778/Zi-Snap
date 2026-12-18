@@ -1,7 +1,6 @@
 #include "history_preview_popup.h"
 
 #include "common/ui_helpers.h"
-#include "config/capture_preferences.h"
 #include "history_entry_card.h"
 
 #include <QAbstractTextDocumentLayout>
@@ -52,7 +51,6 @@ HistoryPreviewPopup::HistoryPreviewPopup(QWidget* parent)
 
 void HistoryPreviewPopup::schedule(QWidget& anchor, SavedCapture media, std::optional<ClipboardHistoryEntry> clipboard)
 {
-    if (!CapturePreferences::current().historyHoverPreview) return;
     if (media.kind == CaptureOutputKind::Recording) return;
     clear();
     hovered_ = &anchor;
@@ -71,6 +69,7 @@ void HistoryPreviewPopup::clear()
     ++request_;
     timer_.stop();
     hovered_.clear();
+    clipboard_.reset();
     hide();
     text_->clear();
     image_->clear();

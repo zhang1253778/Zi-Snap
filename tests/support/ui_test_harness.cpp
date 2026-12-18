@@ -90,7 +90,15 @@ void captureScreen(QScreen& screen, QObject& context, bool, std::function<void(S
 }
 
 #ifdef Q_OS_MACOS
-bool requestWindowElementAccess() { return false; }
+bool accessibilityPermissionGranted = false;
+int accessibilityPermissionRequests = 0;
+
+bool hasWindowElementAccess() { return accessibilityPermissionGranted; }
+bool requestWindowElementAccess()
+{
+    ++accessibilityPermissionRequests;
+    return accessibilityPermissionGranted;
+}
 #endif
 
 QImage patternedDocument(QSize size)

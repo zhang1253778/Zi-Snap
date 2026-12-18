@@ -206,6 +206,12 @@ QuickTranslationPage::QuickTranslationPage(ThemeManager& themes, std::function<v
     refreshOptions();
 }
 
+void QuickTranslationPage::setInput(const QString& text)
+{
+    input_->setPlainText(text);
+    focusInput();
+}
+
 void QuickTranslationPage::focusInput()
 {
     input_->setFocus(Qt::OtherFocusReason);

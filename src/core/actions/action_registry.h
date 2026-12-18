@@ -6,7 +6,7 @@
 #include <array>
 
 enum class ActionId {
-    Region, FullScreen, Repeat, FocusedWindow, Recording, Demo, LongCapture, QuickTranslate,
+    Region, Clipboard, QuickTranslate, FullScreen, Repeat, FocusedWindow, LongCapture, Recording, Demo,
     ImageEditor, History, OpenDirectory, Settings, Quit, Count
 };
 

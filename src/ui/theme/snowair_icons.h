@@ -50,6 +50,7 @@ inline constexpr wchar_t CopyOk = L'\ue648';
 inline constexpr wchar_t Success = L'\ue693';
 inline constexpr wchar_t SuccessTip = L'\ue694';
 inline constexpr wchar_t Pin = L'\ue612';
+inline constexpr wchar_t More = L'\u22ef';
 inline constexpr wchar_t Fill = L'\ue629';
 inline constexpr wchar_t Bold = L'\ue62e';
 inline constexpr wchar_t Italic = L'\ue625';
@@ -172,7 +173,9 @@ inline QIcon snowAirIcon(wchar_t glyph, int size, QColor color)
     QPainter painter(&pixmap);
     painter.setRenderHint(QPainter::TextAntialiasing);
     painter.setPen(color);
-    painter.setFont(snowAirIconFont(qMax(8, size - 1)));
+    auto font = glyph == SnowAirIcon::More ? QGuiApplication::font() : snowAirIconFont(size);
+    font.setPixelSize(qMax(8, size - 1));
+    painter.setFont(font);
     painter.drawText(QRect(0, 0, size, size), Qt::AlignCenter, QString(QChar(glyph)));
     painter.end();
     QPixmapCache::insert(key, pixmap);

@@ -22,6 +22,7 @@ public:
     QuickTranslationPage(ThemeManager& themes, std::function<void()> openSettings,
                          std::function<void(bool)> onAutoNewSessionChanged, QWidget* parent);
     void focusInput();
+    void setInput(const QString& text);
 
 protected:
     void showEvent(QShowEvent* event) override;

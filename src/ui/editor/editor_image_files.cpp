@@ -71,7 +71,7 @@ QFileDialog* EditorImageFiles::imageSaveDialog(QWidget& owner, const QString& ti
     return dialog;
 }
 
-void EditorImageFiles::saveImage(QWidget& owner, std::function<QImage()> render, bool applyScreenshotRadius,
+QFileDialog* EditorImageFiles::saveImage(QWidget& owner, std::function<QImage()> render, bool applyScreenshotRadius,
                                  std::function<void(bool)> completed)
 {
     auto* dialog = imageSaveDialog(owner, QStringLiteral("保存图片"), CapturePreferences::currentOutput(outputKind));
@@ -84,6 +84,7 @@ void EditorImageFiles::saveImage(QWidget& owner, std::function<QImage()> render,
             if (completed) completed(saved);
         });
     dialog->open();
+    return dialog;
 }
 
 void EditorImageFiles::chooseDestination(QWidget& owner, const QString& title, const QString& filter, const QString& suffix,

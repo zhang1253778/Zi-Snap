@@ -26,7 +26,21 @@ inline constexpr int contentInset = 20;
 inline constexpr int compactRowHeight = 44;
 inline constexpr int hotkeyRowHeight = 50;
 
-enum FeatureTab { Basic, Recording, Output, Recognition, Other };
+enum FeatureTab { Basic, Recording, Output, Recognition, Clipboard, Other };
+
+struct FeatureTabInfo {
+    const char* title;
+    CapturePreferences::Section section;
+};
+
+inline constexpr FeatureTabInfo featureTabInfo[] = {
+    {"基本功能", CapturePreferences::Section::Basic},
+    {"视频录制", CapturePreferences::Section::Recording},
+    {"文件输出", CapturePreferences::Section::Output},
+    {"识别模型", CapturePreferences::Section::Recognition},
+    {"剪贴板", CapturePreferences::Section::Clipboard},
+    {"其他功能", CapturePreferences::Section::Other},
+};
 
 inline QLabel* label(const QString& text, const char* role)
 {

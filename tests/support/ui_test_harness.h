@@ -41,6 +41,8 @@
 #ifdef Q_OS_MACOS
 inline constexpr auto recordingSuffix = "mp4";
 inline constexpr auto recordingSaveLabel = "保存 MP4";
+extern bool accessibilityPermissionGranted;
+extern int accessibilityPermissionRequests;
 #else
 inline constexpr auto recordingSuffix = "avi";
 inline constexpr auto recordingSaveLabel = "保存 AVI";

@@ -1,9 +1,13 @@
 #include "popup_menu.h"
 
+#ifdef Q_OS_MACOS
+#include "clipboard_panel.h"
+#endif
 #include "prop_slider.h"
 #include "ui_helpers.h"
 #include "theme/theme_manager.h"
 
+#include <QEnterEvent>
 #include <QFontMetrics>
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -23,12 +27,14 @@ QPoint PopupMenu::computePosition(const QRect& workArea, QPoint anchor, QSize me
 }
 
 QPoint PopupMenu::computeSubmenuPosition(const QRect& workArea, const QRect& parentRect,
-                                         const QRect& rowRect, QSize submenuSize)
+                                         const QRect& rowRect, QSize submenuSize, Qt::LayoutDirection direction)
 {
-    int x = parentRect.right() + 1;
-    if (x + submenuSize.width() > workArea.right() + 1) {
-        x = parentRect.left() - submenuSize.width();
-    }
+    const int left = parentRect.left() - workArea.left();
+    const int right = workArea.right() - parentRect.right();
+    const bool fitsOnLeft = left >= submenuSize.width();
+    const bool fitsOnRight = right >= submenuSize.width();
+    const bool openLeft = !fitsOnRight || (direction == Qt::RightToLeft && fitsOnLeft);
+    const int x = openLeft ? parentRect.left() - submenuSize.width() : parentRect.right() + 1;
     const int maxX = qMax(workArea.left(), workArea.right() - submenuSize.width() + 1);
     const int desiredY = rowRect.top() - kMenuPadY;
     const int maxY = qMax(workArea.top(), workArea.bottom() - submenuSize.height() + 1);
@@ -46,22 +52,54 @@ PopupMenu* PopupMenu::popup(QList<Item> items, QPoint globalPos, QWidget* parent
 }
 
 PopupMenu::PopupMenu(QList<Item> items, QWidget* parent, PopupMenu* parentMenu)
-    : QWidget(parent, Qt::Popup | Qt::FramelessWindowHint),
-      items_(std::move(items)),
-      parentMenu_(parentMenu)
+    : PopupMenu(std::move(items), parent, parentMenu, Qt::Popup | Qt::FramelessWindowHint)
+{}
+
+PopupMenu* PopupMenu::embed(QList<Item> items, QWidget& parent, QWidget& anchor, QPoint parentScreenOrigin)
 {
-    setAttribute(Qt::WA_TranslucentBackground);
+    auto* menu = new PopupMenu(std::move(items), &parent, nullptr, Qt::Widget);
+    menu->anchor_ = &anchor;
+    menu->parentScreenOrigin_ = parentScreenOrigin;
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    const auto position = anchor.mapTo(&parent, QPoint(anchor.width(), anchor.height() + 4));
+    const auto area = parent.rect();
+    auto topLeft = computePosition(area, position, menu->size());
+    if (position.x() + menu->width() > area.right() + 1) topLeft.setX(qMax(area.left(), area.right() + 1 - menu->width()));
+    menu->move(topLeft);
+    menu->show();
+    menu->raise();
+    qApp->installEventFilter(menu);
+    return menu;
+}
+
+PopupMenu::PopupMenu(QList<Item> items, QWidget* parent, PopupMenu* parentMenu, Qt::WindowFlags flags)
+    : QWidget(parent, flags),
+      items_(std::move(items)),
+      parentMenu_(parentMenu),
+      attached_(flags == Qt::Widget)
+{
+    if (isWindow()) setAttribute(Qt::WA_TranslucentBackground);
     setMouseTracking(true);
     auto f = font();
     f.setPixelSize(12);
     setFont(f);
 
+    layoutItems();
+    hoverDelay_.setSingleShot(true);
+    connect(&hoverDelay_, &QTimer::timeout, this, [this] { setHoveredRow(pendingHover_); });
+    if (auto* manager = ThemeManager::active()) {
+        connect(manager, &ThemeManager::themeChanged, this, [this] { update(); });
+    }
+}
+
+void PopupMenu::layoutItems()
+{
     bool hasSlider = false;
     bool hasCheck = false;
     bool hasSubmenu = false;
     int maxLabelWidth = 0;
     int maxShortcutWidth = 0;
-    const QFontMetrics metrics(f);
+    const QFontMetrics metrics{font()};
     for (const auto& item : items_) {
         if (item.slider) hasSlider = true;
         if (item.checkable) hasCheck = true;
@@ -74,7 +112,7 @@ PopupMenu::PopupMenu(QList<Item> items, QWidget* parent, PopupMenu* parentMenu)
         }
     }
 
-    int menuWidth = hasSlider ? (kMenuWidth + kSliderExtraWidth) : kMenuWidth;
+    int menuWidth = hasSlider ? (kMenuWidth + kSliderExtraWidth) : (attached_ ? 96 : kMenuWidth);
     const int trailingW = (hasCheck || hasSubmenu) ? 18 : 0;
     const int shortcutW = maxShortcutWidth > 0 ? (maxShortcutWidth + 14) : 0;
     const int minTextWidth = maxLabelWidth + kItemMarginX * 2 + kItemPadX * 2 + trailingW + shortcutW;
@@ -105,10 +143,6 @@ PopupMenu::PopupMenu(QList<Item> items, QWidget* parent, PopupMenu* parentMenu)
         y += h;
     }
     setFixedSize(menuWidth, y + kMenuPadY);
-
-    if (auto* manager = ThemeManager::active()) {
-        connect(manager, &ThemeManager::themeChanged, this, [this] { update(); });
-    }
 }
 
 PopupMenu::~PopupMenu()
@@ -160,6 +194,14 @@ void PopupMenu::closeTree()
     close();
 }
 
+bool PopupMenu::containsWidget(const QWidget* widget) const
+{
+    for (auto* menu = this; menu; menu = menu->submenu_.data()) {
+        if (widget == menu || menu->isAncestorOf(widget)) return true;
+    }
+    return false;
+}
+
 int PopupMenu::rowAt(QPoint pos) const
 {
     for (int i = 0; i < rowRects_.size(); ++i) {
@@ -168,18 +210,35 @@ int PopupMenu::rowAt(QPoint pos) const
     return -1;
 }
 
-void PopupMenu::setHoveredRow(int row)
+void PopupMenu::hoverRow(int row)
+{
+    if (attached_) {
+        for (auto* menu = parentMenu_.data(); menu; menu = menu->parentMenu_.data()) menu->hoverDelay_.stop();
+        if (submenu_ && row != submenuRow_) {
+            // Give the pointer time to cross the parent row toward the open submenu.
+            if (!hoverDelay_.isActive() || pendingHover_ != row) {
+                pendingHover_ = row;
+                hoverDelay_.start(160);
+            }
+            return;
+        }
+        hoverDelay_.stop();
+    }
+    setHoveredRow(row);
+}
+
+void PopupMenu::setHoveredRow(int row, bool openOnHover)
 {
     if (row >= 0 && row < items_.size() && (items_[row].separator || !items_[row].enabled)) {
         row = -1;
     }
-    if (hoveredRow_ == row) return;
+    const bool changed = hoveredRow_ != row;
     hoveredRow_ = row;
-    update();
+    if (changed) update();
 
-    if (row >= 0 && !items_[row].submenu.isEmpty()) {
+    if (openOnHover && row >= 0 && items_[row].openOnHover && !items_[row].submenu.isEmpty()) {
         openSubmenu(row);
-    } else if (submenu_) {
+    } else if (submenu_ && submenuRow_ != row) {
         closeSubmenu();
     }
 }
@@ -188,26 +247,67 @@ void PopupMenu::openSubmenu(int row)
 {
     if (row < 0 || row >= items_.size() || items_[row].submenu.isEmpty()) return;
     if (submenu_ && submenuRow_ == row) return;
+    hoverDelay_.stop();
     closeSubmenu();
 
     submenuRow_ = row;
-    submenu_ = new PopupMenu(items_[row].submenu, this, this);
+    if (attached_) submenu_ = new PopupMenu(items_[row].submenu, parentWidget(), this, Qt::Widget);
+    else submenu_ = new PopupMenu(items_[row].submenu, this, this);
     submenu_->setAttribute(Qt::WA_DeleteOnClose);
-    const QRect parentGlobal(mapToGlobal(QPoint(0, 0)), size());
-    const QRect rowGlobal(mapToGlobal(rowRects_[row].topLeft()), rowRects_[row].size());
-    submenu_->move(computeSubmenuPosition(UiHelpers::screenWorkAreaFor(parentGlobal.center()),
-                                          parentGlobal, rowGlobal, submenu_->size()));
-    submenu_->show();
-    submenu_->raise();
+    const auto origin = attached_ ? rootMenu()->parentScreenOrigin_ : QPoint{};
+    const QRect menuBounds = placementBounds();
+    const QRect workArea = UiHelpers::screenWorkAreaFor(menuBounds.center() + origin).translated(-origin);
+    const QRect rowBounds = rowRects_[row].translated(menuBounds.topLeft());
+    const auto direction = attached_ && parentMenu_ && menuBounds.left() < parentMenu_->placementBounds().left()
+        ? Qt::RightToLeft : Qt::LeftToRight;
+    const QRect bounds(computeSubmenuPosition(workArea, menuBounds, rowBounds, submenu_->size(), direction), submenu_->size());
+    if (attached_ && !parentWidget()->rect().contains(bounds)) {
+        submenu_->showOutsideParent(bounds, origin);
+    } else {
+        submenu_->move(bounds.topLeft());
+        submenu_->show();
+        submenu_->raise();
+    }
+    update();
+}
+
+QRect PopupMenu::placementBounds() const
+{
+    if (!attached_) return QRect(mapToGlobal(QPoint()), size());
+    return outsideBounds_.isValid() ? outsideBounds_ : geometry();
+}
+
+void PopupMenu::showOutsideParent(const QRect& bounds, QPoint parentScreenOrigin)
+{
+    outsideBounds_ = bounds;
+    setAttribute(Qt::WA_TranslucentBackground);
+    setAttribute(Qt::WA_ShowWithoutActivating);
+    const auto screenBounds = bounds.translated(parentScreenOrigin);
+#ifdef Q_OS_MACOS
+    if (showClipboardMenuPanel(*this, *parentWidget(), screenBounds, [this](std::optional<QPoint> position) {
+            if (!isVisible()) return;
+            if (position && rect().contains(*position)) hoverRow(rowAt(*position));
+            else {
+                hoverDelay_.stop();
+                if (!submenu_) setHoveredRow(-1);
+            }
+        })) return;
+#endif
+    setWindowFlags(Qt::Tool | Qt::FramelessWindowHint | Qt::WindowDoesNotAcceptFocus);
+    setAttribute(Qt::WA_QuitOnClose, false);
+    setGeometry(screenBounds);
+    show();
 }
 
 void PopupMenu::closeSubmenu()
 {
+    hoverDelay_.stop();
     submenuRow_ = -1;
     if (!submenu_) return;
     auto* sub = submenu_.data();
     submenu_.clear();
     sub->closeTree();
+    update();
 }
 
 PopupMenu* PopupMenu::rootMenu()
@@ -276,7 +376,8 @@ void PopupMenu::paintEvent(QPaintEvent*)
             painter.save();
             const QPointF center(r.right() - kItemPadX - 6, r.top() + r.height() * 0.5);
             painter.translate(center);
-            painter.rotate(-90.0);
+            const bool opensLeft = i == submenuRow_ && submenu_ && submenu_->placementBounds().left() < placementBounds().left();
+            painter.rotate(opensLeft ? 90.0 : -90.0);
             painter.setFont(snowAirIconFont(12));
             painter.setPen(tokens.secondary);
             painter.drawText(QRectF(-8, -8, 16, 16), Qt::AlignCenter, QString(QChar(SnowAirIcon::Dropdown)));
@@ -289,7 +390,7 @@ void PopupMenu::mouseMoveEvent(QMouseEvent* event)
 {
     const QPoint pos = event->position().toPoint();
     if (rect().contains(pos)) {
-        setHoveredRow(rowAt(pos));
+        hoverRow(rowAt(pos));
         return;
     }
     if (parentMenu_) {
@@ -312,7 +413,7 @@ void PopupMenu::mousePressEvent(QMouseEvent* event)
     const QPoint pos = event->position().toPoint();
     if (rect().contains(pos)) {
         pressedRow_ = rowAt(pos);
-        if (pressedRow_ >= 0 && !items_[pressedRow_].submenu.isEmpty()) {
+        if (!attached_ && pressedRow_ >= 0 && items_[pressedRow_].enabled && !items_[pressedRow_].submenu.isEmpty()) {
             openSubmenu(pressedRow_);
         }
         event->accept();
@@ -360,8 +461,15 @@ void PopupMenu::mouseReleaseEvent(QMouseEvent* event)
     event->accept();
 }
 
+void PopupMenu::enterEvent(QEnterEvent* event)
+{
+    if (attached_) hoverRow(rowAt(event->position().toPoint()));
+    QWidget::enterEvent(event);
+}
+
 void PopupMenu::leaveEvent(QEvent* event)
 {
+    hoverDelay_.stop();
     if (!submenu_) setHoveredRow(-1);
     QWidget::leaveEvent(event);
 }
@@ -379,6 +487,54 @@ void PopupMenu::keyPressEvent(QKeyEvent* event)
 
 void PopupMenu::hideEvent(QHideEvent* event)
 {
+    hoverDelay_.stop();
+    if (anchor_) qApp->removeEventFilter(this);
     closeSubmenu();
+#ifdef Q_OS_MACOS
+    if (outsideBounds_.isValid()) hideClipboardPanel(*this);
+#endif
     QWidget::hideEvent(event);
+}
+
+bool PopupMenu::eventFilter(QObject* watched, QEvent* event)
+{
+    if (!isVisible()) return false;
+    const auto* widget = qobject_cast<QWidget*>(watched);
+    if (!widget) return false;
+    const bool inMenu = containsWidget(widget);
+    if (!inMenu && widget != parentWidget() && !parentWidget()->isAncestorOf(widget)) return false;
+    if (event->type() == QEvent::MouseButtonPress) {
+        if (!inMenu && widget != anchor_) closeTree();
+        return false;
+    }
+    if (event->type() != QEvent::ShortcutOverride && event->type() != QEvent::KeyPress) return false;
+    const auto key = static_cast<QKeyEvent*>(event)->key();
+    if (key != Qt::Key_Up && key != Qt::Key_Down && key != Qt::Key_Escape && key != Qt::Key_Return
+        && key != Qt::Key_Enter && key != Qt::Key_Left && key != Qt::Key_Right) {
+        return false;
+    }
+    event->accept();
+    if (event->type() == QEvent::ShortcutOverride) return true;
+    auto* menu = this;
+    while (menu->submenu_) menu = menu->submenu_.data();
+    if (key == Qt::Key_Escape || key == Qt::Key_Left) {
+        if (menu->parentMenu_) menu->parentMenu_->closeSubmenu();
+        else if (key == Qt::Key_Escape) closeTree();
+    } else if (key == Qt::Key_Return || key == Qt::Key_Enter) menu->triggerRow(menu->hoveredRow_);
+    else if (key == Qt::Key_Right) {
+        const int row = menu->hoveredRow_;
+        if (row >= 0 && menu->items_[row].enabled) menu->openSubmenu(row);
+    } else {
+        const int step = key == Qt::Key_Up ? -1 : 1;
+        const int count = menu->items_.size();
+        int row = menu->hoveredRow_ < 0 ? (step < 0 ? 0 : count - 1) : menu->hoveredRow_;
+        for (int i = 0; i < count; ++i) {
+            row = (row + step + count) % count;
+            if (menu->items_[row].enabled && !menu->items_[row].separator) {
+                menu->setHoveredRow(row, false);
+                break;
+            }
+        }
+    }
+    return true;
 }

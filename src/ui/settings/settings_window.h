@@ -44,8 +44,12 @@ public:
     ~SettingsWindow() override;
     void setShortcutAvailable(int row, bool available);
     void selectHistoryPage();
+    void selectClipboardHistory();
+    void selectClipboardSettings();
+    void selectTranslationPage(const QString& text);
     void selectTranslationPage();
     void selectTranslationSettings();
+    bool apply(CapturePreferences preferences, Change change = Change::Preferences, int shortcutRow = -1);
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -71,11 +75,16 @@ private:
     void applyShortcut(int row, const QKeySequence& sequence);
     void updateShortcutRow(int row);
     void showShortcutMessage(int row, const QString& message);
-    bool apply(CapturePreferences preferences, Change change = Change::Preferences, int shortcutRow = -1);
     void showMessage(const QString& error = {});
     void refreshControls();
     void refreshOcrEngines();
+#ifdef Q_OS_MACOS
+    QPushButton* accessibilityPermissionButton();
+    bool refreshAccessibilityPermission();
+    void requestAccessibilityPermission();
+#endif
     void buildGlobalShortcuts();
+    void buildClipboard(QVBoxLayout& page, ThemeManager& themes);
     void buildSystemKeys();
     void buildAppearance(ThemeManager& themes);
     QFrame* buildInitialToolPropsPanel(QPushButton& toggleButton);
@@ -122,10 +131,14 @@ private:
     QPushButton* resetSystemKeys_ = nullptr;
     QTabBar* appearanceTabs_;
     QList<std::function<void()>> refreshPreferences_;
+#ifdef Q_OS_MACOS
+    QList<QPushButton*> accessibilityPermissionButtons_;
+#endif
     QComboBox* theme_;
     QLabel* message_;
     int historyPage_ = 0;
     QTabBar* historyTabs_;
+    int globalShortcutsPage_;
     QStackedWidget* historyPages_;
     int featuresPage_ = 0;
     QTabBar* featureTabs_;

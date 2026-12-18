@@ -6,6 +6,8 @@ Zi-Snap 支持 Apple 芯片 Mac（macOS 14 或更新版本）和 Windows x64。�
 
 本地预设使用系统 Apple Clang 和 Command Line Tools。CMake、Ninja 和 Qt 放在仓库的 `.conda/envs/zisnap` 下。
 
+本地 macOS 构建与安装使用钥匙串中的 `ZiSnap Local Dev` 证书和私钥。签名身份不可用时，流程会在覆盖应用包前报错。已有构建目录如果还缓存着旧的签名身份，重新配置时传入 `-DZISNAP_CODESIGN_IDENTITY="ZiSnap Local Dev"`。CI 发布使用独立的构建预设。
+
 ```sh
 .conda/envs/zisnap/bin/cmake --preset macos-conda
 .conda/envs/zisnap/bin/cmake --build --preset macos-conda

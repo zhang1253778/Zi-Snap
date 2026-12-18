@@ -1,5 +1,8 @@
 #include "floating_tip.h"
 
+#ifdef Q_OS_MACOS
+#include "clipboard_panel.h"
+#endif
 #include "common/ui_helpers.h"
 #include "config/capture_preferences.h"
 #include "platform/screen_capture.h"
@@ -41,16 +44,20 @@ QPoint FloatingTip::computePosition(const QRect& workArea, const QRect& anchor,
     return QPoint(finalX, finalY);
 }
 
-FloatingTip::FloatingTip(QWidget* ownerWindow)
+FloatingTip::FloatingTip(QWidget* ownerWindow, Placement placement)
     : QWidget(ownerWindow,
-              Qt::ToolTip | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::WindowTransparentForInput)
+              placement == Placement::InsideParent ? Qt::WindowFlags(Qt::Widget)
+                  : Qt::ToolTip | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::WindowTransparentForInput),
+      placement_(placement)
 {
-    setAttribute(Qt::WA_TranslucentBackground);
-    setAttribute(Qt::WA_ShowWithoutActivating);
     setAttribute(Qt::WA_TransparentForMouseEvents);
+    if (isWindow()) {
+        setAttribute(Qt::WA_TranslucentBackground);
+        setAttribute(Qt::WA_ShowWithoutActivating);
 #ifdef Q_OS_MACOS
-    setAttribute(Qt::WA_MacAlwaysShowToolWindow);
+        setAttribute(Qt::WA_MacAlwaysShowToolWindow);
 #endif
+    }
     auto f = font();
     f.setPixelSize(12);
     setFont(f);
@@ -90,7 +97,7 @@ void FloatingTip::bind(QWidget* target, std::function<QString()> textProvider)
     bindings_.insert(target, std::move(textProvider));
 }
 
-void FloatingTip::scheduleShow(QWidget* owner, const QRect& globalRect, const QString& text)
+void FloatingTip::scheduleShow(QWidget* owner, const QRect& anchor, const QString& text)
 {
     if (!owner || text.isEmpty()) {
         hideFor(owner);
@@ -98,13 +105,13 @@ void FloatingTip::scheduleShow(QWidget* owner, const QRect& globalRect, const QS
     }
     if (activeOwner_ == owner) {
         text_ = text;
-        anchorRect_ = globalRect;
+        anchorRect_ = anchor;
         if (isVisible()) showNow();
         return;
     }
     hideFor();
     activeOwner_ = owner;
-    anchorRect_ = globalRect;
+    anchorRect_ = anchor;
     text_ = text;
     if (delayMs_ == 0) showNow();
     else delayTimer_.start(delayMs_);
@@ -116,12 +123,14 @@ void FloatingTip::showAbove(QWidget* anchor, const QString& text)
         hideFor();
         return;
     }
-    scheduleShow(anchor, QRect(anchor->mapToGlobal(QPoint(0, 0)), anchor->size()), text);
+    const QPoint position = isWindow() ? anchor->mapToGlobal(QPoint()) : anchor->mapTo(parentWidget(), QPoint());
+    scheduleShow(anchor, QRect(position, anchor->size()), text);
 }
 
 void FloatingTip::showAt(QWidget* owner, QPoint globalAnchor, const QString& text)
 {
-    scheduleShow(owner, QRect(globalAnchor, QSize(1, 1)), text);
+    const QPoint position = isWindow() ? globalAnchor : parentWidget()->mapFromGlobal(globalAnchor);
+    scheduleShow(owner, QRect(position, QSize(1, 1)), text);
 }
 
 void FloatingTip::hideFor(QWidget* owner)
@@ -172,12 +181,28 @@ void FloatingTip::showNow()
     const QString display = filterShortcutTip(text_);
     const QSize tipSize = measureSize(display);
     resize(tipSize);
-    move(computePosition(UiHelpers::screenWorkAreaFor(anchorRect_.center()), anchorRect_, tipSize));
+    const QRect workArea = isWindow() ? UiHelpers::screenWorkAreaFor(anchorRect_.center()) : parentWidget()->rect();
+    const auto position = computePosition(workArea, anchorRect_, tipSize);
     text_ = display;
+    if (isWindow()) excludeCaptureControls(*this);
+#ifdef Q_OS_MACOS
+    if (placement_ == Placement::PassiveWindow && showClipboardFeedbackPanel(*this, QRect(position, tipSize))) {
+        update();
+        return;
+    }
+#endif
+    move(position);
     show();
-    excludeCaptureControls(*this);
     raise();
     update();
+}
+
+void FloatingTip::hideEvent(QHideEvent* event)
+{
+#ifdef Q_OS_MACOS
+    if (placement_ == Placement::PassiveWindow) hideClipboardPanel(*this);
+#endif
+    QWidget::hideEvent(event);
 }
 
 void FloatingTip::paintEvent(QPaintEvent*)

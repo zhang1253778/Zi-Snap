@@ -112,17 +112,11 @@ private:
             auto* layout = new QVBoxLayout(bubble_->contentWidget());
             layout->setContentsMargins(12, 8, 12, 8);
             label_ = new QLabel(bubble_->contentWidget());
+            label_->setObjectName(QStringLiteral("settingHelpText"));
             label_->setWordWrap(true);
             label_->setMaximumWidth(260);
-            auto f = label_->font();
-            f.setPixelSize(12);
-            label_->setFont(f);
             layout->addWidget(label_);
         }
-        const auto tokens = ThemeManager::resolvedTokens(*target_);
-        auto pal = label_->palette();
-        pal.setColor(QPalette::WindowText, tokens.hoverTipFg);
-        label_->setPalette(pal);
         label_->setText(text_);
         bubble_->adjustSize();
         const QRect anchor(target_->mapToGlobal(QPoint(0, 0)), target_->size());

@@ -14,8 +14,13 @@
 namespace {
 
 const auto lastSelectionKey = QStringLiteral("capture/lastSelection");
+const auto lastClipboardPopupPositionKey = QStringLiteral("clipboard/lastPopupPosition");
 const auto screenshotShadowKey = QStringLiteral("capture/screenshotShadow");
 const auto ocrEngineKey = QStringLiteral("ocr/engine");
+#ifdef Q_OS_MACOS
+const auto clipboardShortcutMigratedKey = QStringLiteral("clipboard/shortcutDefaultMigrated");
+const QKeySequence legacyClipboardShortcut(Qt::ALT | Qt::Key_V);
+#endif
 const auto toolbarLayoutKey = QStringLiteral("appearance/captureToolbar");
 
 QString outputKey(CaptureOutputKind kind)
@@ -91,8 +96,18 @@ void visitScalarPreferences(Prefs& state, Defaults& defaults, Visitor&& visit)
     visit(Section::Other, QLatin1StringView("appearance/shortcutTips"), state.shortcutTips, defaults.shortcutTips);
     visit(Section::Other, QLatin1StringView("capture/pauseHotkeyInFullscreen"), state.pauseHotkeyInFullscreen, defaults.pauseHotkeyInFullscreen);
     visit(Section::Other, QLatin1StringView("capture/silentCapture"), state.silentCapture, defaults.silentCapture);
-    // History toggle (not part of resettable sections)
-    visit(std::optional<Section>{}, QLatin1StringView("history/clipboardEnabled"), state.clipboardHistoryEnabled, defaults.clipboardHistoryEnabled);
+    visit(Section::Clipboard, QLatin1StringView("history/clipboardEnabled"), state.clipboardHistoryEnabled, defaults.clipboardHistoryEnabled);
+    visit(Section::Clipboard, QLatin1StringView("clipboard/autoPaste"), state.clipboardAutoPaste, defaults.clipboardAutoPaste);
+    visit(Section::Clipboard, QLatin1StringView("clipboard/hoverPreview"), state.clipboardHoverPreview, defaults.clipboardHoverPreview);
+    visit(Section::Clipboard, QLatin1StringView("clipboard/previewLines"), state.clipboardPreviewLines, defaults.clipboardPreviewLines, 1, 5);
+    visit(Section::Clipboard, QLatin1StringView("clipboard/transparency"), state.clipboardTransparency, defaults.clipboardTransparency, 0, 30);
+    visit(Section::Clipboard, QLatin1StringView("clipboard/popupPosition"), state.clipboardPopupPosition, defaults.clipboardPopupPosition, 0, 2);
+    visit(Section::Clipboard, QLatin1StringView("clipboard/movePastedToTop"), state.clipboardMovePastedToTop, defaults.clipboardMovePastedToTop);
+    visit(Section::Clipboard, QLatin1StringView("clipboard/entryLimit"), state.clipboardEntryLimit, defaults.clipboardEntryLimit, 20, 300);
+    visit(Section::Clipboard, QLatin1StringView("clipboard/diskBudgetMiB"), state.clipboardDiskBudgetMiB, defaults.clipboardDiskBudgetMiB, 64, 1024);
+    visit(Section::Clipboard, QLatin1StringView("clipboard/recordText"), state.clipboardRecordText, defaults.clipboardRecordText);
+    visit(Section::Clipboard, QLatin1StringView("clipboard/recordImages"), state.clipboardRecordImages, defaults.clipboardRecordImages);
+    visit(Section::Clipboard, QLatin1StringView("clipboard/recordFiles"), state.clipboardRecordFiles, defaults.clipboardRecordFiles);
     // Toolbar & initial tools
     visit(Section::Toolbar, QLatin1StringView("initialTools/rectShape"), state.initialTools.rectShape, defaults.initialTools.rectShape, 0, 3);
     visit(Section::Toolbar, QLatin1StringView("initialTools/arrowForm"), state.initialTools.arrowForm, defaults.initialTools.arrowForm, 0, 4);
@@ -176,6 +191,17 @@ void CapturePreferences::setLastSelection(const QScreen& screen, const QRectF& r
         {QStringLiteral("origin"), screen.geometry().topLeft()},
         {QStringLiteral("region"), region}
     });
+}
+
+std::optional<QPoint> CapturePreferences::lastClipboardPopupPosition()
+{
+    const auto stored = QSettings().value(lastClipboardPopupPositionKey);
+    return stored.canConvert<QPoint>() ? std::optional(stored.toPoint()) : std::nullopt;
+}
+
+void CapturePreferences::setLastClipboardPopupPosition(QPoint position)
+{
+    QSettings().setValue(lastClipboardPopupPositionKey, position);
 }
 
 CapturePreferences::ScreenshotShadow CapturePreferences::loadScreenshotShadow()
@@ -286,7 +312,16 @@ CapturePreferences CapturePreferences::load()
     for (const auto& action : ActionRegistry::actions()) {
         if (!action.supportsGlobalShortcut()) continue;
         const auto stored = settings.value(action.shortcutKey, action.defaultShortcut.toString(QKeySequence::PortableText));
-        state.shortcuts[int(action.id)] = QKeySequence::fromString(stored.toString(), QKeySequence::PortableText);
+        auto shortcut = QKeySequence::fromString(stored.toString(), QKeySequence::PortableText);
+#ifdef Q_OS_MACOS
+        if (action.id == ActionId::Clipboard && shortcut == legacyClipboardShortcut
+            && !settings.value(clipboardShortcutMigratedKey).toBool()) {
+            shortcut = action.defaultShortcut;
+            settings.setValue(action.shortcutKey, shortcut.toString(QKeySequence::PortableText));
+            settings.setValue(clipboardShortcutMigratedKey, true);
+        }
+#endif
+        state.shortcuts[int(action.id)] = shortcut;
     }
     const auto defaultOverlay = ActionRegistry::defaultOverlayShortcuts();
     for (int i = 0; i < int(OverlayShortcut::Count); ++i) {
@@ -348,6 +383,7 @@ void CapturePreferences::reset(Section section)
     case Section::SystemKeys:
         overlayShortcuts = defaults.overlayShortcuts;
         break;
+    case Section::Clipboard:
     case Section::Basic:
     case Section::Recording:
         break;
@@ -388,6 +424,11 @@ bool CapturePreferences::save() const
             if (!action.supportsGlobalShortcut()) continue;
             settings.setValue(action.shortcutKey, shortcuts[int(action.id)].toString(QKeySequence::PortableText));
         }
+#ifdef Q_OS_MACOS
+        if (shortcuts[int(ActionId::Clipboard)] == legacyClipboardShortcut) {
+            settings.setValue(clipboardShortcutMigratedKey, true);
+        }
+#endif
         const auto defaultOverlay = ActionRegistry::defaultOverlayShortcuts();
         for (int i = 0; i < int(OverlayShortcut::Count); ++i) {
             const auto key = ActionRegistry::overlayShortcutKey(OverlayShortcut(i));

@@ -112,6 +112,7 @@ set_target_properties(zisnap_core PROPERTIES AUTOMOC ON)
 add_library(zisnap_platform STATIC
     src/platform/capture_recording.cpp
     src/platform/clipboard_monitor.cpp
+    src/platform/clipboard_paste.cpp
     src/platform/recording_thumbnail.cpp
     src/platform/global_shortcut.cpp
 )
@@ -151,6 +152,7 @@ add_library(zisnap_ui STATIC
     src/ui/text/dict_popover.cpp
     src/ui/editor/document_merge_workspace.cpp
     src/ui/editor/editor_image_files.cpp
+    src/ui/clipboard/clipboard_popup.cpp
     src/ui/common/floating_tip.cpp
     src/ui/overlay/pixel_magnifier.cpp
     src/ui/common/popover_bubble.cpp
@@ -191,8 +193,11 @@ endforeach()
 
 if(APPLE)
     enable_language(OBJCXX)
-    option(ZISNAP_SIGN_LOCAL_BUNDLE "Sign the local macOS application bundle" OFF)
-    set(ZISNAP_CODESIGN_IDENTITY "-" CACHE STRING "macOS code-signing identity (- for ad-hoc signing)")
+    option(ZISNAP_SIGN_LOCAL_BUNDLE "Sign the local macOS application bundle" ON)
+    set(ZISNAP_CODESIGN_IDENTITY "ZiSnap Local Dev" CACHE STRING "Local macOS code-signing identity")
+    if(ZISNAP_SIGN_LOCAL_BUNDLE AND NOT ZISNAP_CODESIGN_IDENTITY STREQUAL "ZiSnap Local Dev")
+        message(FATAL_ERROR "Local macOS builds require ZISNAP_CODESIGN_IDENTITY=ZiSnap Local Dev.")
+    endif()
     find_library(APPKIT_FRAMEWORK AppKit REQUIRED)
     find_library(APPLICATIONSERVICES_FRAMEWORK ApplicationServices REQUIRED)
     find_library(AVFOUNDATION_FRAMEWORK AVFoundation REQUIRED)
@@ -213,6 +218,7 @@ if(APPLE)
     set(zisnap_macos_sources
         src/platform/macos/capture_media_macos.mm
         src/platform/macos/clipboard_monitor_macos.mm
+        src/platform/macos/clipboard_panel_macos.mm
         src/platform/macos/menu_bar_macos.mm
         src/platform/macos/recording_thumbnail_macos.mm
         src/platform/macos/screen_capture_macos.mm
@@ -242,6 +248,12 @@ if(APPLE)
     )
     if(ZISNAP_SIGN_LOCAL_BUNDLE)
         find_program(CODESIGN_EXECUTABLE codesign REQUIRED)
+        set(zisnap_check_signing "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckLocalSigningIdentity.cmake")
+        add_custom_target(zisnap_check_local_signing
+            COMMAND "${CMAKE_COMMAND}" -P "${zisnap_check_signing}"
+            VERBATIM
+        )
+        add_dependencies(ZiSnap zisnap_check_local_signing)
         add_custom_command(TARGET ZiSnap POST_BUILD
             COMMAND "${CODESIGN_EXECUTABLE}" --force --sign "${ZISNAP_CODESIGN_IDENTITY}" --timestamp=none "$<TARGET_BUNDLE_DIR:ZiSnap>"
             VERBATIM
@@ -270,8 +282,13 @@ if(ZISNAP_DEPLOY_RUNTIME)
     if(APPLE)
         # macdeployqt uses the installed executable's search paths to locate Qt.
         set_property(TARGET ZiSnap PROPERTY INSTALL_RPATH_USE_LINK_PATH TRUE)
-        # Older Qt releases only sign the finished bundle when an identity is specified.
-        set(zisnap_deploy_options DEPLOY_TOOL_OPTIONS "-codesign=-")
+        if(ZISNAP_SIGN_LOCAL_BUNDLE)
+            install(SCRIPT "${zisnap_check_signing}")
+            set(zisnap_deploy_options DEPLOY_TOOL_OPTIONS "-codesign=${ZISNAP_CODESIGN_IDENTITY}")
+        else()
+            # CI packages use an independent signing identity.
+            set(zisnap_deploy_options DEPLOY_TOOL_OPTIONS "-codesign=-")
+        endif()
     elseif(MSVC)
         # Put the redistributable DLLs beside the executable in the portable ZIP.
         set(CMAKE_INSTALL_SYSTEM_RUNTIME_DESTINATION "${CMAKE_INSTALL_BINDIR}")
