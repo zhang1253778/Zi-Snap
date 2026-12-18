@@ -87,6 +87,10 @@ zisnap_add_ui_test(zisnap.ui.overlay ZiSnapUiOverlayTests ui/overlay_selection_t
 zisnap_add_ui_test(zisnap.ui.annotation ZiSnapUiAnnotationTests ui/overlay_annotation_tests.cpp)
 zisnap_add_ui_test(zisnap.ui.text ZiSnapUiTextTests ui/overlay_text_tests.cpp)
 zisnap_add_ui_test(zisnap.ui.workspace ZiSnapUiWorkspaceTests ui/workspace_tests.cpp)
+if(WIN32)
+    add_test(NAME zisnap.ui.windows_pin COMMAND ZiSnapUiWorkspaceTests dragsNewPinOnFirstLeftPress -o -,txt)
+    set_tests_properties(zisnap.ui.windows_pin PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows" TIMEOUT 30)
+endif()
 zisnap_add_ui_test(zisnap.ui.settings_history ZiSnapUiSettingsHistoryTests ui/settings_history_recording_tests.cpp)
 
 get_target_property(qt_widgets_includes Qt6::Widgets INTERFACE_INCLUDE_DIRECTORIES)

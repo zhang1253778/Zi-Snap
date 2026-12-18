@@ -47,6 +47,11 @@ void PinnedImageWindow::open(QImage image, QRectF screenRegion)
 {
     auto* pin = new PinnedImageWindow(ImageEditDocument(std::move(image)), screenRegion);
     pin->show();
+#ifdef Q_OS_WIN
+    // Complete the handoff from the capture overlay before the first drag.
+    pin->raise();
+    pin->activateWindow();
+#endif
     setWindowShadowEnabled(*pin, false);
     if (CapturePreferences::current().pinAutoOcr) {
         QTimer::singleShot(0, pin, [pin] { pin->startPinOcr(); });
@@ -59,7 +64,9 @@ PinnedImageWindow::PinnedImageWindow(ImageEditDocument document, QRectF screenRe
 {
     setAttribute(Qt::WA_DeleteOnClose);
     setAttribute(Qt::WA_TranslucentBackground);
+#ifndef Q_OS_WIN
     setAttribute(Qt::WA_ShowWithoutActivating);
+#endif
 #ifdef Q_OS_MACOS
     setAttribute(Qt::WA_MacAlwaysShowToolWindow);
 #endif
@@ -273,7 +280,11 @@ bool PinnedImageWindow::handlePinDrag(const QMouseEvent& mouse)
         showPinPill(QStringLiteral("%1%").arg(qRound(zoom_ * 100)));
         return true;
     }
+#ifdef Q_OS_WIN
+    if (dragOffset_) move(mouse.globalPosition().toPoint() - *dragOffset_);
+#else
     move(mouse.globalPosition().toPoint() - dragOffset_);
+#endif
     return true;
 }
 
@@ -308,6 +319,10 @@ bool PinnedImageWindow::handlePictureEvent(QEvent* event)
         return handlePinDrag(*mouse);
     }
     case QEvent::MouseButtonRelease:
+#ifdef Q_OS_WIN
+        if (static_cast<QMouseEvent*>(event)->button() != Qt::LeftButton) return false;
+        dragOffset_.reset();
+#endif
         pinResizeEdges_ = {};
         return false;
     case QEvent::MouseButtonDblClick: {

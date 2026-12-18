@@ -99,6 +99,47 @@ private slots:
     void init() { resetUiTestState(); }
     void cleanup() { cleanupUiTestState(); }
 
+    void dragsNewPinOnFirstLeftPress()
+    {
+        CapturePreferences preferences;
+        preferences.recordHistory = false;
+        startCapture(preferences);
+        overlay_->enableTools([](CaptureTool tool, QImage image, QRectF position) {
+            QCOMPARE(tool, CaptureTool::Pin);
+            showPinnedImage(std::move(image), position);
+        });
+        overlay_->selectRegion(QRectF(90, 80, 240, 150));
+        clickTool(QStringLiteral("贴图"));
+        QTRY_VERIFY(overlay_.isNull());
+        QPointer<QWidget> pin = windowNamed(QStringLiteral("pinnedImage"));
+        QVERIFY(pin && pin->isVisible());
+        const auto original = pin->geometry();
+        const auto center = pin->rect().center();
+        const QPoint delta(32, 18);
+#ifdef Q_OS_WIN
+        QVERIFY(!pin->testAttribute(Qt::WA_ShowWithoutActivating));
+        auto* picture = pin->findChild<QLabel*>(QStringLiteral("workspaceImage"));
+        const auto at = picture->rect().center();
+        QMouseEvent stray(QEvent::MouseMove, at, picture->mapToGlobal(at),
+                          Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(picture, &stray);
+        QCOMPARE(pin->geometry(), original);
+#else
+        QVERIFY(pin->testAttribute(Qt::WA_ShowWithoutActivating));
+#endif
+        QTest::mousePress(pin->windowHandle(), Qt::LeftButton, {}, center);
+        QVERIFY(pin && pin->isVisible());
+        QCOMPARE(pin->geometry(), original);
+        QTest::mouseMove(pin->windowHandle(), center + delta);
+        QTest::mouseRelease(pin->windowHandle(), Qt::LeftButton, {}, center);
+        QVERIFY(pin && pin->isVisible());
+        QCOMPARE(pin->geometry(), original.translated(delta));
+#ifdef Q_OS_WIN
+        QApplication::sendEvent(picture, &stray);
+        QCOMPARE(pin->geometry(), original.translated(delta));
+#endif
+    }
+
     void togglesPinThumbnailFocusTopmostAndBorder()
     {
         const auto origin = QApplication::primaryScreen()->availableGeometry().topLeft();

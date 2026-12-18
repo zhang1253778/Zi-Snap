@@ -71,7 +71,11 @@ private:
     WorkspacePicture* picture_;
     AnnotationCanvas* canvas_ = nullptr;
     QSize baseSize_;
+#ifdef Q_OS_WIN
+    std::optional<QPoint> dragOffset_;
+#else
     QPoint dragOffset_;
+#endif
     qreal zoom_ = 1;
     qreal cropZoom_ = 1;
     std::optional<QRect> thumbnailRestore_;
