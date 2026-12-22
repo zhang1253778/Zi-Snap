@@ -34,6 +34,8 @@ void SettingsWindow::buildAbout()
     page->setSpacing(0);
 
     page->addSpacing(12);
+    page->addStretch(2);
+
     auto* logo = new QLabel;
     logo->setObjectName(QStringLiteral("brandMark"));
     logo->setPixmap(BrandIcons::appPixmap(72));
@@ -41,15 +43,12 @@ void SettingsWindow::buildAbout()
     logo->setAlignment(Qt::AlignCenter);
     page->addWidget(logo);
 
-    page->addSpacing(6);
-    auto* title = label(QStringLiteral("Zi-Snap"), "brandText");
-    auto titleFont = title->font();
-    titleFont.setPixelSize(46);
-    title->setFont(titleFont);
+    page->addSpacing(10);
+    auto* title = label(QStringLiteral("Zi-Snap"), "aboutBrandTitle");
     title->setAlignment(Qt::AlignCenter);
     page->addWidget(title);
 
-    page->addSpacing(14);
+    page->addSpacing(12);
     auto* badges = new QHBoxLayout;
     badges->setSpacing(9);
     badges->addStretch();
@@ -78,7 +77,7 @@ void SettingsWindow::buildAbout()
     slogan->setAlignment(Qt::AlignCenter);
     page->addWidget(slogan);
 
-    page->addStretch(1);
+    page->addSpacing(28);
 
     auto* actions = new QHBoxLayout;
     actions->setSpacing(10);
@@ -88,19 +87,13 @@ void SettingsWindow::buildAbout()
     checkUpdate->setProperty("buttonVariant", QStringLiteral("primary"));
     checkUpdate->setFixedHeight(36);
     checkUpdate->setIconSize(QSize(15, 15));
-    const auto bindPrimaryIcon = [this](QPushButton* btn, wchar_t glyph) {
-        const auto refresh = [this, btn, glyph] {
-            btn->setIcon(snowAirIcon(glyph, 15, themes_.tokens().primaryForeground));
-        };
-        connect(&themes_, &ThemeManager::themeChanged, btn, refresh);
-        refresh();
-    };
-    bindPrimaryIcon(checkUpdate, SnowAirIcon::Refresh);
 
     auto* downloadUpdate = new QPushButton(QStringLiteral("前往下载"));
     downloadUpdate->setObjectName(QStringLiteral("aboutDownloadUpdate"));
     downloadUpdate->setProperty("buttonVariant", QStringLiteral("outline"));
     downloadUpdate->setFixedHeight(36);
+    downloadUpdate->setIconSize(QSize(15, 15));
+    themes_.bindIcon(downloadUpdate, SnowAirIcon::Download, 15, ThemeManager::IconRole::Primary);
     downloadUpdate->hide();
     auto downloadUrl = std::make_shared<QUrl>(UpdateChecker::releasesPageUrl());
     connect(downloadUpdate, &QPushButton::clicked, this, [downloadUrl] {
@@ -113,32 +106,44 @@ void SettingsWindow::buildAbout()
     auto* spinTimer = new QTimer(this);
     spinTimer->setInterval(100);
     auto spinStep = std::make_shared<int>(0);
-    connect(spinTimer, &QTimer::timeout, this, [this, checkUpdate, spinStep] {
+    const auto refreshCheckUpdateIcon = [this, checkUpdate, spinTimer, spinStep] {
+        const wchar_t glyph = spinTimer->isActive()
+            ? SnowAirIcon::LoadingFrames[*spinStep]
+            : SnowAirIcon::Refresh;
+        const QColor color = checkUpdate->isEnabled()
+            ? themes_.tokens().primaryForeground
+            : themes_.tokens().secondary;
+        checkUpdate->setIcon(snowAirIcon(glyph, 15, color));
+    };
+    connect(&themes_, &ThemeManager::themeChanged, checkUpdate, refreshCheckUpdateIcon);
+    connect(spinTimer, &QTimer::timeout, checkUpdate, [spinStep, refreshCheckUpdateIcon] {
         *spinStep = (*spinStep + 1) % int(SnowAirIcon::LoadingFrames.size());
-        checkUpdate->setIcon(snowAirIcon(SnowAirIcon::LoadingFrames[*spinStep], 15, themes_.tokens().primaryForeground));
+        refreshCheckUpdateIcon();
     });
+    refreshCheckUpdateIcon();
 
     auto* status = label(QStringLiteral("当前版本 v%1").arg(QApplication::applicationVersion()), "secondary");
     status->setObjectName(QStringLiteral("aboutUpdateStatus"));
     status->setAlignment(Qt::AlignCenter);
     status->setWordWrap(true);
 
-    connect(checkUpdate, &QPushButton::clicked, this, [this, checkUpdate, downloadUpdate, status, spinTimer, spinStep, downloadUrl] {
+    connect(checkUpdate, &QPushButton::clicked, this, [this, checkUpdate, downloadUpdate, status, spinTimer, spinStep, downloadUrl, refreshCheckUpdateIcon] {
         checkUpdate->setEnabled(false);
         downloadUpdate->hide();
         *spinStep = 0;
         status->setText(QStringLiteral("正在检查更新…"));
         spinTimer->start();
+        refreshCheckUpdateIcon();
         QPointer<QPushButton> checkGuard(checkUpdate);
         QPointer<QPushButton> downloadGuard(downloadUpdate);
         QPointer<QLabel> statusGuard(status);
         QPointer<QTimer> timerGuard(spinTimer);
         updateChecker_->checkLatest(QApplication::applicationVersion(),
-            [this, checkGuard, downloadGuard, statusGuard, timerGuard, downloadUrl](UpdateChecker::ReleaseInfo info) {
+            [checkGuard, downloadGuard, statusGuard, timerGuard, downloadUrl, refreshCheckUpdateIcon](UpdateChecker::ReleaseInfo info) {
                 if (timerGuard) timerGuard->stop();
                 if (checkGuard) {
                     checkGuard->setEnabled(true);
-                    checkGuard->setIcon(snowAirIcon(SnowAirIcon::Refresh, 15, themes_.tokens().primaryForeground));
+                    if (timerGuard) refreshCheckUpdateIcon();
                 }
                 if (!statusGuard) return;
                 if (!info.error.isEmpty()) {
@@ -181,9 +186,10 @@ void SettingsWindow::buildAbout()
     actions->addStretch();
     page->addLayout(actions);
 
-    page->addSpacing(14);
+    page->addSpacing(12);
     page->addWidget(status);
-    page->addSpacing(18);
+    page->addSpacing(16);
+    page->addStretch(3);
 
     auto* divider = new QFrame;
     divider->setObjectName(QStringLiteral("settingsDivider"));
@@ -193,17 +199,18 @@ void SettingsWindow::buildAbout()
 
     auto* footer = new QHBoxLayout;
     footer->setSpacing(8);
-    auto* openConfig = new QPushButton(QStringLiteral("打开配置目录"));
-    openConfig->setObjectName(QStringLiteral("aboutOpenConfigDir"));
-    openConfig->setProperty("buttonVariant", QStringLiteral("ghost"));
-    openConfig->setIconSize(QSize(14, 14));
-    themes_.bindIcon(openConfig, SnowAirIcon::Folder, 14, ThemeManager::IconRole::Secondary);
-    connect(openConfig, &QPushButton::clicked, this, [] {
-        const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
+    auto* openDataDir = new QPushButton(QStringLiteral("打开数据目录"));
+    openDataDir->setObjectName(QStringLiteral("aboutOpenConfigDir"));
+    openDataDir->setToolTip(QStringLiteral("打开本地数据目录（包含运行日志与剪贴板历史）"));
+    openDataDir->setProperty("buttonVariant", QStringLiteral("ghost"));
+    openDataDir->setIconSize(QSize(14, 14));
+    themes_.bindIcon(openDataDir, SnowAirIcon::Folder, 14, ThemeManager::IconRole::Secondary);
+    connect(openDataDir, &QPushButton::clicked, this, [] {
+        const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
         QDir().mkpath(dir);
         QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
     });
-    footer->addWidget(openConfig);
+    footer->addWidget(openDataDir);
 
     auto* exportDiag = new QPushButton(QStringLiteral("导出诊断报告"));
     exportDiag->setObjectName(QStringLiteral("aboutExportDiagnostics"));
@@ -228,7 +235,10 @@ void SettingsWindow::buildAbout()
     footer->addWidget(exportDiag);
 
     auto* origRepo = new QPushButton(QStringLiteral("SnowAir 原项目"));
+    origRepo->setObjectName(QStringLiteral("aboutUpstreamRepo"));
     origRepo->setProperty("buttonVariant", QStringLiteral("ghost"));
+    origRepo->setIconSize(QSize(14, 14));
+    themes_.bindIcon(origRepo, SnowAirIcon::ClipLink, 14, ThemeManager::IconRole::Secondary);
     connect(origRepo, &QPushButton::clicked, this, [] {
         QDesktopServices::openUrl(QUrl(QStringLiteral("https://github.com/CM-idea/SnowAir")));
     });

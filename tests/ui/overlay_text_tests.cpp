@@ -829,10 +829,24 @@ private slots:
         for (auto* button : navItems) {
             if (button->text() == QStringLiteral("关于")) button->click();
         }
-        QVERIFY(window.findChild<QPushButton*>(QStringLiteral("aboutCheckUpdate")));
-        QVERIFY(window.findChild<QLabel*>(QStringLiteral("aboutUpdateStatus")));
-        QVERIFY(window.findChild<QLabel*>(QStringLiteral("aboutVersionBadge")));
-        QVERIFY(window.findChild<QPushButton*>(QStringLiteral("aboutOpenConfigDir")));
+        auto* aboutTitle = window.findChild<QLabel*>(QStringLiteral("aboutBrandTitle"));
+        auto* aboutCheck = window.findChild<QPushButton*>(QStringLiteral("aboutCheckUpdate"));
+        auto* aboutStatus = window.findChild<QLabel*>(QStringLiteral("aboutUpdateStatus"));
+        auto* aboutVersion = window.findChild<QLabel*>(QStringLiteral("aboutVersionBadge"));
+        auto* aboutDataDir = window.findChild<QPushButton*>(QStringLiteral("aboutOpenConfigDir"));
+        auto* aboutUpstream = window.findChild<QPushButton*>(QStringLiteral("aboutUpstreamRepo"));
+        QVERIFY(aboutTitle);
+        QVERIFY(aboutTitle->font().pixelSize() >= 32);
+        QVERIFY(aboutCheck);
+        QVERIFY(aboutStatus);
+        QVERIFY(aboutVersion);
+        QVERIFY(aboutDataDir);
+        QCOMPARE(aboutDataDir->text(), QStringLiteral("打开数据目录"));
+        QVERIFY(aboutUpstream && !aboutUpstream->icon().isNull());
+        const auto versionLabels = window.findChildren<QLabel*>(QStringLiteral("version"));
+        QVERIFY(std::any_of(versionLabels.begin(), versionLabels.end(), [](const QLabel* l) {
+            return l->text() == QStringLiteral("v%1").arg(QApplication::applicationVersion());
+        }));
 
         QWidget host;
         host.resize(400, 300);

@@ -178,7 +178,7 @@ SettingsWindow::SettingsWindow(ThemeManager& themes, ClipboardHistory& clipboard
     side->addLayout(navigation);
     navigation_->button(0)->setChecked(true);
     side->addStretch();
-    side->addWidget(label(QStringLiteral("V%1").arg(QApplication::applicationVersion()), "version"));
+    side->addWidget(label(QStringLiteral("v%1").arg(QApplication::applicationVersion()), "version"));
     outer->addWidget(sidebar);
 
     auto* contentArea = new QWidget(this);

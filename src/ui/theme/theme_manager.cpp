@@ -361,6 +361,7 @@ QString buildSettingsQss()
         #settingsWindow QLabel#secondary, #settingsWindow QLabel[role="secondary"], #settingsWindow QLabel#version { color: {{secondary}}; font-size: 12px; }
         #settingsWindow QLabel#version { font-size: 11px; color: {{faint}}; }
         #settingsWindow QLabel#brandText { font-size: 16px; }
+        #settingsWindow QLabel#aboutBrandTitle { font-size: 34px; font-weight: 600; color: {{foreground}}; }
         #settingsWindow QLabel#pageTitle { font-size: 18px; }
         #settingsWindow QLabel#keyValue { color: {{secondary}}; }
         #settingsWindow QLabel#message, #settingsWindow QLabel#shortcutMessage { color: {{warning}}; }
@@ -379,10 +380,12 @@ QString buildSettingsQss()
             background: {{primary}}; color: {{primaryFg}}; border: 0; border-radius: 10px; padding: 0 16px;
         }
         #settingsWindow QPushButton[buttonVariant="primary"]:hover { background: {{primaryHover}}; }
+        #settingsWindow QPushButton[buttonVariant="primary"]:disabled { background: {{selected}}; color: {{secondary}}; }
         #settingsWindow QPushButton[buttonVariant="destructive"] {
             background: {{destructive}}; color: #ffffff; border: 0; border-radius: 10px; padding: 0 16px;
         }
         #settingsWindow QPushButton[buttonVariant="destructive"]:hover { background: {{destructiveHover}}; }
+        #settingsWindow QPushButton[buttonVariant="destructive"]:disabled { background: {{selected}}; color: {{secondary}}; }
         #settingsWindow QPushButton[buttonVariant="ghost"] {
             background: transparent; color: {{secondary}}; border: 0; border-radius: 10px;
         }
