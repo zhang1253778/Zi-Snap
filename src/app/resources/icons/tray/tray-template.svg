@@ -1,4 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100" fill="currentColor">
-  <path d="M8 8h26v9.6H17.6V34H8V8zm58 0h26v26h-9.6V17.6H66V8zM8 66h9.6v16.4H34V92H8V66zm74.4 0H92v26H66v-9.6h16.4V66z"/>
-  <path d="M27.5 28.5h45v10.6L40.1 60.9H72.5V71.5h-45V60.9l32.4-21.8H27.5V28.5z"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20">
+  <g transform="translate(10 10) scale(0.0229268293) translate(-627 -627)">
+    <path d="M433 411H821Q832 411 832 422V486Q832 492 827 497L579 751 H821Q832 751 832 762V832Q832 843 821 843H433Q422 843 422 832 V768Q422 762 427 757L675 503H433Q422 503 422 492V422Q422 411 433 411Z" fill="currentColor"/>
+    <g fill="none" stroke="currentColor" stroke-width="76.3297872" stroke-linecap="round">
+      <path d="M578 318H372A54 54 0 0 0 318 372V565" transform="translate(-45 -45)"/>
+      <path d="M578 318H372A54 54 0 0 0 318 372V565" transform="rotate(180 627 627) translate(-45 -45)"/>
+    </g>
+  </g>
 </svg>

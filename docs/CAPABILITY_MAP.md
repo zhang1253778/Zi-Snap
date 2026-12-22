@@ -52,6 +52,8 @@
 | **应用单实例与优雅退出** | `src/core/config/single_instance_guard.{h,cpp}`<br>`src/app/main.cpp` | 基于 `QLockFile` 与用户作用域 `QLocalServer`/`QLocalSocket` 实现单实例互斥与二次启动窗口唤醒；退出链路统一经 `requestQuit()` 触发录屏未保存确认，在 `aboutToQuit` 中清理无父浮窗、等待全局线程池收敛并释放 PP-OCRv6 与 Bergamot 原生推理句柄 | `src/app/main` | 禁止绕过单实例锁或在退出时跳过未保存录制与原生资源释放 | 已收口 |
 | **统一日志与诊断导出** | `src/core/config/app_logger.{h,cpp}` | 注册 `QLoggingCategory`（`logApp`/`logCapture`/`logMedia`/`logText`/`logConfig`/`logPlatform`），安装线程安全滚动文件日志（默认 2 MiB × 3 备份），自动脱敏 `Bearer`/`api_key`/`sk-` 等敏感凭据，并提供 `exportDiagnostics()` 原子导出系统环境、模型状态与脱敏日志片段供设置中心「关于」页调用 | `src/app/main`、`src/ui/settings/settings_plugins_about_pages`、所有 `src/core/` 与 `src/platform/` 模块 | 禁止 UI 直接写诊断文件或把明文 API Key 写入日志 | 已收口 |
 
+品牌图标以 `src/app/resources/icons/app/zi-snap.svg` 为母版。`tools/brand_icons` 离线生成 `zisnap_brand` 的 33 份 PNG、两份托盘 SVG 和系统分发用的 `ZiSnap.ico`、`ZiSnap.icns`。小尺寸彩色图标保留双层取景角，托盘和导航共用单层标记，录屏托盘另带 `#FF5500` 状态点。应用运行时继续由 `BrandIcons` 装载 PNG，系统打包沿用 CMake 和 Inno Setup 的既有图标路径。重新生成命令见 [构建说明](BUILDING.md#重新生成品牌资源)。
+
 ## 2. 工具分发与导出副作用矩阵（消除行为分叉基准）
 
 | 触发路径 | 应用导出圆角／选区阴影 | 写入文件历史 | 更新 `lastSelection` | 遵循「保存后自动复制」 |

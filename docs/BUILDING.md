@@ -17,6 +17,19 @@ open build/macos-conda/ZiSnap.app
 
 CTest 使用 Qt 的离屏平台和合成截图，覆盖窗口吸附、高分屏裁切、截图工具栏、标注、长图拼接，以及 MP4、AVI 和 GIF 的导出重试。系统录屏权限和平台原生截图仍需在桌面会话中验证。
 
+## 重新生成品牌资源
+
+修改 `src/app/resources/icons/app/zi-snap.svg` 后，使用带 Qt SVG、Qt XML 和 ICO 图像插件的 Qt 环境离线重新生成资源。macOS Conda 环境的命令如下。
+
+```sh
+.conda/envs/zisnap/bin/cmake -S tools/brand_icons -B build/brand-icons -G Ninja \
+  -DCMAKE_MAKE_PROGRAM="$PWD/.conda/envs/zisnap/bin/ninja" \
+  -DCMAKE_PREFIX_PATH="$PWD/.conda/envs/zisnap"
+.conda/envs/zisnap/bin/cmake --build build/brand-icons --target generate
+```
+
+在 Windows 上可使用常规 CMake 和 Qt 安装路径配置同一工具。`generate` 就地更新母版的 37 个派生文件，更新品牌时请将母版与派生资源一并提交。
+
 ## 获取 GitHub Actions 构建
 
 向 `main` 推送、提交面向 `main` 的 PR、推送 `v*` 标签或手动运行 **Build and test Zi-Snap**，均会触发构建。各任务在测试和包内平台插件、JPEG 读写检查通过后上传 ZIP，可以从该次运行的 **Artifacts** 下载。

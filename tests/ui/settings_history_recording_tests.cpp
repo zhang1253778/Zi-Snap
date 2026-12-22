@@ -2174,16 +2174,79 @@ private slots:
     void loadsBrandIconsAcrossWindowTrayAndSettings()
     {
         const QIcon app = BrandIcons::appIcon();
-        QVERIFY(!app.isNull());
-        QVERIFY(app.availableSizes().size() >= 7);
-        QVERIFY(!BrandIcons::appPixmap(40, 2.0).isNull());
-        QCOMPARE(BrandIcons::appPixmap(40, 2.0).size(), QSize(80, 80));
-        QVERIFY(!BrandIcons::monochromeMark(16, QColor(Qt::black)).isNull());
-        QVERIFY(!BrandIcons::trayMacTemplateIcon().isNull());
-        QVERIFY(!BrandIcons::trayLightIcon().isNull());
-        QVERIFY(!BrandIcons::trayDarkIcon().isNull());
-        QVERIFY(!BrandIcons::trayLightAccentIcon().isNull());
-        QVERIFY(!BrandIcons::trayDarkAccentIcon().isNull());
+        QList<QSize> appSizes;
+        for (const int size : {16, 24, 32, 48, 64, 128, 256}) {
+            appSizes.append(QSize(size, size));
+            const QImage image = app.pixmap(QSize(size, size), 1.0).toImage();
+            QCOMPARE(image.size(), QSize(size, size));
+            QCOMPARE(image.pixelColor(0, size / 2).alpha(), 0);
+            QCOMPARE(image.pixelColor(size / 2, size / 2).alpha(), 255);
+        }
+        const auto availableAppSizes = app.availableSizes();
+        QCOMPARE(availableAppSizes.size(), appSizes.size());
+        for (const QSize& size : appSizes) QVERIFY(availableAppSizes.contains(size));
+        QCOMPARE(app.pixmap(QSize(256, 256), 1.0).toImage().pixelColor(198, 50), QColor("#fc7e62"));
+        for (const int logicalSize : {40, 72}) {
+            for (const qreal dpr : {1.0, 2.0}) {
+                const QPixmap pixmap = BrandIcons::appPixmap(logicalSize, dpr);
+                QCOMPARE(pixmap.size(), QSize(logicalSize, logicalSize) * dpr);
+                QCOMPARE(pixmap.devicePixelRatio(), dpr);
+                QCOMPARE(pixmap.toImage().pixelColor(0, 0).alpha(), 0);
+            }
+        }
+
+        const QIcon light = BrandIcons::trayLightIcon();
+        const QIcon dark = BrandIcons::trayDarkIcon();
+        const QIcon lightActive = BrandIcons::trayLightAccentIcon();
+        const QIcon darkActive = BrandIcons::trayDarkAccentIcon();
+        for (const QIcon& variant : {light, dark, lightActive, darkActive}) {
+            QCOMPARE(variant.availableSizes().size(), 6);
+        }
+        for (const int size : {16, 24, 32, 36, 44, 64}) {
+            const QSize pixels(size, size);
+            const QPoint center(size / 2, size / 2);
+            const QPoint dot(size * 7 / 8, size / 8);
+            const QRect belowDot(0, size / 4, size, size - size / 4);
+            const auto trayImage = [size](const char* variant) {
+                return QImage(QStringLiteral(":/zisnap/icons/tray/tray-%1-%2.png").arg(QLatin1String(variant)).arg(size));
+            };
+            const QImage lightIdle = trayImage("light");
+            const QImage darkIdle = trayImage("dark");
+            QCOMPARE(lightIdle.size(), pixels);
+            QCOMPARE(darkIdle.size(), pixels);
+            QCOMPARE(lightIdle.pixelColor(center).alpha(), darkIdle.pixelColor(center).alpha());
+            QVERIFY(lightIdle.pixelColor(center).lightness() < darkIdle.pixelColor(center).lightness());
+            for (const QIcon& variant : {light, dark, lightActive, darkActive}) {
+                QVERIFY(variant.availableSizes().contains(pixels));
+                QCOMPARE(variant.pixmap(pixels, 1.0).size(), pixels);
+            }
+            for (const auto& [idle, active] : {std::pair{lightIdle, trayImage("light-accent")},
+                                               std::pair{darkIdle, trayImage("dark-accent")}}) {
+                QCOMPARE(active.size(), pixels);
+                QCOMPARE(idle.pixelColor(0, 0).alpha(), 0);
+                QCOMPARE(active.pixelColor(0, 0).alpha(), 0);
+                QCOMPARE(idle.pixelColor(dot).alpha(), 0);
+                QCOMPARE(active.pixelColor(dot), QColor("#ff5500"));
+                QCOMPARE(active.copy(belowDot), idle.copy(belowDot));
+            }
+        }
+        const QImage template1x(QStringLiteral(":/zisnap/icons/tray/ZiSnapTemplate.png"));
+        const QImage template2x(QStringLiteral(":/zisnap/icons/tray/ZiSnapTemplate@2x.png"));
+        QCOMPARE(template1x.size(), QSize(22, 22));
+        QCOMPARE(template2x.size(), QSize(44, 44));
+        for (const QImage& mask : {template1x, template2x}) {
+            const int size = mask.width();
+            QCOMPARE(mask.pixelColor(0, 0).alpha(), 0);
+            QCOMPARE(mask.pixelColor(size * 7 / 8, size / 8).alpha(), 0);
+            const QColor ink = mask.pixelColor(size / 2, size / 2);
+            QCOMPARE(ink.rgb(), qRgb(0, 0, 0));
+            QVERIFY(ink.alpha() > 0);
+        }
+        for (const qreal dpr : {1.0, 2.0}) {
+            const QPixmap mask = BrandIcons::trayMacTemplateIcon().pixmap(QSize(18, 18), dpr);
+            QCOMPARE(mask.size(), QSize(18, 18) * dpr);
+            QCOMPARE(mask.devicePixelRatio(), dpr);
+        }
 
         CapturePreferences prefs;
         SettingsWindow window(themes_, clipboardHistory_, prefs, [](const CapturePreferences&, SettingsWindow::Change) {
@@ -2191,18 +2254,38 @@ private slots:
         }, [](ActionId) {}, [](bool) {});
         const auto marks = window.findChildren<QLabel*>(QStringLiteral("brandMark"));
         QCOMPARE(marks.size(), 2);
+        QSet<QSize> markSizes;
         for (const auto* mark : marks) {
             QVERIFY(mark->text().isEmpty());
-            QVERIFY(!mark->pixmap().isNull());
+            const QPixmap pixmap = mark->pixmap();
+            const QSize size = pixmap.deviceIndependentSize().toSize();
+            markSizes.insert(size);
+            const QImage image = pixmap.toImage();
+            QCOMPARE(image.pixelColor(0, 0).alpha(), 0);
+            QCOMPARE(image.pixelColor(image.width() / 2, image.height() / 2).alpha(), 255);
         }
-        bool foundAboutNav = false;
-        for (const auto* button : window.findChildren<QPushButton*>(QStringLiteral("navigationItem"))) {
-            if (button->text() == QStringLiteral("关于")) {
-                foundAboutNav = true;
-                QVERIFY(!button->icon().isNull());
-            }
+        QCOMPARE(markSizes, (QSet<QSize>{QSize(40, 40), QSize(72, 72)}));
+
+        QPushButton* about = nullptr;
+        for (auto* button : window.findChildren<QPushButton*>(QStringLiteral("navigationItem"))) {
+            if (button->text() == QStringLiteral("关于")) about = button;
         }
-        QVERIFY(foundAboutNav);
+        QVERIFY(about);
+        QVERIFY(!about->isChecked());
+        const auto aboutIcon = [&] { return about->icon().pixmap(about->iconSize()).toImage(); };
+        themes_.setPreference(Qt::ColorScheme::Light);
+        const QImage lightIdle = aboutIcon();
+        themes_.setPreference(Qt::ColorScheme::Dark);
+        const QImage darkIdle = aboutIcon();
+        QVERIFY(!lightIdle.isNull() && !darkIdle.isNull());
+        QVERIFY(lightIdle != darkIdle);
+        about->click();
+        QVERIFY(about->isChecked());
+        const QImage darkSelected = aboutIcon();
+        themes_.setPreference(Qt::ColorScheme::Light);
+        const QImage lightSelected = aboutIcon();
+        QVERIFY(darkIdle != darkSelected);
+        QVERIFY(lightIdle != lightSelected);
     }
 };
 
