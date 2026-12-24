@@ -260,8 +260,8 @@ void applyNativeWindowChrome(QWidget& window, bool darkTitleBar)
     HICON smallIcon = loadSizedIcon(smallW, smallH);
     HICON bigIcon = loadSizedIcon(bigW, bigH);
     if (smallIcon || bigIcon) {
-        auto* holder = window.findChild<NativeWindowIcons*>(
-            QStringLiteral("ziSnapNativeWindowIcons"), Qt::FindDirectChildrenOnly);
+        auto* holder = static_cast<NativeWindowIcons*>(window.findChild<QObject*>(
+            QStringLiteral("ziSnapNativeWindowIcons"), Qt::FindDirectChildrenOnly));
         if (!holder) {
             holder = new NativeWindowIcons(&window);
             holder->setObjectName(QStringLiteral("ziSnapNativeWindowIcons"));
