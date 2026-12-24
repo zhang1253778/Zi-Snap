@@ -7,6 +7,7 @@
 #include <QPointer>
 
 #include <functional>
+#include <optional>
 
 class QFileDialog;
 class HistoryPreviewPopup;
@@ -37,6 +38,7 @@ public:
     ClipboardPopup(ClipboardHistory& history, Actions actions);
     void openAt(QPoint position);
     void dismiss();
+    void dismissSilently();
     void dismissFromOutside();
 
 protected:
@@ -50,15 +52,18 @@ private:
     void restore(const ClipboardHistoryEntry& entry, bool paste);
     void closeWith(CloseAction action, QString path = {});
     void toggleFavorite();
+    void togglePinned();
     void showMenu(QPoint position);
     void toggleQuickSettings(QPushButton& anchor);
     void applyQuickPreferences(const CapturePreferences& preferences);
     void applyTransparency(int transparency);
+    void movePanelTo(QPoint topLeft, QPoint anchor);
     void removeEntry(const QString& path);
 
     ClipboardHistory& history_;
     Actions actions_;
     QList<ClipboardHistoryEntry> entries_;
+    QLabel* title_;
     QLineEdit* search_;
     QListWidget* list_;
     QPushButton* fixed_;
@@ -67,6 +72,7 @@ private:
     QPointer<QFileDialog> saveDialog_;
     QPointer<PopupMenu> quickMenu_;
     QPoint panelTopLeft_;
+    std::optional<QPoint> dragOffset_;
     QPersistentModelIndex doubleClickedIndex_;
     CloseAction closeAction_ = CloseAction::ReleaseTarget;
     QString pastePath_;

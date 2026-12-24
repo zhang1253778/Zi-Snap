@@ -85,7 +85,9 @@ void HistoryPreviewPopup::load()
     const auto clip = clipboard_;
     const auto showText = [this, clip, area, limit](const QWidget& target) {
         image_->hide();
-        const auto content = HistoryMedia::clipboardDetails(*clip);
+        const auto content = clip->hasFiles()
+            ? clip->files.join(u'\n')
+            : (clip->textTruncated ? clip->text + QChar(0x2026) : clip->text);
         text_->setPlainText(content);
         const auto metrics = text_->fontMetrics();
         const auto widestLine = metrics.horizontalAdvance(content.left(130));

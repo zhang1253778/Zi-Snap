@@ -32,6 +32,7 @@ public:
     {
         QRectF region;  // Display-local logical region
         QRectF display; // Global logical display geometry
+        std::function<void()> interrupted;
     };
 
     virtual ~VideoRecording() = default;

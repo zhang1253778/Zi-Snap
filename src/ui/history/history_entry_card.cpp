@@ -166,7 +166,7 @@ QImage readClipboardImage(const ClipboardHistoryEntry& entry, QSize bounds, qrea
 
 QString clipboardDetails(const ClipboardHistoryEntry& entry)
 {
-    return entry.hasFiles() ? entry.files.join(u'\n') : entry.text;
+    return entry.hasFiles() ? entry.files.join(u'\n') : ClipboardHistory::fullText(entry);
 }
 
 QLabel* secondaryLabel(const QString& text)
@@ -201,6 +201,11 @@ CaptureHistoryPage::Card::Card(CaptureHistoryPage& page, Entry entry)
                                                                                                          : QStringLiteral("MM-dd")));
         timestamp->setToolTip(stamp);
         heading->addWidget(timestamp);
+        if (entry_.clipboard->isPinned()) {
+            auto* pinned = HistoryMedia::secondaryLabel(QStringLiteral("已置顶"));
+            pinned->setObjectName(QStringLiteral("clipboardCardPinned"));
+            heading->addWidget(pinned);
+        }
         if (entry_.clipboard->favorite) {
             auto* favorite = HistoryMedia::secondaryLabel(QStringLiteral("已收藏"));
             favorite->setObjectName(QStringLiteral("clipboardCardFavorite"));
@@ -330,6 +335,9 @@ void CaptureHistoryPage::Card::contextMenuEvent(QContextMenuEvent* event)
     if (entry_.clipboard) {
         menu->addAction(QStringLiteral("查看详情"), this, [this] { page_.runAction(entry_, Action::Preview, *this); });
         menu->addAction(QStringLiteral("复制到剪贴板"), this, [this] { page_.runAction(entry_, Action::Copy, *this); });
+        auto* pin = menu->addAction(entry_.clipboard->isPinned() ? QStringLiteral("取消置顶") : QStringLiteral("置顶"));
+        connect(pin, &QAction::triggered, this, [this] { page_.runAction(entry_, Action::Pin, *this); },
+                Qt::QueuedConnection);
         auto* favorite = menu->addAction(entry_.clipboard->favorite ? QStringLiteral("取消收藏") : QStringLiteral("收藏"));
         connect(favorite, &QAction::triggered, this, [this] { page_.runAction(entry_, Action::Favorite, *this); },
                 Qt::QueuedConnection);

@@ -51,7 +51,7 @@ private:
     enum class Action { Copy, Pin, Open, Folder, Remove, Preview, Favorite };
 
     static constexpr int kMaxThumbnailWorkers = 4;
-    static constexpr int kMaxThumbnailCache = 160;
+    static constexpr int kMaxThumbnailCache = 64;
     struct ThumbnailWorker
     {
         QFutureWatcher<QImage>* watcher = nullptr;

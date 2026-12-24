@@ -17,6 +17,7 @@
 #include <QPainterPath>
 #include <QUrl>
 #include <QtMath>
+#include <QtConcurrentRun>
 
 #include <cmath>
 #include <list>
@@ -293,15 +294,20 @@ bool ExportService::finishCapture(QImage image, const CapturePreferences& prefer
     return preferences.finishAction != Action::SaveCopyFile || copyFiles({path});
 }
 
-bool ExportService::recordPinnedCapture(QImage image, const CapturePreferences& preferences, const ExportContext& context)
+QFuture<bool> ExportService::recordPinnedCapture(QImage image, const CapturePreferences& preferences, const ExportContext& context)
 {
     rememberSelection(context);
-    if (!preferences.recordHistory || image.isNull()) return false;
+    if (!preferences.recordHistory || image.isNull()) return {};
     const auto path = CaptureOutput::suggestedPath(CaptureOutputKind::Screenshot,
-        preferences.output(CaptureOutputKind::Screenshot), QStringLiteral("png"));
-    auto archivePreferences = preferences;
-    archivePreferences.copyAutomatically = false;
-    return savePng(path, std::move(image), archivePreferences, context);
+        preferences.output(CaptureOutputKind::Screenshot), QStringLiteral("png"), QDateTime::currentDateTime(), true);
+    const ExportContext effects{.cornerRadius = context.cornerRadius, .shadowColor = context.shadowColor};
+    return QtConcurrent::run([path, image = std::move(image), preferences, effects]() mutable {
+        auto archive = preferences;
+        archive.copyAutomatically = false;
+        const bool saved = savePng(path, std::move(image), archive, effects);
+        CaptureOutput::releasePath(path);
+        return saved;
+    });
 }
 
 static void writeClipboard(QMimeData* data, ExportService::ClipboardOrigin origin)

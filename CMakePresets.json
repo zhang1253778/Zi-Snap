@@ -112,6 +112,7 @@
     {
       "name": "macos-conda-asan",
       "configurePreset": "macos-conda-asan",
+      "environment": { "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1" },
       "output": { "outputOnFailure": true }
     },
     {

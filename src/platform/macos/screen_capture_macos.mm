@@ -252,6 +252,21 @@ void setScreenshotOverlayLevel(QWidget& overlay)
     nativeWindow(overlay).level = NSPopUpMenuWindowLevel;
 }
 
+void activateScreenshotOverlay(QWidget& overlay)
+{
+    if (QGuiApplication::platformName() != QLatin1String("cocoa") || !NSApp) return;
+    if (overlay.isHidden() || !overlay.testAttribute(Qt::WA_WState_Created)) return;
+    NSView* view = (__bridge NSView*)reinterpret_cast<void*>(overlay.winId());
+    NSWindow* nsWindow = view.window;
+    if (!nsWindow) return;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    [NSRunningApplication.currentApplication activateWithOptions:NSApplicationActivateIgnoringOtherApps];
+#pragma clang diagnostic pop
+    [nsWindow makeKeyAndOrderFront:nil];
+    [nsWindow makeFirstResponder:view];
+}
+
 void installExternalAppFocusTracker()
 {
     if (QGuiApplication::platformName() != QLatin1String("cocoa")) return;

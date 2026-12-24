@@ -44,6 +44,7 @@ void captureScreen(QScreen& screen, QObject& context, bool findWindows,
 
 #ifdef Q_OS_MACOS
 void setScreenshotOverlayLevel(QWidget& overlay);
+void activateScreenshotOverlay(QWidget& overlay);
 bool hasWindowElementAccess();
 bool requestWindowElementAccess();
 void installExternalAppFocusTracker();

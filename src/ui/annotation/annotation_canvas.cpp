@@ -317,6 +317,7 @@ bool AnnotationCanvas::press(QPointF position)
     finishText();
     dismissPopovers();
     if (!tool_ || !clip_.contains(position)) return false;
+    if (tool_ == AnnotationTool::Mosaic) emit mosaicSamplingRequested();
     if (tool_ == AnnotationTool::Watermark) return true;
     if (tool_ == AnnotationTool::Laser) {
         laserDrawing_ = true;

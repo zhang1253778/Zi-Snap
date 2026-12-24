@@ -204,24 +204,18 @@ void CaptureSessionController::startNativeRecording()
     transition(State::StartingAudio, QStringLiteral("正在准备原生录屏流…"));
     const auto generation = ++generation_;
     QTimer::singleShot(15000, this, [this, generation] {
-        if (generation == generation_) {
-            nativeStreamDisabled_ = true;
-            if (audioSelected()) startRecordingAudio();
-            else beginSampling();
-        }
+        if (generation == generation_ && !nativeStreamActive_) fallbackToSampling();
     });
     const VideoRecording::NativeStreamConfig config{
         .region = region_.translated(-display_.topLeft()),
         .display = display_,
+        .interrupted = [this, generation] {
+            if (generation == generation_ && nativeStreamActive_) fallbackToSampling();
+        },
     };
     writer_->startNativeStream(config, *this, [this, generation](bool started) {
         if (generation != generation_) return;
-        if (!started) {
-            nativeStreamDisabled_ = true;
-            if (audioSelected()) startRecordingAudio();
-            else beginSampling();
-            return;
-        }
+        if (!started) return fallbackToSampling();
         nativeStreamActive_ = true;
         segmentStartedAt_ = dependencies_.nowMs();
         writer_->beginNativeSegment(recordingTimeMs_);
@@ -229,6 +223,14 @@ void CaptureSessionController::startNativeRecording()
         transition(State::Capturing, QStringLiteral("正在录制画面…"));
         timer_.start();
     });
+}
+
+void CaptureSessionController::fallbackToSampling()
+{
+    stopSampling();
+    nativeStreamDisabled_ = true;
+    if (audioSelected()) startRecordingAudio();
+    else beginSampling();
 }
 
 void CaptureSessionController::audioStartFailed(const QString& message)

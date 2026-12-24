@@ -7,6 +7,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QSet>
+#include <QMutex>
 #include <QSettings>
 #include <QStandardPaths>
 
@@ -15,6 +16,7 @@
 namespace {
 
 constexpr qsizetype historyLimit = 100;
+QMutex historyMutex;
 
 QString pathIdentity(const QString& path)
 {
@@ -37,13 +39,23 @@ QString lastDirectoryKey(CaptureOutputKind kind)
     return kind == CaptureOutputKind::Screenshot ? QStringLiteral("history/lastDirectory") : QStringLiteral("history/lastRecordingDirectory");
 }
 
+void removeIndexedCapture(QSettings& entries, const QString& key)
+{
+    const auto path = entries.value(key).toMap().value(QStringLiteral("path")).toString();
+    entries.remove(key);
+    const auto group = entries.group();
+    entries.endGroup();
+    entries.remove(tagsKey(path));
+    entries.beginGroup(group);
+}
+
 void removeExpired(QSettings& entries, int retentionDays)
 {
     if (retentionDays < 0) return;
     const auto cutoff = QDateTime::currentDateTimeUtc().addSecs(-qint64(retentionDays) * 86400);
     for (const auto& key : entries.childKeys()) {
         const auto savedAt = entries.value(key).toMap().value(QStringLiteral("savedAt")).toDateTime();
-        if (savedAt.isValid() && savedAt < cutoff) entries.remove(key);
+        if (savedAt.isValid() && savedAt < cutoff) removeIndexedCapture(entries, key);
     }
 }
 
@@ -51,6 +63,7 @@ void removeExpired(QSettings& entries, int retentionDays)
 
 QList<SavedCapture> savedCaptures(const CaptureHistoryFilter& filter, CaptureOutputKind kind)
 {
+    const QMutexLocker lock(&historyMutex);
     QSettings settings;
     settings.beginGroup(filesGroup(kind));
     removeExpired(settings, CapturePreferences::currentOutput(kind).retentionDays);
@@ -82,6 +95,7 @@ bool CaptureHistoryFilter::matches(const SavedCapture& capture) const
 
 bool setCaptureHistoryTags(const QString& path, const QStringList& tags)
 {
+    const QMutexLocker lock(&historyMutex);
     QSettings settings;
     const auto key = tagsKey(path);
     const auto normalized = normalizedHistoryTags(tags);
@@ -101,8 +115,6 @@ bool trashCaptureHistoryFiles(const QStringList& paths)
     if (paths.isEmpty()) return true;
     bool allRemoved = true;
     QSet<QString> identities;
-    QStringList removedPaths;
-    removedPaths.reserve(paths.size());
     for (const auto& path : paths) {
         const QFileInfo info(path);
         if (info.exists() && (!info.isFile() || !QFile::moveToTrash(path))) {
@@ -110,21 +122,20 @@ bool trashCaptureHistoryFiles(const QStringList& paths)
             continue;
         }
         identities.insert(pathIdentity(path));
-        removedPaths.append(path);
     }
     if (identities.isEmpty()) return allRemoved;
 
+    const QMutexLocker lock(&historyMutex);
     QSettings settings;
     for (const auto kind : CaptureOutput::kinds) {
         settings.beginGroup(filesGroup(kind));
         for (const auto& key : settings.childKeys()) {
             if (identities.contains(pathIdentity(settings.value(key).toMap().value(QStringLiteral("path")).toString()))) {
-                settings.remove(key);
+                removeIndexedCapture(settings, key);
             }
         }
         settings.endGroup();
     }
-    for (const auto& path : removedPaths) settings.remove(tagsKey(path));
     settings.sync();
     return allRemoved && settings.status() == QSettings::NoError;
 }
@@ -132,6 +143,7 @@ bool trashCaptureHistoryFiles(const QStringList& paths)
 void recordSavedCapture(const QString& path, QSize size, bool recordHistory, CaptureOutputKind kind)
 {
     const QFileInfo info(path);
+    const QMutexLocker lock(&historyMutex);
     QSettings settings;
     settings.setValue(lastDirectoryKey(kind), info.absolutePath());
     if (!recordHistory) return;
@@ -148,13 +160,14 @@ void recordSavedCapture(const QString& path, QSize size, bool recordHistory, Cap
             return settings.value(first).toMap().value(QStringLiteral("savedAt")).toDateTime()
                 > settings.value(second).toMap().value(QStringLiteral("savedAt")).toDateTime();
         });
-        for (qsizetype i = historyLimit; i < keys.size(); ++i) settings.remove(keys[i]);
+        for (qsizetype i = historyLimit; i < keys.size(); ++i) removeIndexedCapture(settings, keys[i]);
     }
 }
 
 void pruneSavedCaptures(CaptureOutputKind kind, int retentionDays)
 {
     if (retentionDays < 0) return;
+    const QMutexLocker lock(&historyMutex);
     QSettings settings;
     settings.beginGroup(filesGroup(kind));
     removeExpired(settings, retentionDays);

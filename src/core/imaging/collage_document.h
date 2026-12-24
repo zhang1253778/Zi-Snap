@@ -74,6 +74,8 @@ public:
 
     void paint(QPainter& painter) const;
     QImage render() const;
+    const QImage& annotationBase() const { return annotationBase_; }
+    void prepareAnnotationBase();
 
 private:
     struct State {
@@ -89,6 +91,7 @@ private:
     void trimHistory();
 
     State state_;
+    QImage annotationBase_;
     QList<State> undo_;
     QList<State> redo_;
     std::optional<State> beforeMove_;

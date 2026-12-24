@@ -1,21 +1,24 @@
 #include <QBuffer>
+#include <QColor>
 #include <QCoreApplication>
 #include <QDataStream>
 #include <QDir>
-#include <QDomDocument>
 #include <QFile>
 #include <QImage>
 #include <QMap>
 #include <QPainter>
-#include <QSvgRenderer>
+#include <QRectF>
 
+#include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <iterator>
+#include <vector>
 
 namespace {
 
 constexpr int appSizes[] = {256, 128, 64, 48, 32, 24, 16};
 constexpr int traySizes[] = {16, 24, 32, 36, 44, 64};
-constexpr char trayDot[] = "  <circle cx=\"17.5\" cy=\"2.5\" r=\"2\" fill=\"#FF5500\"/>\n";
 
 void write(const QString& path, const QByteArray& data)
 {
@@ -25,18 +28,26 @@ void write(const QString& path, const QByteArray& data)
     }
 }
 
-QImage render(const QByteArray& svg, int size)
+QImage loadMaster(const QString& path)
 {
-    const int samples = size <= 64 ? 4 : 1;
-    QImage image(size * samples, size * samples, QImage::Format_ARGB32_Premultiplied);
-    image.fill(Qt::transparent);
-    QSvgRenderer renderer(svg);
-    if (!renderer.isValid()) qFatal("Cannot render icon SVG");
-    QPainter painter(&image);
-    painter.setRenderHint(QPainter::Antialiasing);
-    renderer.render(&painter);
-    painter.end();
-    return image.scaled(size, size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    QImage image(path);
+    if (image.isNull()) {
+        qFatal("Cannot read master icon %s", qPrintable(path));
+    }
+    return image.convertToFormat(QImage::Format_ARGB32);
+}
+
+QImage downscaleClean(const QImage& source, int size)
+{
+    QImage current = source.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    while (current.width() > size * 2 && current.height() > size * 2) {
+        current = current.scaled(current.width() / 2, current.height() / 2,
+                                 Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    }
+    if (current.width() != size || current.height() != size) {
+        current = current.scaled(size, size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    }
+    return current.convertToFormat(QImage::Format_ARGB32);
 }
 
 QByteArray encode(const QImage& image, const char* format)
@@ -47,42 +58,138 @@ QByteArray encode(const QImage& image, const char* format)
     return data;
 }
 
-QByteArray smallAppSvg(const QDomDocument& master, int size)
+QImage makeMacOsPaddedMaster(const QImage& fullBleedMaster)
 {
-    auto small = master.cloneNode(true).toDocument();
-    const auto corners = small.documentElement().firstChildElement("defs").firstChildElement("g");
-    // The two strokes' straight segments sit on x = y = 271 and 318 in the master.
-    // Center them on different device pixels at 16 and 24 px.
-    const auto align = [size](QDomElement path, int center) {
-        const qreal pixel = center * size / 1254.0;
-        const qreal offset = (int(pixel) + 0.5) * 1254 / size - center;
-        path.setAttribute("transform", QStringLiteral("translate(%1 %1)").arg(offset));
-    };
-    align(corners.firstChildElement("path"), 271);
-    align(corners.lastChildElement("path"), 318);
-    return small.toByteArray();
+    constexpr int canvas = 1024;
+    // Standard macOS HIG icon safe-area (~9.2% margin on each side, 836x836 tile inside 1024x1024)
+    // with a subtle soft drop shadow so the light-gray tile separates cleanly on light surfaces.
+    constexpr int tileSize = 836;
+    constexpr int inset = (canvas - tileSize) / 2;
+    constexpr int shadowOffsetY = 12;
+    constexpr int blurRadius = 18;
+    constexpr double shadowAlphaScale = 0.22;
+
+    const QImage tile = downscaleClean(fullBleedMaster, tileSize);
+
+    // Extract tile alpha into a 1024x1024 shadow mask shifted down by shadowOffsetY.
+    std::vector<float> alphaA(canvas * canvas, 0.0f);
+    for (int y = 0; y < tileSize; ++y) {
+        const auto* row = reinterpret_cast<const QRgb*>(tile.constScanLine(y));
+        const int dstY = inset + y + shadowOffsetY;
+        if (dstY < 0 || dstY >= canvas) continue;
+        for (int x = 0; x < tileSize; ++x) {
+            const int dstX = inset + x;
+            alphaA[dstY * canvas + dstX] = float(qAlpha(row[x])) / 255.0f;
+        }
+    }
+
+    // Separable Gaussian blur for the shadow alpha.
+    std::vector<float> kernel(2 * blurRadius + 1);
+    const float sigma = blurRadius * 0.5f;
+    float sum = 0.0f;
+    for (int i = -blurRadius; i <= blurRadius; ++i) {
+        const float w = std::exp(-(i * i) / (2.0f * sigma * sigma));
+        kernel[i + blurRadius] = w;
+        sum += w;
+    }
+    for (float& w : kernel) w /= sum;
+
+    std::vector<float> alphaB(canvas * canvas, 0.0f);
+    for (int y = 0; y < canvas; ++y) {
+        for (int x = 0; x < canvas; ++x) {
+            float acc = 0.0f;
+            for (int k = -blurRadius; k <= blurRadius; ++k) {
+                const int sx = std::clamp(x + k, 0, canvas - 1);
+                acc += alphaA[y * canvas + sx] * kernel[k + blurRadius];
+            }
+            alphaB[y * canvas + x] = acc;
+        }
+    }
+    for (int y = 0; y < canvas; ++y) {
+        for (int x = 0; x < canvas; ++x) {
+            float acc = 0.0f;
+            for (int k = -blurRadius; k <= blurRadius; ++k) {
+                const int sy = std::clamp(y + k, 0, canvas - 1);
+                acc += alphaB[sy * canvas + x] * kernel[k + blurRadius];
+            }
+            alphaA[y * canvas + x] = acc;
+        }
+    }
+
+    QImage result(canvas, canvas, QImage::Format_ARGB32_Premultiplied);
+    result.fill(Qt::transparent);
+    for (int y = 0; y < canvas; ++y) {
+        auto* row = reinterpret_cast<QRgb*>(result.scanLine(y));
+        for (int x = 0; x < canvas; ++x) {
+            const int a = std::clamp(int(std::lround(alphaA[y * canvas + x] * 255.0 * shadowAlphaScale)), 0, 255);
+            row[x] = qRgba(0, 0, 0, a);
+        }
+    }
+
+    QPainter painter(&result);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    painter.drawImage(inset, inset, tile);
+    painter.end();
+    return result.convertToFormat(QImage::Format_ARGB32);
 }
 
-QString traySvg(const QDomDocument& master, const QString& ink, bool active)
+QImage prepareTrayMask(const QImage& rawTemplate512)
 {
-    const auto root = master.documentElement();
-    const auto corners = root.firstChildElement("defs").firstChildElement("g");
-    const auto innerCorner = corners.lastChildElement("path").attribute("d");
-    const auto opposite = root.lastChildElement("use").attribute("transform");
-    const auto z = root.firstChildElement("path").attribute("d").simplified();
+    // Add subtle optical breathing room (~6.5% extra inset on top of source margin)
+    // so the glyph aligns with native macOS/Windows tray optical size and leaves
+    // clean separation for the top-right recording indicator dot at every size.
+    constexpr int canvas = 512;
+    constexpr qreal scale = 0.86;
+    const int glyphSize = int(std::lround(canvas * scale));
+    const qreal offset = (canvas - glyphSize) / 2.0;
 
-    // Fit the 410-unit Z to 9.4 units and move the inner corners to the tray's outer inset.
-    return QStringLiteral(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20">
-  <g transform="translate(10 10) scale(%1) translate(-627 -627)">
-    <path d="%2" fill="%3"/>
-    <g fill="none" stroke="%3" stroke-width="%4" stroke-linecap="round">
-      <path d="%5" transform="translate(-45 -45)"/>
-      <path d="%5" transform="%6 translate(-45 -45)"/>
-    </g>
-  </g>
-%7</svg>
-)svg").arg(QString::number(9.4 / 410, 'g', 9), z, ink, QString::number(1.75 * 410 / 9.4, 'g', 9),
-        innerCorner, opposite, active ? QString::fromLatin1(trayDot) : QString{});
+    QImage mask(canvas, canvas, QImage::Format_ARGB32_Premultiplied);
+    mask.fill(Qt::transparent);
+    QPainter painter(&mask);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    painter.drawImage(QRectF(offset, offset, glyphSize, glyphSize), rawTemplate512);
+    painter.end();
+    return mask.convertToFormat(QImage::Format_ARGB32);
+}
+
+QImage tintTray(const QImage& mask, const QColor& ink)
+{
+    QImage tinted(mask.size(), QImage::Format_ARGB32);
+    const int r = ink.red();
+    const int g = ink.green();
+    const int b = ink.blue();
+    for (int y = 0; y < mask.height(); ++y) {
+        const auto* src = reinterpret_cast<const QRgb*>(mask.constScanLine(y));
+        auto* dst = reinterpret_cast<QRgb*>(tinted.scanLine(y));
+        for (int x = 0; x < mask.width(); ++x) {
+            const int a = qAlpha(src[x]);
+            dst[x] = a == 0 ? qRgba(0, 0, 0, 0) : qRgba(r, g, b, a);
+        }
+    }
+    return tinted;
+}
+
+QImage addRecordingDot(const QImage& idleTray)
+{
+    const int size = idleTray.width();
+    const int dotHeight = size / 4;
+    QImage topStrip = idleTray.copy(0, 0, size, dotHeight).convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    QPainter painter(&topStrip);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor(QStringLiteral("#FF5500")));
+    const qreal cx = size * 7.0 / 8.0;
+    const qreal cy = size / 8.0;
+    const qreal radius = size * 0.10;
+    painter.drawEllipse(QPointF(cx, cy), radius, radius);
+    painter.end();
+
+    const QImage topArgb = topStrip.convertToFormat(QImage::Format_ARGB32);
+    QImage active = idleTray.convertToFormat(QImage::Format_ARGB32);
+    for (int y = 0; y < dotHeight; ++y) {
+        std::memcpy(active.scanLine(y), topArgb.constScanLine(y), size_t(size) * sizeof(QRgb));
+    }
+    return active;
 }
 
 } // namespace
@@ -91,24 +198,21 @@ int main(int argc, char* argv[])
 {
     QCoreApplication app(argc, argv);
     const QDir resources(app.arguments().at(1));
-    QFile source(resources.filePath("icons/app/zi-snap.svg"));
-    if (!source.open(QIODevice::ReadOnly)) qFatal("Cannot read %s", qPrintable(source.fileName()));
-    const QByteArray masterSvg = source.readAll();
-    QDomDocument master;
-    if (!master.setContent(masterSvg)) qFatal("Cannot parse %s", qPrintable(source.fileName()));
+    const QImage appMaster = loadMaster(resources.filePath(QStringLiteral("icons/app/icon-1024.png")));
+    const QImage trayMaster = prepareTrayMask(
+        loadMaster(resources.filePath(QStringLiteral("icons/tray/menubar-template-512.png"))));
 
-    QMap<int, QByteArray> appPng;
+    // 1. Compact-margin app PNGs (in-app UI, window icons) & Windows multi-size ICO.
     QByteArray ico, icoFrames;
     QDataStream icoHeader(&ico, QIODevice::WriteOnly);
     icoHeader.setByteOrder(QDataStream::LittleEndian);
     icoHeader << quint16(0) << quint16(1) << quint16(std::size(appSizes));
     for (const int size : appSizes) {
-        const QImage image = render(size <= 24 ? smallAppSvg(master, size) : masterSvg, size);
+        const QImage image = downscaleClean(appMaster, size);
         const QByteArray png = encode(image, "PNG");
-        appPng.insert(size, png);
         write(resources.filePath(QStringLiteral("icons/app/icon-%1.png").arg(size)), png);
 
-        // Keep the existing PNG at 256 and the Qt ICO writer's DIB at smaller sizes.
+        // Keep PNG compression at 256 and Qt's ICO DIB at smaller sizes.
         // A single-frame ICO has a 6-byte header and a 16-byte directory entry.
         const QByteArray frame = size == 256 ? png : encode(image, "ICO").mid(22);
         icoHeader << quint8(size % 256) << quint8(size % 256) << quint8(0) << quint8(0)
@@ -116,9 +220,14 @@ int main(int argc, char* argv[])
                   << quint32(6 + 16 * std::size(appSizes) + icoFrames.size());
         icoFrames += frame;
     }
-    write(resources.filePath("ZiSnap.ico"), ico + icoFrames);
+    write(resources.filePath(QStringLiteral("ZiSnap.ico")), ico + icoFrames);
 
-    for (const int size : {512, 1024}) appPng.insert(size, encode(render(masterSvg, size), "PNG"));
+    // 2. macOS HIG-padded ICNS with soft drop shadow for Dock/Finder visual parity.
+    const QImage macMaster = makeMacOsPaddedMaster(appMaster);
+    QMap<int, QByteArray> macPng;
+    for (const int size : {16, 32, 64, 128, 256, 512, 1024}) {
+        macPng.insert(size, encode(downscaleClean(macMaster, size), "PNG"));
+    }
     constexpr struct { const char* type; int size; } icnsSlots[] = {
         {"icp4", 16}, {"icp5", 32}, {"icp6", 64}, {"ic07", 128}, {"ic08", 256}, {"ic09", 512},
         {"ic10", 1024}, {"ic11", 32}, {"ic12", 64}, {"ic13", 256}, {"ic14", 512},
@@ -128,29 +237,30 @@ int main(int argc, char* argv[])
     icnsStream.writeRawData("icns", 4);
     icnsStream << quint32(0);
     for (const auto& [type, size] : icnsSlots) {
-        const auto& png = appPng[size];
+        const auto& png = macPng[size];
         icnsStream.writeRawData(type, 4);
         icnsStream << quint32(8 + png.size());
         icnsStream.writeRawData(png.constData(), png.size());
     }
     icnsStream.device()->seek(4);
     icnsStream << quint32(icns.size());
-    write(resources.filePath("ZiSnap.icns"), icns);
+    write(resources.filePath(QStringLiteral("ZiSnap.icns")), icns);
 
-    const QDir tray(resources.filePath("icons/tray"));
-    for (const bool active : {false, true}) {
-        const QString suffix = active ? "-accent" : "";
-        write(tray.filePath(active ? "tray-accent.svg" : "tray-template.svg"),
-              traySvg(master, "currentColor", active).toUtf8());
-        for (const QString theme : {QStringLiteral("light"), QStringLiteral("dark")}) {
-            const auto svg = traySvg(master, theme == "light" ? "#121926" : "#fdfdfe", active).toUtf8();
-            for (const int size : traySizes) {
-                write(tray.filePath(QStringLiteral("tray-%1%2-%3.png").arg(theme, suffix).arg(size)),
-                      encode(render(svg, size), "PNG"));
-            }
-        }
+    // 3. Tray / menu bar PNGs (two-tone alpha preserved across light/dark/template + recording dot).
+    const QDir tray(resources.filePath(QStringLiteral("icons/tray")));
+    for (const int size : traySizes) {
+        const QImage mask = downscaleClean(trayMaster, size);
+        const QImage lightIdle = tintTray(mask, QColor(QStringLiteral("#121926")));
+        const QImage darkIdle = tintTray(mask, QColor(QStringLiteral("#fdfdfe")));
+        write(tray.filePath(QStringLiteral("tray-light-%1.png").arg(size)), encode(lightIdle, "PNG"));
+        write(tray.filePath(QStringLiteral("tray-dark-%1.png").arg(size)), encode(darkIdle, "PNG"));
+        write(tray.filePath(QStringLiteral("tray-light-accent-%1.png").arg(size)),
+              encode(addRecordingDot(lightIdle), "PNG"));
+        write(tray.filePath(QStringLiteral("tray-dark-accent-%1.png").arg(size)),
+              encode(addRecordingDot(darkIdle), "PNG"));
     }
-    const auto mask = traySvg(master, "#000000", false).toUtf8();
-    write(tray.filePath("ZiSnapTemplate.png"), encode(render(mask, 22), "PNG"));
-    write(tray.filePath("ZiSnapTemplate@2x.png"), encode(render(mask, 44), "PNG"));
+    write(tray.filePath(QStringLiteral("ZiSnapTemplate.png")),
+          encode(tintTray(downscaleClean(trayMaster, 22), Qt::black), "PNG"));
+    write(tray.filePath(QStringLiteral("ZiSnapTemplate@2x.png")),
+          encode(tintTray(downscaleClean(trayMaster, 44), Qt::black), "PNG"));
 }

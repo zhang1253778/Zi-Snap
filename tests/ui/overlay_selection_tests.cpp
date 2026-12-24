@@ -895,6 +895,7 @@ private slots:
         QVERIFY(dispatched);
         QCOMPARE(CapturePreferences::lastSelection().value("region").toRectF(), remembersSelection ? region : QRectF());
         if (tool == CaptureTool::Pin) {
+            QTRY_COMPARE(savedCaptures().size(), 1);
             const auto captures = savedCaptures();
             QCOMPARE(captures.size(), 1);
             QVERIFY(captures.first().path.startsWith(tempOutput.path()));

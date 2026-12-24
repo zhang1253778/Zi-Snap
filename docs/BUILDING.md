@@ -19,7 +19,7 @@ CTest 使用 Qt 的离屏平台和合成截图，覆盖窗口吸附、高分屏�
 
 ## 重新生成品牌资源
 
-修改 `src/app/resources/icons/app/zi-snap.svg` 后，使用带 Qt SVG、Qt XML 和 ICO 图像插件的 Qt 环境离线重新生成资源。macOS Conda 环境的命令如下。
+更新 `src/app/resources/icons/app/icon-1024.png` 或 `src/app/resources/icons/tray/menubar-template-512.png` 后，使用带 Qt Gui 与 ICO 图像插件的 Qt 环境离线重新生成派生图标资源。macOS Conda 环境的命令如下。
 
 ```sh
 .conda/envs/zisnap/bin/cmake -S tools/brand_icons -B build/brand-icons -G Ninja \
@@ -28,7 +28,7 @@ CTest 使用 Qt 的离屏平台和合成截图，覆盖窗口吸附、高分屏�
 .conda/envs/zisnap/bin/cmake --build build/brand-icons --target generate
 ```
 
-在 Windows 上可使用常规 CMake 和 Qt 安装路径配置同一工具。`generate` 就地更新母版的 37 个派生文件，更新品牌时请将母版与派生资源一并提交。
+在 Windows 上可使用常规 CMake 和 Qt 安装路径配置同一工具。`generate` 就地更新 33 份运行时 PNG 以及 `ZiSnap.ico`、`ZiSnap.icns`（macOS `.icns` 自动补充约 9% HIG 透明留白与柔和阴影），更新品牌时请将母版与派生资源一并提交。
 
 ## 获取 GitHub Actions 构建
 

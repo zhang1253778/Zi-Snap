@@ -204,22 +204,27 @@ void CapturePreferences::setLastClipboardPopupPosition(QPoint position)
     QSettings().setValue(lastClipboardPopupPositionKey, position);
 }
 
-CapturePreferences::ScreenshotShadow CapturePreferences::loadScreenshotShadow()
+static CapturePreferences::ScreenshotShadow readScreenshotShadow()
 {
-    auto& cache = preferencesCache();
-    const QMutexLocker lock(&cache.mutex);
+    using ScreenshotShadow = CapturePreferences::ScreenshotShadow;
     const auto stored = QSettings().value(screenshotShadowKey).toMap();
     const ScreenshotShadow defaults;
     constexpr int shadowSchemaVersion = 2;
     const bool migrated = stored.value(QStringLiteral("version")).toInt() >= shadowSchemaVersion;
-    const ScreenshotShadow shadow = migrated
+    return migrated
         ? ScreenshotShadow{
               stored.value(QStringLiteral("enabled"), defaults.enabled).toBool(),
               stored.value(QStringLiteral("color"), defaults.color).value<QColor>(),
           }
         : defaults;
-    cache.shadow = shadow;
-    return shadow;
+}
+
+CapturePreferences::ScreenshotShadow CapturePreferences::loadScreenshotShadow()
+{
+    auto& cache = preferencesCache();
+    const QMutexLocker lock(&cache.mutex);
+    cache.shadow = readScreenshotShadow();
+    return *cache.shadow;
 }
 
 CapturePreferences::ScreenshotShadow CapturePreferences::currentScreenshotShadow()
@@ -227,18 +232,8 @@ CapturePreferences::ScreenshotShadow CapturePreferences::currentScreenshotShadow
     auto& cache = preferencesCache();
     const QMutexLocker lock(&cache.mutex);
     if (cache.shadow) return *cache.shadow;
-    const auto stored = QSettings().value(screenshotShadowKey).toMap();
-    const ScreenshotShadow defaults;
-    constexpr int shadowSchemaVersion = 2;
-    const bool migrated = stored.value(QStringLiteral("version")).toInt() >= shadowSchemaVersion;
-    const ScreenshotShadow shadow = migrated
-        ? ScreenshotShadow{
-              stored.value(QStringLiteral("enabled"), defaults.enabled).toBool(),
-              stored.value(QStringLiteral("color"), defaults.color).value<QColor>(),
-          }
-        : defaults;
-    cache.shadow = shadow;
-    return shadow;
+    cache.shadow = readScreenshotShadow();
+    return *cache.shadow;
 }
 
 void CapturePreferences::saveScreenshotShadow(const ScreenshotShadow& shadow)

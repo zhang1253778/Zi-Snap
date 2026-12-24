@@ -188,6 +188,17 @@ bool setClipboardPanelOpacity(QWidget& content, double opacity)
     return true;
 }
 
+bool moveClipboardPanel(QWidget& content, QPoint topLeft)
+{
+    if (QGuiApplication::platformName() != QLatin1String("cocoa") || !content.testAttribute(Qt::WA_WState_Created)) return false;
+    auto* panel = (ZiSnapClipboardPanel*)nativeView(content).window;
+    if (![panel isKindOfClass:ZiSnapClipboardPanel.class]) return false;
+    const NSRect frame = panel.frame;
+    const NSPoint origin = NSMakePoint(topLeft.x(), NSMaxY(NSScreen.screens.firstObject.frame) - topLeft.y() - frame.size.height);
+    [panel setFrameOrigin:origin];
+    return true;
+}
+
 void hideClipboardPanel(QWidget& content)
 {
     if (QGuiApplication::platformName() != QLatin1String("cocoa") || !content.testAttribute(Qt::WA_WState_Created)) return;

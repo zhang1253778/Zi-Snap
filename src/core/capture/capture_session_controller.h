@@ -82,6 +82,7 @@ private:
     void recordFrame(QImage frame);
     void startRecordingAudio();
     void startNativeRecording();
+    void fallbackToSampling();
     void audioStartFailed(const QString& message);
     void stitchFrame(const QImage& frame);
     void scrollNext();

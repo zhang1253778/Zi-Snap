@@ -120,11 +120,14 @@ QFrame* CollageWorkspace::buildBottomToolbar()
     auto* bottom = new QFrame(canvas_);
     auto* history = EditorChrome::toolbar(*bottom);
     annotationOptions_ = new QFrame(canvas_);
-    annotationCanvas_ = new AnnotationCanvas(*canvas_, annotationBase_, annotations_, *annotationOptions_, false);
+    annotationCanvas_ = new AnnotationCanvas(*canvas_, document_.annotationBase(), annotations_, *annotationOptions_, false);
     annotationOptions_->setObjectName(QStringLiteral("collageAnnotationOptions"));
     if (auto* editor = canvas_->findChild<QLineEdit*>(QStringLiteral("annotationTextEditor"))) {
         editor->setObjectName(QStringLiteral("collageAnnotationTextEditor"));
     }
+    connect(annotationCanvas_, &AnnotationCanvas::mosaicSamplingRequested, this, [this] {
+        document_.prepareAnnotationBase();
+    });
     annotationCanvas_->setPopoversBorderless(true);
     annotationCanvas_->addToolButtons(*history, Qt::ToolButtonIconOnly, nullptr, true);
     for (auto* button : bottom->findChildren<QToolButton*>()) {

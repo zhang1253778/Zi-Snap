@@ -374,6 +374,12 @@ private slots:
         {
             int nativeStarts = 0;
             int nativeStops = 0;
+            int audioStarts = 0;
+            void startAudio(QObject&, std::function<void(bool)> completed) override
+            {
+                ++audioStarts;
+                completed(true);
+            }
             QList<qint64> nativeSegments;
             int streamFrames = 0;
             QStringList asyncAttempts;
@@ -415,7 +421,7 @@ private slots:
             .nowMs = [&] { return now; },
         });
 
-        session.start({RecordingFormat::Mp4, false, false});
+        session.start({RecordingFormat::Mp4, true, false});
         QVERIFY(captureReady);
         std::exchange(captureReady, {})({.image = screen});
         QCOMPARE(requestedFps, 60);
@@ -426,9 +432,27 @@ private slots:
         QCOMPARE(session.state(), State::Capturing);
         QVERIFY(session.hasContent());
 
+        // Let the real 15 s startup watchdog expire while the native stream is healthy.
+        QTest::qWait(16000);
+        QCOMPARE(rawStub->audioStarts, 0);
+        const auto previousStreamStopped = rawStub->lastConfig.interrupted;
         now = 1500;
+        session.togglePause();
+        now = 2000;
+        session.togglePause();
+        previousStreamStopped();
+        QCOMPARE(rawStub->nativeStarts, 2);
+        QCOMPARE(rawStub->nativeSegments, (QList<qint64>{0, 500}));
+        QCOMPARE(rawStub->audioStarts, 0);
+
+        now = 2300;
+        rawStub->lastConfig.interrupted();
+        QCOMPARE(rawStub->audioStarts, 1);
+        QVERIFY(captureReady);
+        std::exchange(captureReady, {})({.image = screen});
+        QCOMPARE(session.recordingElapsedMs(), 800);
         session.prepareRecordingExport();
-        QCOMPARE(rawStub->nativeStops, 1);
+        QCOMPARE(rawStub->nativeStops, 2);
         QCOMPARE(session.state(), State::ReadyToExport);
 
         bool firstResult = true;

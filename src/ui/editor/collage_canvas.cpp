@@ -263,7 +263,6 @@ void CollageWorkspace::Canvas::mousePressEvent(QMouseEvent* event)
         return;
     }
     if (event->button() == Qt::LeftButton && workspace_.annotationCanvas_ && workspace_.annotationCanvas_->tool()) {
-        workspace_.annotationBase_ = workspace_.document_.render();
         syncAnnotationViewport();
         if (workspace_.annotationCanvas_->press(position)) return;
     }

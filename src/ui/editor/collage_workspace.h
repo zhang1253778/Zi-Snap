@@ -61,7 +61,6 @@ private:
 
     CollageDocument document_;
     AnnotationDocument annotations_;
-    QImage annotationBase_;
     Canvas* canvas_;
     QFrame* annotationOptions_ = nullptr;
     AnnotationCanvas* annotationCanvas_ = nullptr;

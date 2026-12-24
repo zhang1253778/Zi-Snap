@@ -38,6 +38,7 @@ private:
     void syncValueLabel();
     void applyValue(int next, bool fromUser);
 
+    bool useToolbarTheme_ = true;
     Track* track_;
     QLabel* valueLabel_ = nullptr;
     QString suffix_;
@@ -45,6 +46,5 @@ private:
     int maximum_;
     int value_;
     int step_ = 1;
-    bool useToolbarTheme_ = true;
     bool showFill_ = true;
 };

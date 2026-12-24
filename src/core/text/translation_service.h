@@ -76,6 +76,11 @@ private:
     };
     void translate(const Settings& settings, const QString& key, const QString& text, const QStringList& parts,
                    const QString& from, Progress progress, std::function<void(Output)> completed);
+    void translateOnline(const QStringList& parts, const QString& source, const QString& target,
+                         Progress progress, std::function<void(Output)> finish);
+    void translateApi(const Settings& settings, const QString& key, const QString& text,
+                      const QStringList& parts, const QString& source, const QString& target,
+                      Progress progress, std::function<void(Output)> finish);
     QNetworkAccessManager* network_;
     QObject requests_{this};
 };

@@ -148,7 +148,7 @@ CaptureHistoryPage::CaptureHistoryPage(ThemeManager& themes, ClipboardHistory& c
         worker.watcher = new QFutureWatcher<QImage>(this);
         connect(worker.watcher, &QFutureWatcher<QImage>::finished, this, [this, &worker] {
             const auto image = worker.watcher->result();
-            if (!image.isNull() && !worker.cacheKey.isEmpty()) cacheThumbnail(worker.cacheKey, image);
+            if (isVisible() && !image.isNull() && !worker.cacheKey.isEmpty()) cacheThumbnail(worker.cacheKey, image);
             if (worker.target) {
                 inFlightThumbnails_.remove(worker.target.data());
                 worker.target->setThumbnail(image);
@@ -156,7 +156,7 @@ CaptureHistoryPage::CaptureHistoryPage(ThemeManager& themes, ClipboardHistory& c
             worker.target.clear();
             worker.cacheKey.clear();
             worker.busy = false;
-            loadThumbnail();
+            if (isVisible()) loadThumbnail();
         });
     }
     connect(fileName_, &QLineEdit::textChanged, this, [this] {
@@ -363,6 +363,10 @@ void CaptureHistoryPage::runAction(const Entry& entry, Action action, QWidget& a
                 status_->setText(QStringLiteral("系统无法打开此链接。"));
                 status_->show();
             }
+        } else if (action == Action::Pin) {
+            const bool saved = clipboard_.setPinned(record.path, !clip.isPinned());
+            status_->setText(saved ? QString{} : QStringLiteral("无法更新置顶"));
+            status_->setVisible(!saved);
         } else if (action == Action::Favorite) {
             const bool saved = clipboard_.setFavorite(record.path, !clip.favorite);
             status_->setText(saved ? QString{} : QStringLiteral("无法更新收藏"));
@@ -515,5 +519,19 @@ void CaptureHistoryPage::hideEvent(QHideEvent* event)
 {
     window()->removeEventFilter(this);
     clearPreview();
+    layoutTimer_.stop();
+    searchTimer_.stop();
+    for (auto& worker : thumbnailWorkers_) {
+        worker.target.clear();
+        worker.cacheKey.clear();
+    }
+    inFlightThumbnails_.clear();
+    thumbnailCache_.clear();
+    thumbnailCacheOrder_.clear();
+    while (auto* item = grid_->takeAt(0)) delete item;
+    qDeleteAll(cards_);
+    cards_.clear();
+    records_.clear();
+    indexed_.clear();
     QWidget::hideEvent(event);
 }

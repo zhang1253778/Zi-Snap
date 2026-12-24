@@ -70,6 +70,36 @@ private slots:
             QCOMPARE(QGuiApplication::clipboard()->image().pixelColor(0, 0).alpha(), 0);
         }
     }
+    void invalidatesCollageSamplingOnlyWhenTheDocumentChanges()
+    {
+        CollageDocument document;
+        QImage image(80, 50, QImage::Format_RGB32);
+        image.fill(Qt::red);
+        const auto id = document.add({{"test", image}});
+        const auto& base = document.annotationBase();
+        QVERIFY(base.isNull());
+        document.prepareAnnotationBase();
+        const auto key = base.cacheKey();
+        document.prepareAnnotationBase();
+        QCOMPARE(base.cacheKey(), key);
+        image.fill(Qt::blue);
+        QVERIFY(document.replace(id, {"test", image}));
+        QVERIFY(base.isNull());
+        document.prepareAnnotationBase();
+        QCOMPARE(base.pixelColor(base.rect().center()), QColor(Qt::blue));
+        QVERIFY(document.undo());
+        QVERIFY(base.isNull());
+        document.prepareAnnotationBase();
+        QCOMPARE(base.pixelColor(base.rect().center()), QColor(Qt::red));
+        QVERIFY(document.redo());
+        QVERIFY(base.isNull());
+        document.prepareAnnotationBase();
+        document.beginMove();
+        document.previewMove({id}, {10, 0});
+        QVERIFY(base.isNull());
+        document.finishMove();
+    }
+
     void laysOutAndComposesCollageLayers()
     {
         CollageDocument document;
@@ -667,7 +697,9 @@ private slots:
         preferences.output(CaptureOutputKind::Screenshot).directory = temp_.path();
 
         QGuiApplication::clipboard()->setText(TestSupport::kClipboardBeforeExport);
-        QVERIFY(ExportService::recordPinnedCapture(input, preferences, context));
+        auto archive = ExportService::recordPinnedCapture(input, preferences, context);
+        QCOMPARE(CapturePreferences::lastSelection().value(QStringLiteral("region")).toRectF(), region);
+        QVERIFY(archive.result());
         QCOMPARE(QGuiApplication::clipboard()->text(), TestSupport::kClipboardBeforeExport);
         QCOMPARE(CapturePreferences::lastSelection().value(QStringLiteral("region")).toRectF(), region);
         const auto entries = savedCaptures();
@@ -679,10 +711,27 @@ private slots:
 
         preferences.recordHistory = false;
         const QRectF secondRegion(10, 12, 40, 30);
-        QVERIFY(!ExportService::recordPinnedCapture(input, preferences, {0, QGuiApplication::primaryScreen(), secondRegion}));
+        QVERIFY(!ExportService::recordPinnedCapture(input, preferences, {0, QGuiApplication::primaryScreen(), secondRegion}).isValid());
         QCOMPARE(savedCaptures().size(), 1);
         QCOMPARE(CapturePreferences::lastSelection().value(QStringLiteral("region")).toRectF(), secondRegion);
     }
+    void concurrentPinsKeepDistinctArchives()
+    {
+        QTemporaryDir directory;
+        CapturePreferences prefs;
+        prefs.output(CaptureOutputKind::Screenshot) = {directory.path(), QStringLiteral("pin")};
+        QImage image(64, 64, QImage::Format_RGB32);
+        image.fill(Qt::red);
+        auto first = ExportService::recordPinnedCapture(image, prefs, {});
+        image.fill(Qt::blue);
+        auto second = ExportService::recordPinnedCapture(image, prefs, {});
+        QVERIFY(first.result());
+        QVERIFY(second.result());
+        QCOMPARE(savedCaptures().size(), 2);
+        QCOMPARE(ImageIO::read(directory.filePath("pin.png")).pixelColor(0, 0), QColor(Qt::red));
+        QCOMPARE(ImageIO::read(directory.filePath("pin-2.png")).pixelColor(0, 0), QColor(Qt::blue));
+    }
+
     void appliesInitialToolDefaultsAndMultiFormatExport()
     {
         CapturePreferences::InitialToolDefaults defaults;

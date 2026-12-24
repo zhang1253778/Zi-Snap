@@ -17,6 +17,7 @@
 #include "theme/theme_manager.h"
 
 #include <QCache>
+#include <QCursor>
 #include <QDesktopServices>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -47,7 +48,10 @@ namespace {
 constexpr QSize thumbnailSize(32, 22);
 constexpr int rowHeight = 28;
 constexpr int textInset = 40;
+constexpr int pinIndicatorWidth = 18;
 constexpr int previewLinesRole = Qt::UserRole + 1;
+constexpr int pinnedRole = Qt::UserRole + 2;
+constexpr int pinnedBoundaryRole = Qt::UserRole + 3;
 
 void layoutPreview(QTextLayout& layout, int width, int lines)
 {
@@ -86,8 +90,9 @@ public:
     {
         const int lines = index.data(previewLinesRole).toInt();
         if (lines <= 1) return QSize(0, rowHeight);
+        const int inset = textInset + (index.data(pinnedRole).toBool() ? pinIndicatorWidth : 0);
         QTextLayout layout(index.data(Qt::DisplayRole).toString(), option.font);
-        layoutPreview(layout, list_.viewport()->width() - textInset, lines);
+        layoutPreview(layout, list_.viewport()->width() - inset, lines);
         const int height = layout.lineCount() ? qCeil(layout.boundingRect().height()) + 8 : rowHeight;
         return QSize(0, qMax(rowHeight, height));
     }
@@ -103,13 +108,18 @@ public:
 
         painter->save();
         const auto area = row.rect.adjusted(5, 0, -7, 0);
+        const bool pinned = index.data(pinnedRole).toBool();
+        const bool pinnedBoundary = index.data(pinnedBoundaryRole).toBool();
         painter->setClipRect(area, Qt::IntersectClip);
         painter->setFont(row.font);
-        painter->setPen(row.palette.color(QPalette::PlaceholderText));
+        const auto pinColor = ThemeManager::active()
+            ? ThemeManager::active()->iconColor(ThemeManager::IconRole::Primary)
+            : row.palette.color(QPalette::Highlight);
+        painter->setPen(pinned ? pinColor : row.palette.color(QPalette::PlaceholderText));
         painter->drawText(QRect(area.topLeft(), QSize(21, area.height())), Qt::AlignRight | Qt::AlignVCenter,
                           QString::number(index.row() + 1));
 
-        auto content = area.adjusted(28, 0, 0, 0);
+        auto content = area.adjusted(28, 0, pinned ? -pinIndicatorWidth : 0, 0);
         if (!icon.isNull()) {
             icon.paint(painter, QRect(content.x(), content.center().y() - thumbnailSize.height() / 2,
                                       thumbnailSize.width(), thumbnailSize.height()));
@@ -136,7 +146,21 @@ public:
                 }
             }
         }
+        if (pinned) {
+            constexpr int pinSize = 12;
+            const QIcon badge = snowAirIcon(SnowAirIcon::Pin, pinSize, pinColor);
+            const QRect pinRect(area.right() - pinSize + 1, area.center().y() - pinSize / 2, pinSize, pinSize);
+            badge.paint(painter, pinRect);
+        }
         painter->restore();
+        if (pinnedBoundary) {
+            painter->save();
+            QColor divider = row.palette.color(QPalette::Mid);
+            divider.setAlpha(110);
+            painter->setPen(divider);
+            painter->drawLine(row.rect.bottomLeft() + QPoint(8, 0), row.rect.bottomRight() - QPoint(8, 0));
+            painter->restore();
+        }
     }
 
 private:
@@ -173,11 +197,17 @@ QString excerpt(const ClipboardHistoryEntry& entry, int lines)
         .replace(u'\r', QChar::LineSeparator).replace(u'\n', QChar::LineSeparator);
 }
 
+QPoint pointerPosition(const QMouseEvent& event)
+{
+    if (QGuiApplication::platformName() == QLatin1String("cocoa")) return QCursor::pos();
+    return event.globalPosition().toPoint();
+}
+
 } // namespace
 
 ClipboardPopup::ClipboardPopup(ClipboardHistory& history, Actions actions)
-    : history_(history), actions_(std::move(actions)), search_(new QLineEdit(this)),
-      list_(new QListWidget(this)), fixed_(new QPushButton(this)),
+    : history_(history), actions_(std::move(actions)), title_(new QLabel(QStringLiteral("剪贴板"), this)),
+      search_(new QLineEdit(this)), list_(new QListWidget(this)), fixed_(new QPushButton(this)),
       status_(new QLabel(this)), preview_(new HistoryPreviewPopup(this))
 {
     setObjectName(QStringLiteral("clipboardPopup"));
@@ -187,8 +217,12 @@ ClipboardPopup::ClipboardPopup(ClipboardHistory& history, Actions actions)
     layout->setContentsMargins(10, 10, 10, 10);
     layout->setSpacing(6);
     auto* header = new QHBoxLayout;
-    header->addWidget(new QLabel(QStringLiteral("剪贴板"), this));
-    header->addStretch();
+    title_->setObjectName(QStringLiteral("clipboardQuickTitle"));
+    title_->setAccessibleName(QStringLiteral("拖动移动剪贴板"));
+    title_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    title_->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    title_->setCursor(Qt::SizeAllCursor);
+    header->addWidget(title_, 1);
     auto* settings = new QPushButton(this);
     auto* closeButton = new QPushButton(this);
     fixed_->setObjectName(QStringLiteral("clipboardQuickPin"));
@@ -206,7 +240,7 @@ ClipboardPopup::ClipboardPopup(ClipboardHistory& history, Actions actions)
         themes->bindIcon(closeButton, SnowAirIcon::Cancel, iconSize, Role::Secondary);
     }
     auto* headerTip = new FloatingTip(this, FloatingTip::Placement::InsideParent);
-    headerTip->setSuppressed([this] { return quickMenu_ && quickMenu_->isVisible(); });
+    headerTip->setSuppressed([this] { return dragOffset_.has_value() || (quickMenu_ && quickMenu_->isVisible()); });
     headerTip->bind(fixed_, [button = fixed_] {
         return button->isChecked() ? QStringLiteral("取消固定，点击面板外时自动收起")
                                    : QStringLiteral("固定面板，点击面板外仍保持打开");
@@ -237,6 +271,7 @@ ClipboardPopup::ClipboardPopup(ClipboardHistory& history, Actions actions)
     status_->setObjectName(QStringLiteral("clipboardQuickStatus"));
     layout->addWidget(status_);
 
+    title_->installEventFilter(this);
     search_->installEventFilter(this);
     list_->installEventFilter(this);
     list_->viewport()->installEventFilter(this);
@@ -260,6 +295,7 @@ ClipboardPopup::ClipboardPopup(ClipboardHistory& history, Actions actions)
         new QShortcut(key, this, action);
     };
     shortcut(QKeySequence(Qt::Key_Escape), [this] { dismiss(); });
+    shortcut(QKeySequence(Qt::CTRL | Qt::Key_P), [this] { togglePinned(); });
     shortcut(QKeySequence(Qt::CTRL | Qt::Key_D), [this] { toggleFavorite(); });
     for (int i = 0; i < 9; ++i) {
         shortcut(QKeySequence(Qt::CTRL | Qt::Key(Qt::Key_1 + i)), [this, i] {
@@ -318,6 +354,33 @@ bool ClipboardPopup::event(QEvent* event)
 
 bool ClipboardPopup::eventFilter(QObject* watched, QEvent* event)
 {
+    if (watched == title_) {
+        if (event->type() == QEvent::MouseButtonPress) {
+            const auto* mouse = static_cast<QMouseEvent*>(event);
+            if (mouse->button() == Qt::LeftButton) {
+                if (quickMenu_) quickMenu_->closeTree();
+                preview_->clear();
+                dragOffset_ = pointerPosition(*mouse) - panelTopLeft_;
+                return true;
+            }
+        } else if (event->type() == QEvent::MouseMove && dragOffset_) {
+            const auto* mouse = static_cast<QMouseEvent*>(event);
+            if (mouse->buttons().testFlag(Qt::LeftButton)) {
+                const auto pointer = pointerPosition(*mouse);
+                movePanelTo(pointer - *dragOffset_, pointer);
+                return true;
+            }
+            dragOffset_.reset();
+        } else if (event->type() == QEvent::MouseButtonRelease && dragOffset_) {
+            const auto* mouse = static_cast<QMouseEvent*>(event);
+            if (mouse->button() == Qt::LeftButton) {
+                dragOffset_.reset();
+                CapturePreferences::setLastClipboardPopupPosition(panelTopLeft_);
+                return true;
+            }
+        }
+        return QFrame::eventFilter(watched, event);
+    }
     if (watched == list_->viewport()) {
         if (event->type() == QEvent::Leave) {
             hoveredRow_ = -1;
@@ -358,6 +421,7 @@ bool ClipboardPopup::eventFilter(QObject* watched, QEvent* event)
 
 void ClipboardPopup::hideEvent(QHideEvent* event)
 {
+    dragOffset_.reset();
     if (quickMenu_) quickMenu_->closeTree();
 #ifdef Q_OS_MACOS
     hideClipboardPanel(*this);
@@ -380,7 +444,12 @@ void ClipboardPopup::refresh()
     list_->clear();
     const auto preferences = CapturePreferences::current();
     list_->setUniformItemSizes(preferences.clipboardPreviewLines == 1);
-    entries_ = history_.entries({.keyword = search_->text(), .includePasteOrder = true});
+    entries_ = history_.entries({.keyword = search_->text(), .includePasteOrder = true, .pinnedFirst = true});
+    int pinnedCount = 0;
+    for (const auto& entry : entries_) {
+        if (entry.isPinned()) ++pinnedCount;
+        else break;
+    }
     int selected = 0;
     int row = 0;
     for (const auto& entry : entries_) {
@@ -388,6 +457,8 @@ void ClipboardPopup::refresh()
         auto* item = new QListWidgetItem((entry.favorite ? QStringLiteral("★ ") : QString{}) + excerpt(entry, lines));
         item->setData(previewLinesRole, lines);
         item->setData(Qt::UserRole, entry.isImage() || entry.hasImageFiles());
+        item->setData(pinnedRole, entry.isPinned());
+        item->setData(pinnedBoundaryRole, entry.isPinned() && row + 1 == pinnedCount && pinnedCount < entries_.size());
         list_->addItem(item);
         if (entry.path == path) selected = row;
         ++row;
@@ -412,6 +483,17 @@ void ClipboardPopup::dismiss()
     closeWith(CloseAction::RestoreFocus);
 }
 
+void ClipboardPopup::dismissSilently()
+{
+    if (quickMenu_) quickMenu_->closeTree();
+    if (auto* popup = QApplication::activePopupWidget()) {
+        const auto* owner = popup->parentWidget();
+        if (owner == this || isAncestorOf(owner)) popup->close();
+    }
+    if (!isVisible()) return;
+    closeWith(CloseAction::ReleaseTarget);
+}
+
 void ClipboardPopup::dismissFromOutside()
 {
     if (quickMenu_) quickMenu_->closeTree();
@@ -420,11 +502,7 @@ void ClipboardPopup::dismissFromOutside()
         if (actions_.discardPasteTarget) actions_.discardPasteTarget();
         return;
     }
-    if (auto* popup = QApplication::activePopupWidget()) {
-        const auto* owner = popup->parentWidget();
-        if (owner == this || isAncestorOf(owner)) popup->close();
-    }
-    closeWith(CloseAction::ReleaseTarget);
+    dismissSilently();
 }
 
 void ClipboardPopup::restore(const ClipboardHistoryEntry& entry, bool paste)
@@ -452,6 +530,13 @@ void ClipboardPopup::toggleFavorite()
     if (!history_.setFavorite(entry.path, !entry.favorite)) status_->setText(QStringLiteral("无法更新收藏"));
 }
 
+void ClipboardPopup::togglePinned()
+{
+    if (list_->currentRow() < 0) return;
+    const auto entry = entries_.at(list_->currentRow());
+    if (!history_.setPinned(entry.path, !entry.isPinned())) status_->setText(QStringLiteral("无法更新置顶"));
+}
+
 void ClipboardPopup::applyTransparency(int transparency)
 {
     const qreal opacity = (100 - transparency) / 100.0;
@@ -459,6 +544,17 @@ void ClipboardPopup::applyTransparency(int transparency)
     if (setClipboardPanelOpacity(*this, opacity)) return;
 #endif
     setWindowOpacity(opacity);
+}
+
+void ClipboardPopup::movePanelTo(QPoint topLeft, QPoint anchor)
+{
+    const auto work = UiHelpers::screenWorkAreaFor(anchor);
+    panelTopLeft_ = QPoint(qBound(work.left(), topLeft.x(), qMax(work.left(), work.right() - width() + 1)),
+                           qBound(work.top(), topLeft.y(), qMax(work.top(), work.bottom() - height() + 1)));
+#ifdef Q_OS_MACOS
+    if (moveClipboardPanel(*this, panelTopLeft_)) return;
+#endif
+    move(panelTopLeft_);
 }
 
 void ClipboardPopup::applyQuickPreferences(const CapturePreferences& preferences)
@@ -548,15 +644,47 @@ void ClipboardPopup::showMenu(QPoint position)
     list_->setCurrentItem(item);
     preview_->clear();
     const auto entry = entries_.at(list_->row(item));
+    const auto pinShortcut = QKeySequence(Qt::CTRL | Qt::Key_P).toString(QKeySequence::NativeText);
+    const auto favShortcut = QKeySequence(Qt::CTRL | Qt::Key_D).toString(QKeySequence::NativeText);
     QList<PopupMenu::Item> items{
         {.text = QStringLiteral("粘贴"), .action = [this, entry] { restore(entry, true); }},
         {.text = QStringLiteral("复制"), .action = [this, entry] { restore(entry, false); }},
-        {.text = entry.favorite ? QStringLiteral("取消收藏") : QStringLiteral("收藏"), .action = [this, entry] {
-            if (!history_.setFavorite(entry.path, !entry.favorite)) status_->setText(QStringLiteral("无法更新收藏"));
-        }},
+        {.text = entry.isPinned() ? QStringLiteral("取消置顶") : QStringLiteral("置顶"),
+         .shortcut = pinShortcut,
+         .action = [this, entry] {
+             if (!history_.setPinned(entry.path, !entry.isPinned())) status_->setText(QStringLiteral("无法更新置顶"));
+         }},
     };
+    if (entry.isPinned()) {
+        int pinnedIndex = -1;
+        int pinnedTotal = 0;
+        for (const auto& candidate : history_.entries({.pinnedFirst = true})) {
+            if (!candidate.isPinned()) break;
+            if (candidate.path == entry.path) pinnedIndex = pinnedTotal;
+            ++pinnedTotal;
+        }
+        if (pinnedTotal > 1 && pinnedIndex >= 0) {
+            items.append({.text = QStringLiteral("移到最顶"), .enabled = pinnedIndex > 0,
+                          .action = [this, entry] {
+                              if (!history_.movePinnedEntryToTop(entry.path)) status_->setText(QStringLiteral("无法调整置顶顺序"));
+                          }});
+            items.append({.text = QStringLiteral("上移"), .enabled = pinnedIndex > 0,
+                          .action = [this, entry] {
+                              if (!history_.movePinnedEntry(entry.path, -1)) status_->setText(QStringLiteral("无法调整置顶顺序"));
+                          }});
+            items.append({.text = QStringLiteral("下移"), .enabled = pinnedIndex + 1 < pinnedTotal,
+                          .action = [this, entry] {
+                              if (!history_.movePinnedEntry(entry.path, 1)) status_->setText(QStringLiteral("无法调整置顶顺序"));
+                          }});
+        }
+    }
+    items.append({.text = entry.favorite ? QStringLiteral("取消收藏") : QStringLiteral("收藏"),
+                  .shortcut = favShortcut,
+                  .action = [this, entry] {
+                      if (!history_.setFavorite(entry.path, !entry.favorite)) status_->setText(QStringLiteral("无法更新收藏"));
+                  }});
     if (!entry.text.isEmpty()) {
-        items.append({.text = QStringLiteral("翻译"), .action = [this, entry] { hide(); actions_.translate(entry.text); }});
+        items.append({.text = QStringLiteral("翻译"), .action = [this, entry] { hide(); actions_.translate(ClipboardHistory::fullText(entry)); }});
         if (const auto url = entry.webUrl(); !url.isEmpty()) {
             items.append({.text = QStringLiteral("打开链接"), .action = [this, url] { hide(); QDesktopServices::openUrl(url); }});
         }

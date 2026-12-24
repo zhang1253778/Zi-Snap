@@ -99,6 +99,10 @@ add_library(zisnap_core STATIC
     src/core/text/safe_archive.cpp
     src/core/text/text_ocr_tesseract.cpp
     src/core/text/translation_service.cpp
+    src/core/text/translation_http.cpp
+    src/core/text/translation_online.cpp
+    src/core/text/translation_api.cpp
+    src/core/text/translation_openai.cpp
     src/core/text/update_checker.cpp
     src/core/vision/qrcode_service.cpp
 )
@@ -133,6 +137,10 @@ add_library(zisnap_ui STATIC
     src/ui/settings/settings_about_page.cpp
     src/ui/settings/settings_appearance_page.cpp
     src/ui/settings/settings_features_page.cpp
+    src/ui/settings/settings_ocr_page.cpp
+    src/ui/settings/settings_translation_page.cpp
+    src/ui/settings/settings_output_page.cpp
+    src/ui/settings/settings_clipboard_page.cpp
     src/ui/settings/settings_shortcuts_page.cpp
     src/ui/settings/settings_window.cpp
     src/ui/text/text_tools.cpp
@@ -208,7 +216,13 @@ qt_add_resources(zisnap_ui "zisnap_brand"
 target_include_directories(zisnap_ui PUBLIC src/ui)
 target_link_libraries(zisnap_ui PUBLIC Qt6::Widgets zisnap_core PRIVATE Qt6::Concurrent zisnap_platform)
 
-qt_add_executable(ZiSnap WIN32 MACOSX_BUNDLE src/app/main.cpp)
+qt_add_executable(ZiSnap WIN32 MACOSX_BUNDLE
+    src/app/main.cpp
+    src/app/application.cpp
+    src/app/application_capture.cpp
+    src/app/application_clipboard.cpp
+    src/app/application_windows.cpp
+)
 qt_add_resources(ZiSnap "snowair_design"
     PREFIX "/snowair"
     BASE "${ZISNAP_RESOURCES}"

@@ -24,6 +24,7 @@ QString defaultNameTemplate(CaptureOutputKind kind);
 QString fileName(CaptureOutputKind kind, const QString& nameTemplate, const QString& suffix,
                  QDateTime time = QDateTime::currentDateTime());
 QString suggestedPath(CaptureOutputKind kind, const CaptureOutputSettings& settings, const QString& suffix,
-                      QDateTime time = QDateTime::currentDateTime());
+                      QDateTime time = QDateTime::currentDateTime(), bool reserve = false);
+void releasePath(const QString& path);
 
 }

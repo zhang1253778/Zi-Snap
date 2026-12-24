@@ -30,7 +30,6 @@ LongCaptureReviewWindow::LongCaptureReviewWindow(ImageEditDocument document)
     layout->setContentsMargins(16, 16, 16, 16);
 
     picture_ = new WorkspacePicture;
-    picture_->installEventFilter(this);
 
     auto* tools = new QHBoxLayout;
     const auto add = [this, tools](const char* name, const QString& text, auto action) {
@@ -59,6 +58,7 @@ LongCaptureReviewWindow::LongCaptureReviewWindow(ImageEditDocument document)
     canvas_ = new AnnotationCanvas(*picture_, document_.image(), document_.annotations(), *options);
     canvas_->addToolButtons(*annotationTools);
     picture_->canvas = canvas_;
+    picture_->installEventFilter(this);
     picture_->setFocusPolicy(Qt::StrongFocus);
     annotationTools->addStretch();
     layout->addWidget(annotationBar);
@@ -85,6 +85,7 @@ LongCaptureReviewWindow::LongCaptureReviewWindow(ImageEditDocument document)
 
 LongCaptureReviewWindow::~LongCaptureReviewWindow()
 {
+    picture_->removeEventFilter(this);
     delete canvas_;
 }
 

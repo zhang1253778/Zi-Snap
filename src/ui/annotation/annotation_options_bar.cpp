@@ -607,6 +607,7 @@ void AnnotationCanvas::buildMosaicForms(QHBoxLayout& row)
     const auto applyBlurMode = [this, activeMosaicTarget](bool blurred) {
         if (const auto target = activeMosaicTarget()) {
             const bool syncDefaults = editingFreshMark();
+            emit mosaicSamplingRequested();
             if (document_.setAnnotationBlurred(*target, blurred, baseImage_)) refresh();
             if (syncDefaults) document_.style().blurred = blurred;
         } else {

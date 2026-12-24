@@ -306,6 +306,8 @@ private slots:
             QFile file(path);
             QVERIFY(file.open(QIODevice::WriteOnly));
         }
+        QVERIFY(setCaptureHistoryTags(shot, {"expired"}));
+        QVERIFY(setCaptureHistoryTags(video, {"retained"}));
         QSettings entries;
         entries.setValue(QStringLiteral("history/files/old"), QVariantMap{{QStringLiteral("path"), shot},
                                                                           {QStringLiteral("savedAt"), added}});
@@ -319,11 +321,26 @@ private slots:
         QVERIFY(!entries.contains(QStringLiteral("history/files/old")));
         QCOMPARE(savedCaptures().size(), 1);
         QCOMPARE(savedCaptures({}, Kind::Recording).size(), 1);
+        QCOMPARE(savedCaptures({}, Kind::Recording).first().tags, QStringList{"retained"});
+        recordSavedCapture(shot, QSize(10, 10), true);
+        QVERIFY(savedCaptures({.fileName = "expired-shot"}).first().tags.isEmpty());
         prefs.output(Kind::Recording).retentionDays = 3;
         QVERIFY(prefs.save());
         QVERIFY(savedCaptures({}, Kind::Recording).isEmpty());
         QVERIFY(QFile::exists(shot) && QFile::exists(video));
     }
+    void evictingHistoryAlsoDropsTags()
+    {
+        const auto path = temp_.filePath("evicted.png");
+        QSettings settings;
+        settings.setValue("history/files/old", QVariantMap{{"path", path}, {"savedAt", QDateTime::currentDateTimeUtc().addDays(-1)}});
+        QVERIFY(setCaptureHistoryTags(path, {"expired"}));
+        for (int i = 0; i < 100; ++i) recordSavedCapture(temp_.filePath(QString::number(i)), {}, true);
+        QCOMPARE(savedCaptures().size(), 100);
+        settings.beginGroup("history/tags");
+        QVERIFY(settings.childKeys().isEmpty());
+    }
+
     void classifiesClipboardLinksColorsAndImageFiles()
     {
         ClipboardHistoryEntry entry{.text = QStringLiteral(" #3C8 ")};
@@ -702,6 +719,41 @@ private slots:
         QVERIFY(reopened.entries({.type = ClipboardHistoryFilter::Type::Image}).isEmpty());
     }
 
+    void pendingImagesRetainCopyOrderAcrossRestart()
+    {
+        const auto directory = temp_.filePath("copy-order");
+        ClipboardHistory history(directory);
+        QImage image(64, 48, QImage::Format_RGB32);
+        image.fill(Qt::red);
+        history.recordImageAsync(image);
+        image.fill(Qt::blue);
+        history.recordImageAsync(image);
+        history.recordText("latest");
+        QTRY_COMPARE(history.entries().size(), 3);
+        const auto entries = history.entries({.includePasteOrder = true});
+        QCOMPARE(entries.first().text, QString("latest"));
+        QCOMPARE(ImageIO::read(entries.at(1).path).pixelColor(0, 0), QColor(Qt::blue));
+        ClipboardHistory reopened(directory);
+        QCOMPARE(reopened.entries().first().text, QString("latest"));
+        QCOMPARE(reopened.entries().at(1).path, entries.at(1).path);
+    }
+
+    void clipboardBudgetTracksMetadataAndRemoval()
+    {
+        const auto directory = temp_.filePath("incremental-budget");
+        ClipboardHistory history(directory);
+        history.recordText("first");
+        const auto first = history.entries().first().path;
+        history.recordText("second");
+        QVERIFY(history.setTags(first, {"tag"}));
+        history.promotePastedEntry(first);
+        QCOMPARE(history.totalStoredBytes(), ClipboardHistory(directory).totalStoredBytes());
+        QVERIFY(history.removeEntry(first));
+        QCOMPARE(history.totalStoredBytes(), ClipboardHistory(directory).totalStoredBytes());
+        QVERIFY(history.clearHistory());
+        QCOMPARE(history.totalStoredBytes(), 0);
+    }
+
     void clipboardImageQueueKeepsOnlyTheNewestWaitingImage()
     {
         ClipboardHistory history(temp_.filePath(QStringLiteral("bounded-clipboard-queue")));
@@ -826,6 +878,124 @@ private slots:
         history.recordText(QString(250, u'c'));
         QCOMPARE(history.entries().size(), 1);
         QCOMPARE(history.entries().first().text, QString(250, u'c'));
+    }
+
+    void keepsBoundedTextPreviewInMemoryAndHashesImagesAcrossFormats()
+    {
+        const auto directory = temp_.filePath(QStringLiteral("clipboard-memory-bounded"));
+        QString largeText(ClipboardHistory::kInMemoryTextLimit - 1, u'A');
+        largeText += QStringLiteral("🚀"); // Surrogate pair crossing the exact preview boundary.
+        largeText += QString(12'000, u'B');
+        largeText += QStringLiteral("TAIL_NEEDLE_98765");
+
+        {
+            ClipboardHistory history(directory);
+            history.recordText(largeText);
+            QCOMPARE(history.entries().size(), 1);
+            const auto entry = history.entries().first();
+            QVERIFY(entry.textTruncated);
+            QVERIFY(entry.text.size() <= ClipboardHistory::kInMemoryTextLimit);
+            QVERIFY(!entry.text.back().isHighSurrogate());
+            QCOMPARE(ClipboardHistory::fullText(entry), largeText);
+
+            // Keyword past the in-memory preview is still matched via on-demand disk read.
+            const auto found = history.entries({.keyword = QStringLiteral("TAIL_NEEDLE_98765")});
+            QCOMPARE(found.size(), 1);
+            QCOMPARE(found.first().path, entry.path);
+
+            // Restoring copies the complete text rather than the truncated preview.
+            QVERIFY(history.restore(entry));
+            QCOMPARE(QGuiApplication::clipboard()->text(), largeText);
+
+            // Identical image pixels in different QImage formats hash to the same entry.
+            QImage argb(32, 24, QImage::Format_ARGB32);
+            argb.fill(QColor(18, 120, 210, 255));
+            QImage rgba = argb.convertToFormat(QImage::Format_RGBA8888);
+            history.recordImage(argb);
+            history.recordImage(rgba);
+            QCOMPARE(history.entries({.type = ClipboardHistoryFilter::Type::Image}).size(), 1);
+        }
+
+        ClipboardHistory reopened(directory);
+        const auto reopenedText = reopened.entries({.type = ClipboardHistoryFilter::Type::Text});
+        QCOMPARE(reopenedText.size(), 1);
+        QVERIFY(reopenedText.first().textTruncated);
+        QVERIFY(reopenedText.first().text.size() <= ClipboardHistory::kInMemoryTextLimit);
+        QVERIFY(!reopenedText.first().text.back().isHighSurrogate());
+        QCOMPARE(ClipboardHistory::fullText(reopenedText.first()), largeText);
+    }
+
+    void pinsEntriesInOrderReordersPersistsAndProtectsFromCleanup()
+    {
+        const auto directory = temp_.filePath(QStringLiteral("clipboard-pinned-order"));
+        QString firstPath;
+        QString secondPath;
+        QString thirdPath;
+        {
+            ClipboardHistory history(directory);
+            history.recordText(QStringLiteral("first"));
+            history.recordText(QStringLiteral("second"));
+            history.recordText(QStringLiteral("third"));
+            firstPath = history.entries({.keyword = QStringLiteral("first")}).first().path;
+            secondPath = history.entries({.keyword = QStringLiteral("second")}).first().path;
+            thirdPath = history.entries({.keyword = QStringLiteral("third")}).first().path;
+
+            // Newly pinned entry always lands at position #1.
+            QVERIFY(history.setPinned(firstPath, true));
+            QVERIFY(history.setPinned(secondPath, true));
+            history.recordText(QStringLiteral("fourth"));
+
+            auto ordered = history.entries({.includePasteOrder = true, .pinnedFirst = true});
+            QCOMPARE(ordered.size(), 4);
+            QCOMPARE(ordered.at(0).text, QStringLiteral("second"));
+            QCOMPARE(ordered.at(1).text, QStringLiteral("first"));
+            QCOMPARE(ordered.at(2).text, QStringLiteral("fourth"));
+            QCOMPARE(ordered.at(3).text, QStringLiteral("third"));
+
+            // Pasting an unpinned entry moves it to the top of the unpinned section, below pinned items.
+            history.promotePastedEntry(thirdPath);
+            ordered = history.entries({.includePasteOrder = true, .pinnedFirst = true});
+            QCOMPARE(ordered.at(0).text, QStringLiteral("second"));
+            QCOMPARE(ordered.at(1).text, QStringLiteral("first"));
+            QCOMPARE(ordered.at(2).text, QStringLiteral("third"));
+
+            // Reorder pinned entries via move down / move to top.
+            QVERIFY(history.movePinnedEntry(secondPath, 1));
+            ordered = history.entries({.includePasteOrder = true, .pinnedFirst = true});
+            QCOMPARE(ordered.at(0).text, QStringLiteral("first"));
+            QCOMPARE(ordered.at(1).text, QStringLiteral("second"));
+            QVERIFY(!history.movePinnedEntry(secondPath, 1)); // Already last pinned.
+
+            QVERIFY(history.movePinnedEntryToTop(secondPath));
+            ordered = history.entries({.includePasteOrder = true, .pinnedFirst = true});
+            QCOMPARE(ordered.at(0).text, QStringLiteral("second"));
+            QCOMPARE(ordered.at(1).text, QStringLiteral("first"));
+
+            // Pinned entries are excluded from unused cleanup and survive eviction ahead of unpinned items.
+            const auto unused = history.unusedEntryPaths();
+            QVERIFY(!unused.contains(firstPath));
+            QVERIFY(!unused.contains(secondPath));
+
+            history.setLimits(2, ClipboardHistory::kDefaultDiskByteBudget);
+            QCOMPARE(history.entries().size(), 2);
+            QCOMPARE(history.totalStoredBytes(), ClipboardHistory(directory).totalStoredBytes());
+        }
+
+        ClipboardHistory reopened(directory);
+        auto ordered = reopened.entries({.includePasteOrder = true, .pinnedFirst = true});
+        QCOMPARE(ordered.size(), 2);
+        QCOMPARE(ordered.at(0).text, QStringLiteral("second"));
+        QCOMPARE(ordered.at(1).text, QStringLiteral("first"));
+        QVERIFY(ordered.at(0).isPinned());
+        QVERIFY(ordered.at(1).isPinned());
+
+        // Unpinning removes sidecar and returns entry to normal order.
+        QVERIFY(reopened.setPinned(secondPath, false));
+        QVERIFY(!QFileInfo::exists(secondPath + QStringLiteral(".pinned")));
+        ordered = reopened.entries({.includePasteOrder = true, .pinnedFirst = true});
+        QCOMPARE(ordered.at(0).text, QStringLiteral("first"));
+        QVERIFY(ordered.at(0).isPinned());
+        QVERIFY(!ordered.at(1).isPinned());
     }
 };
 

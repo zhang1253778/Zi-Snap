@@ -220,6 +220,7 @@ void CollageDocument::beginMove()
 void CollageDocument::previewMove(const QSet<quint64>& selection, QPointF delta)
 {
     if (state_.properties.layoutLocked) return;
+    annotationBase_ = {};
     state_ = *beforeMove_;
     QRectF bounds;
     for (const auto& layer : layers()) {
@@ -279,6 +280,7 @@ void CollageDocument::trimHistory()
 void CollageDocument::remember(State before)
 {
     if (before == state_) return;
+    annotationBase_ = {};
     undo_.append(std::move(before));
     redo_.clear();
     trimHistory();
@@ -287,6 +289,7 @@ void CollageDocument::remember(State before)
 bool CollageDocument::undo()
 {
     if (!canUndo()) return false;
+    annotationBase_ = {};
     redo_.append(std::exchange(state_, undo_.takeLast()));
     return true;
 }
@@ -294,6 +297,7 @@ bool CollageDocument::undo()
 bool CollageDocument::redo()
 {
     if (!canRedo()) return false;
+    annotationBase_ = {};
     undo_.append(std::exchange(state_, redo_.takeLast()));
     return true;
 }
@@ -403,8 +407,14 @@ void CollageDocument::paint(QPainter& painter) const
     painter.restore();
 }
 
+void CollageDocument::prepareAnnotationBase()
+{
+    if (annotationBase_.isNull()) annotationBase_ = render();
+}
+
 QImage CollageDocument::render() const
 {
+    if (!annotationBase_.isNull()) return annotationBase_;
     if (state_.layers.isEmpty()) return {};
     const auto board = canvasRect();
     if (board.isEmpty()) return {};

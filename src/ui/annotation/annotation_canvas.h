@@ -83,6 +83,7 @@ public:
 signals:
     void changed();
     void toolChanged();
+    void mosaicSamplingRequested();
     void selectionChanged();
 
 protected:

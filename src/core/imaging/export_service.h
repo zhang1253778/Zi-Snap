@@ -3,6 +3,7 @@
 #include "document_exporter.h"
 
 #include <QColor>
+#include <QFuture>
 #include <QImage>
 #include <QRectF>
 #include <QStringList>
@@ -32,7 +33,7 @@ QString saveDocument(const QString& path, DocumentExporter::Format format, const
                      const DocumentMerge::Options& options);
 bool copyImage(QImage image, const ExportContext& context = {}, ClipboardOrigin origin = ClipboardOrigin::Normal);
 bool finishCapture(QImage image, const CapturePreferences& preferences, const ExportContext& context);
-bool recordPinnedCapture(QImage image, const CapturePreferences& preferences, const ExportContext& context);
+QFuture<bool> recordPinnedCapture(QImage image, const CapturePreferences& preferences, const ExportContext& context);
 void copyText(const QString& text, ClipboardOrigin origin = ClipboardOrigin::Normal);
 bool copyFiles(const QStringList& paths, ClipboardOrigin origin = ClipboardOrigin::Normal);
 void rememberSelection(const ExportContext& context);

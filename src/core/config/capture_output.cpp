@@ -5,8 +5,13 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QRegularExpression>
+#include <QMutex>
+#include <QSet>
 
 namespace {
+
+QMutex outputMutex;
+QSet<QString> pendingPaths;
 
 QString expandName(const QString& name, const QDateTime& time)
 {
@@ -55,15 +60,23 @@ QString CaptureOutput::fileName(CaptureOutputKind kind, const QString& nameTempl
 }
 
 QString CaptureOutput::suggestedPath(CaptureOutputKind kind, const CaptureOutputSettings& settings, const QString& suffix,
-                                    QDateTime time)
+                                    QDateTime time, bool reserve)
 {
     const QDir directory(captureDirectory(kind, settings));
     const auto name = fileName(kind, settings.nameTemplate, suffix, time);
     auto path = directory.filePath(name);
     const auto extension = suffix.isEmpty() ? QString{} : u'.' + suffix;
     const auto stem = name.first(name.size() - extension.size());
-    for (int number = 2; QFileInfo::exists(path); ++number) {
+    const QMutexLocker lock(&outputMutex);
+    for (int number = 2; pendingPaths.contains(path) || QFileInfo::exists(path); ++number) {
         path = directory.filePath(stem + u'-' + QString::number(number) + extension);
     }
+    if (reserve) pendingPaths.insert(path);
     return path;
+}
+
+void CaptureOutput::releasePath(const QString& path)
+{
+    const QMutexLocker lock(&outputMutex);
+    pendingPaths.remove(path);
 }

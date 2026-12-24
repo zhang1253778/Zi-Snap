@@ -1017,6 +1017,18 @@ private slots:
         QVERIFY(!clipboardImage().isNull());
     }
 
+    void sliderFocusFollowsToolbarMode()
+    {
+        PropSlider slider(0, 100, 25, nullptr, false);
+        auto* track = slider.findChild<QWidget*>();
+        QVERIFY(track);
+        QCOMPARE(track->focusPolicy(), Qt::NoFocus);
+        slider.setUseToolbarTheme(false);
+        QCOMPARE(track->focusPolicy(), Qt::StrongFocus);
+        slider.setUseToolbarTheme(true);
+        QCOMPARE(track->focusPolicy(), Qt::NoFocus);
+    }
+
     void polishesRuntimePreferencesBubbleSliderAndCollageLock()
     {
         CapturePreferences prefs;

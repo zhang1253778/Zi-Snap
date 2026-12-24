@@ -84,13 +84,24 @@ struct Mp4Recording::State
     std::atomic<bool> finished{false};
 };
 
-@interface ZiSnapStreamOutput : NSObject <SCStreamOutput> {
+@interface ZiSnapStreamOutput : NSObject <SCStreamOutput, SCStreamDelegate> {
 @public
     std::weak_ptr<Mp4Recording::State> recording;
+    std::function<void()> interrupted;
 }
 @end
 
 @implementation ZiSnapStreamOutput
+- (void)stream:(SCStream*)stream didStopWithError:(NSError*)error
+{
+    dispatch_async(dispatch_get_main_queue(), ^{
+        auto state = self->recording.lock();
+        if (!state || state->stream != stream) return;
+        qCWarning(logMedia) << "SCStream stopped:" << QString::fromNSString(error.localizedDescription);
+        if (self->interrupted) self->interrupted();
+    });
+}
+
 - (void)stream:(SCStream*)stream didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer ofType:(SCStreamOutputType)type
 {
     const auto state = recording.lock();
@@ -238,9 +249,10 @@ void openCaptureStream(std::shared_ptr<Mp4Recording::State> state, SCShareableCo
         filter = [[SCContentFilter alloc] initWithDisplay:display excludingApplications:@[] exceptingWindows:@[]];
     }
 
-    auto* stream = [[SCStream alloc] initWithFilter:filter configuration:config delegate:nil];
     auto* output = [[ZiSnapStreamOutput alloc] init];
     output->recording = state;
+    if (video) output->interrupted = video->interrupted;
+    auto* stream = [[SCStream alloc] initWithFilter:filter configuration:config delegate:output];
     NSError* outputError = nil;
     if (![stream addStreamOutput:output type:SCStreamOutputTypeScreen sampleHandlerQueue:state->mediaQueue error:&outputError]) {
         qCWarning(logMedia) << "SCStream addStreamOutput(Screen) failed:"

@@ -13,4 +13,5 @@ bool showClipboardMenuPanel(QWidget& content, QWidget& owner, const QRect& bound
                             std::function<void(std::optional<QPoint>)> pointerMoved);
 bool showClipboardFeedbackPanel(QWidget& content, const QRect& bounds);
 bool setClipboardPanelOpacity(QWidget& content, double opacity);
+bool moveClipboardPanel(QWidget& content, QPoint topLeft);
 void hideClipboardPanel(QWidget& content);

@@ -20,12 +20,14 @@
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
+#include <QStringDecoder>
 #include <QUrl>
 #include <QtConcurrentRun>
 #include <QtEndian>
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <utility>
 
 namespace {
@@ -35,8 +37,17 @@ constexpr QSize thumbnailSize(108, 96);
 const auto thumbnailSuffix = QStringLiteral(".thumb");
 const auto tagsSuffix = QStringLiteral(".tags");
 const auto favoriteSuffix = QStringLiteral(".favorite");
+const auto pinnedSuffix = QStringLiteral(".pinned");
 const auto usageSuffix = QStringLiteral(".usage");
-constexpr qint64 imageQueueBudget = 128LL * 1024 * 1024;
+constexpr qint64 imageQueueBudget = 64LL * 1024 * 1024;
+
+QString truncatePreview(QString text, qsizetype limit)
+{
+    if (text.size() <= limit) return text;
+    if (limit > 0 && text.at(limit - 1).isHighSurrogate()) --limit;
+    text.truncate(limit);
+    return text;
+}
 
 bool isStoredEntryName(const QString& name)
 {
@@ -56,6 +67,7 @@ bool removeStoredEntry(const ClipboardHistoryEntry& entry)
     if (entry.isImage()) ok = removeCachedFile(entry.path + thumbnailSuffix) && ok;
     ok = removeCachedFile(entry.path + tagsSuffix) && ok;
     ok = removeCachedFile(entry.path + favoriteSuffix) && ok;
+    ok = removeCachedFile(entry.path + pinnedSuffix) && ok;
     ok = removeCachedFile(entry.path + usageSuffix) && ok;
     return ok;
 }
@@ -74,6 +86,7 @@ qint64 storedEntryBytes(const ClipboardHistoryEntry& entry)
     qint64 bytes = QFileInfo(entry.path).size();
     if (entry.isImage()) bytes += QFileInfo(entry.path + thumbnailSuffix).size();
     bytes += QFileInfo(entry.path + tagsSuffix).size();
+    bytes += QFileInfo(entry.path + pinnedSuffix).size();
     bytes += QFileInfo(entry.path + usageSuffix).size();
     return bytes;
 }
@@ -100,7 +113,7 @@ bool isConcealedClipboardData(const QMimeData& data)
 
 bool isUnused(const ClipboardHistoryEntry& entry)
 {
-    return !entry.favorite && entry.usage == ClipboardHistoryEntry::Usage::Unused;
+    return !entry.favorite && !entry.isPinned() && entry.usage == ClipboardHistoryEntry::Usage::Unused;
 }
 
 QString contentName(QByteArrayView data, const QString& suffix)
@@ -110,17 +123,33 @@ QString contentName(QByteArrayView data, const QString& suffix)
 
 QString imageContentName(const QImage& image)
 {
-    const auto pixels = image.convertToFormat(QImage::Format_RGBA8888);
-    const QByteArrayView bytes(reinterpret_cast<const char*>(pixels.constBits()), pixels.sizeInBytes());
-    const auto suffix = QStringLiteral("-%1x%2.png").arg(pixels.width()).arg(pixels.height());
-    return contentName(bytes, suffix);
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    const int width = image.width();
+    const int height = image.height();
+    const qsizetype rowBytes = qsizetype(width) * 4;
+    if (image.format() == QImage::Format_RGBA8888) {
+        for (int y = 0; y < height; ++y) {
+            hash.addData(QByteArrayView(reinterpret_cast<const char*>(image.constScanLine(y)), rowBytes));
+        }
+    } else {
+        const auto colorTable = image.colorCount() > 0 ? image.colorTable() : QList<QRgb>{};
+        for (int y = 0; y < height; ++y) {
+            QImage rowView(image.constScanLine(y), width, 1, image.bytesPerLine(), image.format());
+            if (!colorTable.isEmpty()) rowView.setColorTable(colorTable);
+            const QImage converted = rowView.convertToFormat(QImage::Format_RGBA8888);
+            hash.addData(QByteArrayView(reinterpret_cast<const char*>(converted.constBits()), rowBytes));
+        }
+    }
+    return QString::fromLatin1(hash.result().toHex())
+        + QStringLiteral("-%1x%2.png").arg(width).arg(height);
 }
 
-bool touchFile(const QString& path)
+void touchFile(const QString& path, const QDateTime& copiedAt)
 {
     QFile file(path);
-    return file.open(QIODevice::ReadWrite)
-        && file.setFileTime(QDateTime::currentDateTime(), QFileDevice::FileModificationTime);
+    if (file.open(QIODevice::ReadWrite | QIODevice::ExistingOnly)) {
+        file.setFileTime(copiedAt, QFileDevice::FileModificationTime);
+    }
 }
 
 bool writeMetadata(const QString& path, const QByteArray& bytes)
@@ -201,7 +230,9 @@ bool ClipboardHistoryEntry::hasImageFiles() const
 
 QUrl ClipboardHistoryEntry::webUrl() const
 {
-    return safeHttpUrl(text.trimmed());
+    if (!textTruncated) return safeHttpUrl(text.trimmed());
+    if (!text.trimmed().startsWith(QStringLiteral("http"), Qt::CaseInsensitive)) return {};
+    return safeHttpUrl(ClipboardHistory::fullText(*this).trimmed());
 }
 
 QColor ClipboardHistoryEntry::color() const
@@ -256,10 +287,17 @@ ClipboardHistory::ClipboardHistory(QString directory, qsizetype entryLimit, qint
         if (file.suffix() != QStringLiteral("png")) {
             QFile source(entry.path);
             if (!source.open(QIODevice::ReadOnly) || source.size() > metadataLimit) continue;
-            const auto bytes = source.readAll();
             if (file.suffix() == QStringLiteral("txt")) {
-                entry.text = QString::fromUtf8(bytes);
+                const qint64 fileSize = source.size();
+                if (fileSize <= 0) continue;
+                const qint64 readLimit = qMin<qint64>(fileSize, ClipboardHistory::kInMemoryTextLimit * 4);
+                QStringDecoder decoder(QStringDecoder::Utf8);
+                QString decoded = decoder(source.read(readLimit));
+                const bool truncated = fileSize > readLimit || decoded.size() > ClipboardHistory::kInMemoryTextLimit;
+                entry.text = truncatePreview(std::move(decoded), ClipboardHistory::kInMemoryTextLimit);
+                entry.textTruncated = truncated;
             } else {
+                const auto bytes = source.readAll();
                 QJsonParseError parseError;
                 const auto doc = QJsonDocument::fromJson(bytes, &parseError);
                 if (parseError.error != QJsonParseError::NoError || !doc.isArray()) {
@@ -275,6 +313,12 @@ ClipboardHistory::ClipboardHistory(QString directory, qsizetype entryLimit, qint
         }
         entry.tags = readTags(entry.path);
         entry.favorite = QFileInfo::exists(entry.path + favoriteSuffix);
+        QFile pinnedFile(entry.path + pinnedSuffix);
+        if (pinnedFile.open(QIODevice::ReadOnly)) {
+            bool ok = false;
+            const qint64 rank = QString::fromLatin1(pinnedFile.read(32).trimmed()).toLongLong(&ok);
+            if (ok && rank > 0) entry.pinnedRank = rank;
+        }
         QFile usage(entry.path + usageSuffix);
         if (usage.open(QIODevice::ReadOnly)) {
             const auto value = usage.read(64);
@@ -282,19 +326,22 @@ ClipboardHistory::ClipboardHistory(QString directory, qsizetype entryLimit, qint
             if (value == "unused") entry.usage = ClipboardHistoryEntry::Usage::Unused;
             if (value == "used" || entry.promotedAt.isValid()) entry.usage = ClipboardHistoryEntry::Usage::Used;
         }
+        updateBytes(entry);
         entries_.append(std::move(entry));
     }
+    if (!entries_.isEmpty()) lastCopy_ = entries_.first().copiedAt;
     enforceLimits();
     // Clean up sidecar files whose primary entry no longer exists.
     QSet<QString> keptPaths;
     for (const auto& entry : entries_) keptPaths.insert(entry.path);
     for (const auto& sidecar : QDir(directory_).entryInfoList({QStringLiteral("*.thumb"), QStringLiteral("*.tags"),
-            QStringLiteral("*.favorite"), QStringLiteral("*.usage")}, QDir::Files)) {
+            QStringLiteral("*.favorite"), QStringLiteral("*.pinned"), QStringLiteral("*.usage")}, QDir::Files)) {
         const QString fullPath = sidecar.absoluteFilePath();
         QString ownerPath = fullPath;
         if (ownerPath.endsWith(thumbnailSuffix)) ownerPath.chop(thumbnailSuffix.size());
         else if (ownerPath.endsWith(tagsSuffix)) ownerPath.chop(tagsSuffix.size());
         else if (ownerPath.endsWith(favoriteSuffix)) ownerPath.chop(favoriteSuffix.size());
+        else if (ownerPath.endsWith(pinnedSuffix)) ownerPath.chop(pinnedSuffix.size());
         else if (ownerPath.endsWith(usageSuffix)) ownerPath.chop(usageSuffix.size());
         if (isStoredEntryName(QFileInfo(ownerPath).fileName()) && !keptPaths.contains(ownerPath)) {
             removeCachedFile(fullPath);
@@ -319,20 +366,26 @@ void ClipboardHistory::setLimits(qsizetype entryLimit, qint64 diskBudget)
     if (entries_.size() != before) emit changed();
 }
 
-qint64 ClipboardHistory::totalStoredBytes() const
+void ClipboardHistory::updateBytes(const ClipboardHistoryEntry& entry)
 {
-    qint64 total = 0;
-    for (const auto& entry : entries_) total += storedEntryBytes(entry);
-    return total;
+    auto& previous = entryBytes_[entry.path];
+    const auto bytes = storedEntryBytes(entry);
+    storedBytes_ += bytes - std::exchange(previous, bytes);
+}
+
+QDateTime ClipboardHistory::nextCopyTime()
+{
+    lastCopy_ = std::max(QDateTime::currentDateTimeUtc(), lastCopy_.addMSecs(1));
+    return lastCopy_;
 }
 
 void ClipboardHistory::enforceLimits()
 {
-    qint64 total = totalStoredBytes();
-    while (entries_.size() > entryLimit_ || (entries_.size() > 1 && total > diskByteBudget_)) {
-        auto candidate = std::find_if(entries_.rbegin(), entries_.rend(), [](const auto& entry) { return !entry.favorite; });
+    while (entries_.size() > entryLimit_ || (entries_.size() > 1 && storedBytes_ > diskByteBudget_)) {
+        auto candidate = std::find_if(entries_.rbegin(), entries_.rend(),
+                                      [](const auto& entry) { return !entry.favorite && !entry.isPinned(); });
         auto victim = candidate == entries_.rend() ? std::prev(entries_.end()) : std::prev(candidate.base());
-        total -= storedEntryBytes(*victim);
+        storedBytes_ -= entryBytes_.take(victim->path);
         if (!removeStoredEntry(*victim)) {
             qCWarning(logConfig) << "Failed to remove evicted clipboard history entry:" << victim->path;
         }
@@ -360,12 +413,17 @@ QList<ClipboardHistoryEntry> ClipboardHistory::entries(const ClipboardHistoryFil
         if (keyword.isEmpty()) return false;
         const auto matches = [&](const QString& text) { return text.contains(keyword, Qt::CaseInsensitive); };
         if (matches(entry.typeLabel()) || matches(entry.text)
-            || (!entry.text.isEmpty() && matches(QStringLiteral("文字")))) return false;
+            || (!entry.text.isEmpty() && matches(QStringLiteral("文字")))
+            || (entry.textTruncated && matches(fullText(entry)))) return false;
         return !std::ranges::any_of(entry.tags, matches) && !std::ranges::any_of(entry.fileNames(), matches);
     });
-    if (filter.includePasteOrder) {
-        std::stable_sort(results.begin(), results.end(), [](const auto& a, const auto& b) {
-            return std::max(a.copiedAt, a.promotedAt) > std::max(b.copiedAt, b.promotedAt);
+    if (filter.pinnedFirst || filter.includePasteOrder) {
+        std::stable_sort(results.begin(), results.end(), [&](const auto& a, const auto& b) {
+            if (filter.pinnedFirst && a.pinnedRank != b.pinnedRank) return a.pinnedRank > b.pinnedRank;
+            if (filter.includePasteOrder) {
+                return std::max(a.copiedAt, a.promotedAt) > std::max(b.copiedAt, b.promotedAt);
+            }
+            return a.copiedAt > b.copiedAt;
         });
     }
     return results;
@@ -392,6 +450,96 @@ bool ClipboardHistory::setFavorite(const QString& path, bool favorite)
     return true;
 }
 
+bool ClipboardHistory::setPinned(const QString& path, bool pinned)
+{
+    const auto entry = std::find_if(entries_.begin(), entries_.end(), [&](const auto& saved) { return saved.path == path; });
+    if (entry == entries_.end()) return false;
+    if (entry->isPinned() == pinned) return true;
+    const auto marker = path + pinnedSuffix;
+    qint64 rank = 0;
+    if (pinned) {
+        rank = QDateTime::currentMSecsSinceEpoch();
+        for (const auto& saved : entries_) {
+            if (rank <= saved.pinnedRank) rank = saved.pinnedRank + 1;
+        }
+        if (rank <= 0) rank = 1;
+        if (!writeMetadata(marker, QByteArray::number(rank))) return false;
+    } else if (!removeCachedFile(marker)) {
+        return false;
+    }
+    entry->pinnedRank = rank;
+    updateBytes(*entry);
+    enforceLimits();
+    emit changed();
+    return true;
+}
+
+bool ClipboardHistory::movePinnedEntry(const QString& path, int delta)
+{
+    if (delta == 0) return false;
+    QList<ClipboardHistoryEntry*> pinned;
+    for (auto& saved : entries_) {
+        if (saved.isPinned()) pinned.append(&saved);
+    }
+    std::stable_sort(pinned.begin(), pinned.end(), [](const auto* a, const auto* b) {
+        return a->pinnedRank > b->pinnedRank;
+    });
+    const auto it = std::find_if(pinned.begin(), pinned.end(), [&](const auto* item) { return item->path == path; });
+    if (it == pinned.end()) return false;
+    const qsizetype index = std::distance(pinned.begin(), it);
+    const qsizetype target = qBound<qsizetype>(0, index + delta, pinned.size() - 1);
+    if (target == index) return false;
+
+    QList<qint64> ranks;
+    ranks.reserve(pinned.size());
+    for (const auto* item : pinned) ranks.append(item->pinnedRank);
+    auto* moved = pinned.takeAt(index);
+    pinned.insert(target, moved);
+
+    // Reassign strictly descending ranks only for entries whose rank actually changed.
+    QList<std::pair<ClipboardHistoryEntry*, qint64>> updated;
+    for (qsizetype i = 0; i < pinned.size(); ++i) {
+        if (pinned[i]->pinnedRank != ranks[i]) updated.append({pinned[i], ranks[i]});
+    }
+    for (const auto& [item, rank] : updated) {
+        if (!writeMetadata(item->path + pinnedSuffix, QByteArray::number(rank))) {
+            for (const auto& [rollback, _] : updated) {
+                writeMetadata(rollback->path + pinnedSuffix, QByteArray::number(rollback->pinnedRank));
+            }
+            return false;
+        }
+    }
+    for (const auto& [item, rank] : updated) {
+        item->pinnedRank = rank;
+        updateBytes(*item);
+    }
+    emit changed();
+    return true;
+}
+
+bool ClipboardHistory::movePinnedEntryToTop(const QString& path)
+{
+    const auto entry = std::find_if(entries_.begin(), entries_.end(), [&](const auto& saved) { return saved.path == path; });
+    if (entry == entries_.end() || !entry->isPinned()) return false;
+    qint64 maxRank = 0;
+    int topCount = 0;
+    for (const auto& saved : entries_) {
+        if (saved.pinnedRank > maxRank) {
+            maxRank = saved.pinnedRank;
+            topCount = 1;
+        } else if (saved.pinnedRank == maxRank) {
+            ++topCount;
+        }
+    }
+    if (entry->pinnedRank == maxRank && topCount == 1) return true;
+    const qint64 nextRank = std::max(QDateTime::currentMSecsSinceEpoch(), maxRank + 1);
+    if (!writeMetadata(path + pinnedSuffix, QByteArray::number(nextRank))) return false;
+    entry->pinnedRank = nextRank;
+    updateBytes(*entry);
+    emit changed();
+    return true;
+}
+
 bool ClipboardHistory::setTags(const QString& path, const QStringList& tags)
 {
     const auto entry = std::find_if(entries_.begin(), entries_.end(), [&](const auto& saved) { return saved.path == path; });
@@ -406,6 +554,8 @@ bool ClipboardHistory::setTags(const QString& path, const QStringList& tags)
         if (bytes.size() > metadataLimit || !writeMetadata(sidecar, bytes)) return false;
     }
     entry->tags = next;
+    updateBytes(*entry);
+    enforceLimits();
     emit changed();
     return true;
 }
@@ -439,9 +589,11 @@ void ClipboardHistory::recordText(const QString& text)
 {
     const auto bytes = text.toUtf8();
     if (bytes.isEmpty() || bytes.size() > metadataLimit) return;
-    remember({.path = contentName(bytes, QStringLiteral(".txt")), .text = text}, [&](const QString& path) {
-        return writeMetadata(path, bytes);
-    });
+    const bool truncated = text.size() > kInMemoryTextLimit;
+    remember({.path = contentName(bytes, QStringLiteral(".txt")),
+              .text = truncatePreview(text, kInMemoryTextLimit),
+              .textTruncated = truncated},
+             [&](const QString& path) { return writeMetadata(path, bytes); });
 }
 
 void ClipboardHistory::recordFiles(const QStringList& files)
@@ -466,24 +618,30 @@ void ClipboardHistory::recordImage(const QImage& image)
 void ClipboardHistory::recordImageAsync(const QImage& image)
 {
     if (image.isNull() || qint64(image.width()) * image.height() > 40'000'000) return;
+    const auto copiedAt = nextCopyTime();
     if (activeImageBytes_) {
+        pendingCopiedAt_ = copiedAt;
         pendingImage_ = activeImageBytes_ + image.sizeInBytes() <= imageQueueBudget ? image : QImage{};
         return;
     }
+    writeImageAsync(image, copiedAt);
+}
+
+void ClipboardHistory::writeImageAsync(const QImage& image, QDateTime copiedAt)
+{
     activeImageBytes_ = image.sizeInBytes();
     const QPointer<ClipboardHistory> self(this);
     const QString dir = directory_;
     const quint64 generation = clearGeneration_;
-    imageWrite_ = QtConcurrent::run([self, dir, generation, image] {
+    imageWrite_ = QtConcurrent::run([self, dir, generation, image, copiedAt] {
         const auto path = QDir(dir).absoluteFilePath(imageContentName(image));
         bool newlyWritten = false;
         const bool saved = QFileInfo::exists(path)
-            ? touchFile(path)
-            : (newlyWritten = ensureHistoryDirectory(dir) && writeClipboardImageFiles(path, image));
-        const auto modified = saved ? QFileInfo(path).lastModified() : QDateTime{};
+            || (newlyWritten = ensureHistoryDirectory(dir) && writeClipboardImageFiles(path, image));
+        if (saved) touchFile(path, copiedAt);
         auto* app = QCoreApplication::instance();
         if (!app) return;
-        QMetaObject::invokeMethod(app, [self, generation, path, modified, newlyWritten] {
+        QMetaObject::invokeMethod(app, [self, generation, path, saved, copiedAt, newlyWritten] {
             if (!self) {
                 if (newlyWritten) {
                     removeCachedFile(path + thumbnailSuffix);
@@ -496,11 +654,11 @@ void ClipboardHistory::recordImageAsync(const QImage& image)
                     removeCachedFile(path + thumbnailSuffix);
                     removeCachedFile(path);
                 }
-            } else if (modified.isValid() && QFileInfo::exists(path)) {
-                self->commitStoredEntry({.path = path, .copiedAt = modified}, newlyWritten);
+            } else if (saved && QFileInfo::exists(path)) {
+                self->commitStoredEntry({.path = path, .copiedAt = copiedAt}, newlyWritten);
             }
             self->activeImageBytes_ = 0;
-            if (auto pending = std::exchange(self->pendingImage_, {}); !pending.isNull()) self->recordImageAsync(pending);
+            if (auto pending = std::exchange(self->pendingImage_, {}); !pending.isNull()) self->writeImageAsync(pending, self->pendingCopiedAt_);
         }, Qt::QueuedConnection);
     });
 }
@@ -509,19 +667,19 @@ void ClipboardHistory::commitStoredEntry(ClipboardHistoryEntry entry, bool newly
 {
     const auto existing = std::find_if(entries_.begin(), entries_.end(), [&](const auto& saved) { return saved.path == entry.path; });
     if (existing != entries_.end()) {
-        if (existing == entries_.begin()) {
-            existing->copiedAt = entry.copiedAt;
-            return;
-        }
+        if (existing->copiedAt > entry.copiedAt) return;
         entry.tags = existing->tags;
         entry.favorite = existing->favorite;
+        entry.pinnedRank = existing->pinnedRank;
         entry.usage = existing->usage;
         entry.promotedAt = existing->promotedAt;
         entries_.erase(existing);
     } else if (newlyWritten && writeMetadata(entry.path + usageSuffix, QByteArrayLiteral("unused"))) {
         entry.usage = ClipboardHistoryEntry::Usage::Unused;
     }
-    entries_.prepend(std::move(entry));
+    updateBytes(entry);
+    const auto position = std::ranges::lower_bound(entries_, entry.copiedAt, std::greater{}, &ClipboardHistoryEntry::copiedAt);
+    entries_.insert(position, std::move(entry));
     enforceLimits();
     emit changed();
 }
@@ -530,15 +688,12 @@ void ClipboardHistory::remember(ClipboardHistoryEntry entry, const std::function
 {
     const auto path = QDir(directory_).absoluteFilePath(entry.path);
     const auto existing = std::find_if(entries_.begin(), entries_.end(), [&](const auto& saved) { return saved.path == path; });
-    if (existing != entries_.end()) {
-        if (existing == entries_.begin()) return;
-        if (!touchFile(path)) return;
-        entry = *existing;
-    } else {
-        if (!ensureHistoryDirectory(directory_) || !write(path)) return;
-    }
+    const auto copiedAt = nextCopyTime();
+    if (existing != entries_.end()) entry = *existing;
+    else if (!ensureHistoryDirectory(directory_) || !write(path)) return;
     entry.path = path;
-    entry.copiedAt = QFileInfo(path).lastModified();
+    entry.copiedAt = copiedAt;
+    touchFile(path, entry.copiedAt);
     commitStoredEntry(std::move(entry), existing == entries_.end());
 }
 
@@ -548,6 +703,7 @@ bool ClipboardHistory::removeEntry(const QString& path)
     if (entry == entries_.end()) return true;
     const bool removed = removeStoredEntry(*entry);
     if (removed || !QFileInfo::exists(entry->path)) {
+        storedBytes_ -= entryBytes_.take(entry->path);
         entries_.erase(entry);
         emit changed();
     }
@@ -571,7 +727,9 @@ bool ClipboardHistory::removeUnusedEntries(const QStringList& paths)
         if (!isUnused(entry) || !selected.contains(entry.path)) return false;
         const bool removed = removeStoredEntry(entry);
         removedAll = removedAll && removed;
-        return removed || !QFileInfo::exists(entry.path);
+        if (!removed && QFileInfo::exists(entry.path)) return false;
+        storedBytes_ -= entryBytes_.take(entry.path);
+        return true;
     });
     if (removedCount) emit changed();
     return removedAll;
@@ -587,10 +745,15 @@ bool ClipboardHistory::clearHistory()
         if (name.endsWith(QStringLiteral(".png.thumb"))) name.chop(thumbnailSuffix.size());
         if (name.endsWith(tagsSuffix)) name.chop(tagsSuffix.size());
         if (name.endsWith(favoriteSuffix)) name.chop(favoriteSuffix.size());
+        if (name.endsWith(pinnedSuffix)) name.chop(pinnedSuffix.size());
         if (name.endsWith(usageSuffix)) name.chop(usageSuffix.size());
         if (isStoredEntryName(name) && !removeCachedFile(file.absoluteFilePath())) cleared = false;
     }
-    entries_.removeIf([](const auto& entry) { return !QFileInfo::exists(entry.path); });
+    entries_.removeIf([this](const auto& entry) {
+        if (QFileInfo::exists(entry.path)) return false;
+        storedBytes_ -= entryBytes_.take(entry.path);
+        return true;
+    });
     emit changed();
     return cleared;
 }
@@ -598,6 +761,14 @@ bool ClipboardHistory::clearHistory()
 QImage ClipboardHistory::thumbnail(const ClipboardHistoryEntry& entry)
 {
     return ImageIO::read(entry.path + thumbnailSuffix, thumbnailSize);
+}
+
+QString ClipboardHistory::fullText(const ClipboardHistoryEntry& entry)
+{
+    if (!entry.textTruncated) return entry.text;
+    QFile source(entry.path);
+    if (!source.open(QIODevice::ReadOnly) || source.size() > metadataLimit) return {};
+    return QString::fromUtf8(source.readAll());
 }
 
 void ClipboardHistory::markUsed(const QString& path, bool promote)
@@ -617,7 +788,10 @@ void ClipboardHistory::markUsed(const QString& path, bool promote)
         ? entry->promotedAt.toString(Qt::ISODateWithMs).toLatin1() : QByteArrayLiteral("used");
     const auto marker = entry->path + usageSuffix;
     if (!writeMetadata(marker, value)) removeCachedFile(marker);
-    if (promote) emit changed();
+    updateBytes(*entry);
+    const auto count = entries_.size();
+    enforceLimits();
+    if (promote || count != entries_.size()) emit changed();
 }
 
 void ClipboardHistory::promotePastedEntry(const QString& path)
@@ -634,7 +808,9 @@ bool ClipboardHistory::restore(const ClipboardHistoryEntry& entry, RestoreMode m
     } else if (entry.isImage()) {
         if (!ExportService::copyImage(ImageIO::read(entry.path), {}, origin)) return false;
     } else {
-        ExportService::copyText(entry.text, origin);
+        const auto text = fullText(entry);
+        if (text.isEmpty()) return false;
+        ExportService::copyText(text, origin);
     }
     markUsed(entry.path, false);
     return true;
