@@ -260,4 +260,8 @@ void configureBundlePluginPath()
     }
 }
 
+void configurePlatformApplication() {}
+
+void applyNativeWindowChrome(QWidget&, bool) {}
+
 QString deployedPlatformPlugin() { return QStringLiteral("platforms/libqcocoa.dylib"); }

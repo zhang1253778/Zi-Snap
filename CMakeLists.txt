@@ -180,8 +180,10 @@ qt_add_resources(zisnap_ui "zisnap_brand"
     BASE "${ZISNAP_RESOURCES}"
     FILES
         "${ZISNAP_RESOURCES}/icons/app/icon-16.png"
+        "${ZISNAP_RESOURCES}/icons/app/icon-20.png"
         "${ZISNAP_RESOURCES}/icons/app/icon-24.png"
         "${ZISNAP_RESOURCES}/icons/app/icon-32.png"
+        "${ZISNAP_RESOURCES}/icons/app/icon-40.png"
         "${ZISNAP_RESOURCES}/icons/app/icon-48.png"
         "${ZISNAP_RESOURCES}/icons/app/icon-64.png"
         "${ZISNAP_RESOURCES}/icons/app/icon-128.png"
@@ -324,7 +326,7 @@ elseif(WIN32)
     endif()
     target_sources(zisnap_platform PRIVATE src/platform/application_menu_qt.cpp
         src/platform/windows/screen_capture_windows.cpp src/platform/text_ocr.cpp src/platform/translation_key.cpp)
-    target_link_libraries(zisnap_platform PRIVATE Qt6::Widgets dwmapi user32 ole32 uiautomationcore advapi32)
+    target_link_libraries(zisnap_platform PRIVATE Qt6::Widgets dwmapi user32 shell32 ole32 uiautomationcore advapi32)
     if(MSVC)
         target_link_libraries(zisnap_platform PRIVATE windowsapp)
     endif()

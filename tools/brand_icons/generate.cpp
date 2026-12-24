@@ -17,7 +17,7 @@
 
 namespace {
 
-constexpr int appSizes[] = {256, 128, 64, 48, 32, 24, 16};
+constexpr int appSizes[] = {16, 20, 24, 32, 40, 48, 64, 128, 256};
 constexpr int traySizes[] = {16, 24, 32, 36, 44, 64};
 
 void write(const QString& path, const QByteArray& data)
@@ -48,6 +48,57 @@ QImage downscaleClean(const QImage& source, int size)
         current = current.scaled(size, size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
     }
     return current.convertToFormat(QImage::Format_ARGB32);
+}
+
+QImage addSmoothMasterBorder(const QImage& master)
+{
+    QImage out = master.convertToFormat(QImage::Format_ARGB32);
+    const int w = out.width();
+    const int h = out.height();
+    const int radius = std::max(4, w / 80); // ~12px on 1024 -> crisp ~0.5-1px hairline across all downscaled sizes
+
+    std::vector<int> alpha(size_t(w) * h, 0);
+    for (int y = 0; y < h; ++y) {
+        const auto* row = reinterpret_cast<const QRgb*>(out.constScanLine(y));
+        for (int x = 0; x < w; ++x) alpha[size_t(y) * w + x] = qAlpha(row[x]);
+    }
+
+    // Separable min-filter (erosion) on alpha to follow the exact squircle perimeter smoothly.
+    std::vector<int> horiz(size_t(w) * h, 0);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            int mn = 255;
+            for (int dx = -radius; dx <= radius; ++dx) {
+                const int sx = x + dx;
+                const int a = (sx < 0 || sx >= w) ? 0 : alpha[size_t(y) * w + sx];
+                if (a < mn) mn = a;
+            }
+            horiz[size_t(y) * w + x] = mn;
+        }
+    }
+
+    constexpr double kStrokeStrength = 0.14;
+    for (int y = 0; y < h; ++y) {
+        auto* row = reinterpret_cast<QRgb*>(out.scanLine(y));
+        for (int x = 0; x < w; ++x) {
+            const int a = alpha[size_t(y) * w + x];
+            if (a == 0) continue;
+            int eroded = 255;
+            for (int dy = -radius; dy <= radius; ++dy) {
+                const int sy = y + dy;
+                const int v = (sy < 0 || sy >= h) ? 0 : horiz[size_t(sy) * w + x];
+                if (v < eroded) eroded = v;
+            }
+            const double edge = std::clamp(double(a - eroded) / 255.0, 0.0, 1.0);
+            if (edge <= 0.0) continue;
+            const double keep = 1.0 - edge * kStrokeStrength;
+            const QRgb px = row[x];
+            row[x] = qRgba(int(std::lround(qRed(px) * keep)),
+                           int(std::lround(qGreen(px) * keep)),
+                           int(std::lround(qBlue(px) * keep)), a);
+        }
+    }
+    return out;
 }
 
 QByteArray encode(const QImage& image, const char* format)
@@ -207,8 +258,9 @@ int main(int argc, char* argv[])
     QDataStream icoHeader(&ico, QIODevice::WriteOnly);
     icoHeader.setByteOrder(QDataStream::LittleEndian);
     icoHeader << quint16(0) << quint16(1) << quint16(std::size(appSizes));
+    const QImage edgedAppMaster = addSmoothMasterBorder(appMaster);
     for (const int size : appSizes) {
-        const QImage image = downscaleClean(appMaster, size);
+        const QImage image = downscaleClean(edgedAppMaster, size);
         const QByteArray png = encode(image, "PNG");
         write(resources.filePath(QStringLiteral("icons/app/icon-%1.png").arg(size)), png);
 

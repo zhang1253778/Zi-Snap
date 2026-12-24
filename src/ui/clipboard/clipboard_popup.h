@@ -15,6 +15,7 @@ class QLabel;
 class QLineEdit;
 class QListWidget;
 class QPushButton;
+class QShortcut;
 class PopupMenu;
 struct CapturePreferences;
 
@@ -77,4 +78,6 @@ private:
     CloseAction closeAction_ = CloseAction::ReleaseTarget;
     QString pastePath_;
     int hoveredRow_ = -1;
+    bool imeComposing_ = false;
+    QShortcut* escapeShortcut_ = nullptr;
 };

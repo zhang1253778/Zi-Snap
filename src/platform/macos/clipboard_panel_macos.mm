@@ -34,27 +34,14 @@
 
 @interface ZiSnapClipboardPanel : NSPanel
 @property(nonatomic) BOOL acceptsKeyboardFocus;
-@property(nonatomic, strong) id localClickMonitor;
-@property(nonatomic, strong) id globalClickMonitor;
-@property(nonatomic) NSUInteger clickMonitorGeneration;
-- (void)stopMonitoringClicks;
 - (void)hidePanel;
 @end
 
 @implementation ZiSnapClipboardPanel
 - (BOOL)canBecomeKeyWindow { return self.acceptsKeyboardFocus; }
 - (BOOL)canBecomeMainWindow { return NO; }
-- (void)stopMonitoringClicks
-{
-    ++_clickMonitorGeneration;
-    if (_localClickMonitor) [NSEvent removeMonitor:_localClickMonitor];
-    if (_globalClickMonitor) [NSEvent removeMonitor:_globalClickMonitor];
-    _localClickMonitor = nil;
-    _globalClickMonitor = nil;
-}
 - (void)hidePanel
 {
-    [self stopMonitoringClicks];
     [self orderOut:nil];
     [self.parentWindow removeChildWindow:self];
 }
@@ -121,34 +108,29 @@ ZiSnapClipboardPanel* showPanelView(QWidget& content, const QRect& bounds, bool 
 
 bool showClipboardPanel(QWidget& content, const QRect& bounds, std::function<void()> outsideClick)
 {
+    Q_UNUSED(outsideClick);
     if (QGuiApplication::platformName() != QLatin1String("cocoa")) return false;
-    auto* panel = showPanelView(content, bounds, true);
-    [panel makeFirstResponder:nativeView(content)];
-    [panel makeKeyAndOrderFront:nil];
-
-    auto* widget = &content;
-    __weak ZiSnapClipboardPanel* observedPanel = panel;
-    const auto dispatchOutsideClick = [widget, observedPanel, generation = panel.clickMonitorGeneration,
-                                       outsideClick = std::move(outsideClick)] {
-        // Let AppKit dispatch the click before hiding the panel.
-        QMetaObject::invokeMethod(widget, [observedPanel, generation, outsideClick] {
-            if (observedPanel.isVisible && observedPanel.clickMonitorGeneration == generation) outsideClick();
-        }, Qt::QueuedConnection);
-    };
-    constexpr NSEventMask mouseDown = NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown;
-    panel.globalClickMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:mouseDown handler:^(NSEvent*) {
-        dispatchOutsideClick();
-    }];
-    panel.localClickMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:mouseDown handler:^NSEvent*(NSEvent* event) {
-        NSWindow* window = event.window;
-        if (window && NSPointInRect([window convertPointToScreen:event.locationInWindow], window.frame)) {
-            if (window == observedPanel || window.parentWindow == observedPanel) return event;
-            auto* popup = QApplication::activePopupWidget();
-            if (popup && nativeView(*popup).window == window) return event;
-        }
-        dispatchOutsideClick();
-        return event;
-    }];
+    // Keep Qt's native NSWindow and activate the app so macOS Text Services Manager (CJK IME)
+    // attaches cleanly to the search box while background regular windows stay ordered back.
+    content.setGeometry(bounds);
+    content.show();
+    NSView* view = nativeView(content);
+    NSWindow* window = view.window;
+    if (!window) return false;
+    window.excludedFromWindowsMenu = YES;
+    window.hidesOnDeactivate = NO;
+    window.collectionBehavior = NSWindowCollectionBehaviorMoveToActiveSpace | NSWindowCollectionBehaviorFullScreenAuxiliary;
+    window.level = NSFloatingWindowLevel;
+    window.hasShadow = YES;
+    [window orderFrontRegardless];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    [NSRunningApplication.currentApplication activateWithOptions:NSApplicationActivateIgnoringOtherApps];
+#pragma clang diagnostic pop
+    [window makeKeyAndOrderFront:nil];
+    [window makeFirstResponder:view];
+    content.raise();
+    content.activateWindow();
     return true;
 }
 
@@ -156,8 +138,8 @@ bool showClipboardMenuPanel(QWidget& content, QWidget& owner, const QRect& bound
                             std::function<void(std::optional<QPoint>)> pointerMoved)
 {
     if (QGuiApplication::platformName() != QLatin1String("cocoa")) return false;
-    auto* parent = nativeView(owner).window;
-    if (![parent isKindOfClass:ZiSnapClipboardPanel.class]) return false;
+    NSWindow* parent = nativeView(owner).window;
+    if (!parent) return false;
     auto* panel = showPanelView(content, bounds, false);
     // Qt Cocoa can suppress tracking events while the app is inactive. Track only this menu's view.
     auto* view = (ZiSnapClipboardMenuView*)panel.contentView;

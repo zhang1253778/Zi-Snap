@@ -39,4 +39,6 @@ private:
 };
 
 void configureBundlePluginPath();
+void configurePlatformApplication();
+void applyNativeWindowChrome(QWidget& window, bool darkTitleBar);
 QString deployedPlatformPlugin();

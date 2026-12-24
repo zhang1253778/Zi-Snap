@@ -28,7 +28,7 @@ CTest 使用 Qt 的离屏平台和合成截图，覆盖窗口吸附、高分屏�
 .conda/envs/zisnap/bin/cmake --build build/brand-icons --target generate
 ```
 
-在 Windows 上可使用常规 CMake 和 Qt 安装路径配置同一工具。`generate` 就地更新 33 份运行时 PNG 以及 `ZiSnap.ico`、`ZiSnap.icns`（macOS `.icns` 自动补充约 9% HIG 透明留白与柔和阴影），更新品牌时请将母版与派生资源一并提交。
+在 Windows 上可使用常规 CMake 和 Qt 安装路径配置同一工具。`generate` 就地更新 35 份运行时 PNG 以及 `ZiSnap.ico`、`ZiSnap.icns`（macOS `.icns` 自动补充约 9% HIG 透明留白与柔和阴影），更新品牌时请将母版与派生资源一并提交。
 
 ## 获取 GitHub Actions 构建
 

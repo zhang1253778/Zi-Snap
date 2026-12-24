@@ -52,6 +52,7 @@ public:
     bool apply(CapturePreferences preferences, Change change = Change::Preferences, int shortcutRow = -1);
 
 protected:
+    bool event(QEvent* event) override;
     bool eventFilter(QObject* watched, QEvent* event) override;
     void showEvent(QShowEvent* event) override;
 
@@ -131,6 +132,7 @@ private:
     QPushButton* resetSystemKeys_ = nullptr;
     QTabBar* appearanceTabs_;
     QList<std::function<void()>> refreshPreferences_;
+    QList<std::function<void()>> refreshVisualIcons_;
 #ifdef Q_OS_MACOS
     QList<QPushButton*> accessibilityPermissionButtons_;
 #endif

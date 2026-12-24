@@ -2,10 +2,12 @@
 
 #include "theme/snowair_icons.h"
 
+#include <QCoreApplication>
 #include <QPainter>
 #include <QPixmapCache>
 
 #include <initializer_list>
+#include <optional>
 
 static void initZiSnapBrandResources()
 {
@@ -15,6 +17,39 @@ static void initZiSnapBrandResources()
 namespace BrandIcons {
 namespace {
 
+struct IconCache
+{
+    std::optional<QIcon> app;
+    std::optional<QIcon> trayMacTemplate;
+    std::optional<QIcon> trayLight;
+    std::optional<QIcon> trayDark;
+    std::optional<QIcon> trayLightAccent;
+    std::optional<QIcon> trayDarkAccent;
+    bool cleanupRegistered = false;
+
+    void clear()
+    {
+        app.reset();
+        trayMacTemplate.reset();
+        trayLight.reset();
+        trayDark.reset();
+        trayLightAccent.reset();
+        trayDarkAccent.reset();
+        cleanupRegistered = false;
+    }
+};
+
+IconCache& cache()
+{
+    static IconCache instance;
+    return instance;
+}
+
+void cleanupIconCache()
+{
+    cache().clear();
+}
+
 void ensureResources()
 {
     static const bool initialized = [] {
@@ -22,6 +57,12 @@ void ensureResources()
         return true;
     }();
     (void)initialized;
+
+    auto& state = cache();
+    if (!state.cleanupRegistered && QCoreApplication::instance()) {
+        state.cleanupRegistered = true;
+        qAddPostRoutine(cleanupIconCache);
+    }
 }
 
 QIcon loadMultiSizeIcon(const QString& pattern, std::initializer_list<int> sizes)
@@ -34,15 +75,17 @@ QIcon loadMultiSizeIcon(const QString& pattern, std::initializer_list<int> sizes
     return icon;
 }
 
-constexpr std::initializer_list<int> kAppSizes = {16, 24, 32, 48, 64, 128, 256};
+constexpr std::initializer_list<int> kAppSizes = {16, 20, 24, 32, 40, 48, 64, 128, 256};
 constexpr std::initializer_list<int> kTraySizes = {16, 24, 32, 36, 44, 64};
 
 } // namespace
 
 QIcon appIcon()
 {
-    static const QIcon icon = loadMultiSizeIcon(QStringLiteral(":/zisnap/icons/app/icon-%1.png"), kAppSizes);
-    return icon;
+    ensureResources();
+    auto& slot = cache().app;
+    if (!slot) slot = loadMultiSizeIcon(QStringLiteral(":/zisnap/icons/app/icon-%1.png"), kAppSizes);
+    return *slot;
 }
 
 QPixmap appPixmap(int logicalSize, qreal dpr)
@@ -65,11 +108,11 @@ QPixmap appPixmap(int logicalSize, qreal dpr)
     return pixmap;
 }
 
-QIcon monochromeMark(int logicalSize, QColor color)
+QIcon monochromeMark(int logicalSize, QColor color, qreal dpr)
 {
     ensureResources();
     if (logicalSize <= 0) return {};
-    const qreal dpr = snowAirIconDpr();
+    if (dpr <= 0.0) dpr = snowAirIconDpr();
     const QString key = QStringLiteral("zb:mono:%1:%2:%3")
         .arg(logicalSize).arg(color.rgba()).arg(qRound(dpr * 100));
     QPixmap pixmap;
@@ -98,39 +141,48 @@ QIcon monochromeMark(int logicalSize, QColor color)
 
 QIcon trayMacTemplateIcon()
 {
-    static const QIcon icon = [] {
-        ensureResources();
+    ensureResources();
+    auto& slot = cache().trayMacTemplate;
+    if (!slot) {
         QIcon result;
         result.addFile(QStringLiteral(":/zisnap/icons/tray/ZiSnapTemplate.png"), QSize(22, 22));
         result.addFile(QStringLiteral(":/zisnap/icons/tray/tray-light-36.png"), QSize(36, 36));
         result.addFile(QStringLiteral(":/zisnap/icons/tray/ZiSnapTemplate@2x.png"), QSize(44, 44));
-        return result;
-    }();
-    return icon;
+        slot = std::move(result);
+    }
+    return *slot;
 }
 
 QIcon trayLightIcon()
 {
-    static const QIcon icon = loadMultiSizeIcon(QStringLiteral(":/zisnap/icons/tray/tray-light-%1.png"), kTraySizes);
-    return icon;
+    ensureResources();
+    auto& slot = cache().trayLight;
+    if (!slot) slot = loadMultiSizeIcon(QStringLiteral(":/zisnap/icons/tray/tray-light-%1.png"), kTraySizes);
+    return *slot;
 }
 
 QIcon trayDarkIcon()
 {
-    static const QIcon icon = loadMultiSizeIcon(QStringLiteral(":/zisnap/icons/tray/tray-dark-%1.png"), kTraySizes);
-    return icon;
+    ensureResources();
+    auto& slot = cache().trayDark;
+    if (!slot) slot = loadMultiSizeIcon(QStringLiteral(":/zisnap/icons/tray/tray-dark-%1.png"), kTraySizes);
+    return *slot;
 }
 
 QIcon trayLightAccentIcon()
 {
-    static const QIcon icon = loadMultiSizeIcon(QStringLiteral(":/zisnap/icons/tray/tray-light-accent-%1.png"), kTraySizes);
-    return icon;
+    ensureResources();
+    auto& slot = cache().trayLightAccent;
+    if (!slot) slot = loadMultiSizeIcon(QStringLiteral(":/zisnap/icons/tray/tray-light-accent-%1.png"), kTraySizes);
+    return *slot;
 }
 
 QIcon trayDarkAccentIcon()
 {
-    static const QIcon icon = loadMultiSizeIcon(QStringLiteral(":/zisnap/icons/tray/tray-dark-accent-%1.png"), kTraySizes);
-    return icon;
+    ensureResources();
+    auto& slot = cache().trayDarkAccent;
+    if (!slot) slot = loadMultiSizeIcon(QStringLiteral(":/zisnap/icons/tray/tray-dark-accent-%1.png"), kTraySizes);
+    return *slot;
 }
 
 } // namespace BrandIcons

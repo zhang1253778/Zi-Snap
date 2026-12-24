@@ -144,7 +144,11 @@ inline QFont snowAirIconFont(int size)
 {
     static const auto family = [] {
         const int id = QFontDatabase::addApplicationFont(QStringLiteral(":/snowair/SnowAirIcons.ttf"));
-        return QFontDatabase::applicationFontFamilies(id).value(0);
+        const QString loaded = QFontDatabase::applicationFontFamilies(id).value(0);
+        if (id < 0 || loaded.isEmpty()) {
+            qWarning("Zi-Snap: failed to load :/snowair/SnowAirIcons.ttf (font id=%d)", id);
+        }
+        return loaded;
     }();
     QFont font(family);
     font.setPixelSize(size);
@@ -155,6 +159,11 @@ inline qreal snowAirIconDpr()
 {
     const qreal appDpr = qApp ? qApp->devicePixelRatio() : 2.0;
     return qMax<qreal>(2.0, appDpr);
+}
+
+inline qreal snowAirIconDprForWindow(qreal windowDpr)
+{
+    return windowDpr > 0.0 ? qMax<qreal>(1.0, windowDpr) : snowAirIconDpr();
 }
 
 inline QIcon snowAirIcon(wchar_t glyph, int size, QColor color)

@@ -8,7 +8,7 @@ namespace BrandIcons {
 
 QIcon appIcon();
 QPixmap appPixmap(int logicalSize, qreal dpr = 0.0);
-QIcon monochromeMark(int logicalSize, QColor color);
+QIcon monochromeMark(int logicalSize, QColor color, qreal dpr = 0.0);
 
 QIcon trayMacTemplateIcon();
 QIcon trayLightIcon();

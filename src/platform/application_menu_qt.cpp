@@ -14,6 +14,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <dwmapi.h>
+#include <shobjidl.h>
 #include <cwchar>
 #endif
 
@@ -64,6 +66,69 @@ public:
 private:
     std::function<void()> onChange_;
 };
+
+class NativeWindowIcons final : public QObject
+{
+public:
+    explicit NativeWindowIcons(QWidget* parent)
+        : QObject(parent)
+    {
+    }
+
+    ~NativeWindowIcons() override
+    {
+        clear();
+    }
+
+    void replace(HICON smallIcon, HICON bigIcon)
+    {
+        if (smallIcon) {
+            if (small_) DestroyIcon(small_);
+            small_ = smallIcon;
+        }
+        if (bigIcon) {
+            if (big_) DestroyIcon(big_);
+            big_ = bigIcon;
+        }
+    }
+
+private:
+    void clear()
+    {
+        if (small_) {
+            DestroyIcon(small_);
+            small_ = nullptr;
+        }
+        if (big_) {
+            DestroyIcon(big_);
+            big_ = nullptr;
+        }
+    }
+
+    HICON small_ = nullptr;
+    HICON big_ = nullptr;
+};
+
+int systemMetricForDpi(int index, UINT dpi)
+{
+    using GetSystemMetricsForDpiFn = int (WINAPI*)(int, UINT);
+    static const auto fn = reinterpret_cast<GetSystemMetricsForDpiFn>(
+        GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetSystemMetricsForDpi"));
+    if (fn) return fn(index, dpi);
+    return GetSystemMetrics(index);
+}
+
+UINT windowDpi(HWND hwnd)
+{
+    using GetDpiForWindowFn = UINT (WINAPI*)(HWND);
+    static const auto fn = reinterpret_cast<GetDpiForWindowFn>(
+        GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow"));
+    if (fn && hwnd) {
+        const UINT dpi = fn(hwnd);
+        if (dpi > 0) return dpi;
+    }
+    return 96;
+}
 #endif
 
 } // namespace
@@ -159,6 +224,57 @@ void ApplicationMenu::bringWindowToFront(QWidget& window)
 }
 
 void configureBundlePluginPath() {}
+
+void configurePlatformApplication()
+{
+#ifdef Q_OS_WIN
+    SetCurrentProcessExplicitAppUserModelID(L"io.github.zhang1253778.zisnap");
+#endif
+}
+
+void applyNativeWindowChrome(QWidget& window, bool darkTitleBar)
+{
+#ifdef Q_OS_WIN
+    if (!window.testAttribute(Qt::WA_WState_Created)) return;
+    const HWND hwnd = reinterpret_cast<HWND>(window.winId());
+    if (!hwnd) return;
+
+    const BOOL dark = darkTitleBar ? TRUE : FALSE;
+    constexpr DWORD kImmersiveDarkMode = 20;
+    constexpr DWORD kImmersiveDarkModeLegacy = 19;
+    if (FAILED(DwmSetWindowAttribute(hwnd, kImmersiveDarkMode, &dark, sizeof(dark)))) {
+        DwmSetWindowAttribute(hwnd, kImmersiveDarkModeLegacy, &dark, sizeof(dark));
+    }
+
+    const HINSTANCE instance = GetModuleHandleW(nullptr);
+    constexpr WORD kAppIconResourceId = 101;
+    const UINT dpi = windowDpi(hwnd);
+    const int smallW = qMax(16, systemMetricForDpi(SM_CXSMICON, dpi));
+    const int smallH = qMax(16, systemMetricForDpi(SM_CYSMICON, dpi));
+    const int bigW = qMax(32, systemMetricForDpi(SM_CXICON, dpi));
+    const int bigH = qMax(32, systemMetricForDpi(SM_CYICON, dpi));
+    const auto loadSizedIcon = [instance](int width, int height) -> HICON {
+        return reinterpret_cast<HICON>(LoadImageW(
+            instance, MAKEINTRESOURCEW(kAppIconResourceId), IMAGE_ICON, width, height, LR_DEFAULTCOLOR));
+    };
+    HICON smallIcon = loadSizedIcon(smallW, smallH);
+    HICON bigIcon = loadSizedIcon(bigW, bigH);
+    if (smallIcon || bigIcon) {
+        auto* holder = window.findChild<NativeWindowIcons*>(
+            QStringLiteral("ziSnapNativeWindowIcons"), Qt::FindDirectChildrenOnly);
+        if (!holder) {
+            holder = new NativeWindowIcons(&window);
+            holder->setObjectName(QStringLiteral("ziSnapNativeWindowIcons"));
+        }
+        if (smallIcon) SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(smallIcon));
+        if (bigIcon) SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(bigIcon));
+        holder->replace(smallIcon, bigIcon);
+    }
+#else
+    Q_UNUSED(window);
+    Q_UNUSED(darkTitleBar);
+#endif
+}
 
 QString deployedPlatformPlugin()
 {

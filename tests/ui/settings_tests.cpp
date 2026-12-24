@@ -925,9 +925,11 @@ private slots:
 
     void loadsBrandIconsAcrossWindowTrayAndSettings()
     {
+        QCOMPARE(snowAirIconFont(17).family(), QStringLiteral("ZiSnapIcons"));
+
         const QIcon app = BrandIcons::appIcon();
         QList<QSize> appSizes;
-        for (const int size : {16, 24, 32, 48, 64, 128, 256}) {
+        for (const int size : {16, 20, 24, 32, 40, 48, 64, 128, 256}) {
             appSizes.append(QSize(size, size));
             const QImage image = app.pixmap(QSize(size, size), 1.0).toImage();
             QCOMPARE(image.size(), QSize(size, size));

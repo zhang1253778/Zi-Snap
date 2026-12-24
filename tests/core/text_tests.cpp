@@ -616,6 +616,45 @@ private slots:
         QCOMPARE(service.recognize(image, OcrEngine::Tesseract).engineName, QStringLiteral("Tesseract"));
         QCOMPARE(native.attempts, 1);
     }
+    void windowsEmptyOcrFallsBackToAvailablePpOcrAndTidiesCjkSpaces()
+    {
+        QCOMPARE(OcrService::tidyCjkSpaces(QStringLiteral("你 好 世 界")), QStringLiteral("你好世界"));
+        QCOMPARE(OcrService::tidyCjkSpaces(QStringLiteral("Hello World 123")), QStringLiteral("Hello World 123"));
+        QCOMPARE(OcrService::tidyCjkSpaces(QStringLiteral("中 文 Hello 世 界")), QStringLiteral("中文 Hello 世界"));
+
+        const QImage image(8, 8, QImage::Format_RGB32);
+        {
+            StubOcrBackend win(OcrEngine::Windows);
+            StubOcrBackend ppocr(OcrEngine::PpOcr);
+            StubOcrBackend tesseract(OcrEngine::Tesseract);
+            ppocr.result.text = QStringLiteral("中文识别成功");
+            tesseract.result.text = QStringLiteral("should not run");
+            const OcrService service(&win, &ppocr, &tesseract);
+
+            const auto result = service.recognize(image, OcrEngine::Automatic);
+            QCOMPARE(result.text, QStringLiteral("中文识别成功"));
+            QCOMPARE(result.engineName, OcrService::engineName(OcrEngine::PpOcr));
+            QVERIFY(result.error.isEmpty());
+            QCOMPARE(win.attempts, 1);
+            QCOMPARE(ppocr.attempts, 1);
+            QCOMPARE(tesseract.attempts, 0);
+        }
+        {
+            StubOcrBackend win(OcrEngine::Windows);
+            StubOcrBackend ppocr(OcrEngine::PpOcr);
+            StubOcrBackend tesseract(OcrEngine::Tesseract);
+            ppocr.available = false;
+            tesseract.result.text = QStringLiteral("should not run");
+            const OcrService service(&win, &ppocr, &tesseract);
+
+            const auto result = service.recognize(image, OcrEngine::Automatic);
+            QVERIFY(result.text.isEmpty() && result.error.isEmpty());
+            QCOMPARE(result.engineName, QStringLiteral("Windows OCR"));
+            QCOMPARE(win.attempts, 1);
+            QCOMPARE(ppocr.attempts, 0);
+            QCOMPARE(tesseract.attempts, 0);
+        }
+    }
     void probesTesseractLanguageData_data()
     {
         QTest::addColumn<QByteArray>("language");

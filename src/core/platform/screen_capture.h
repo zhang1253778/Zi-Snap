@@ -50,6 +50,7 @@ bool requestWindowElementAccess();
 void installExternalAppFocusTracker();
 void rememberForegroundAppBeforeCapture();
 void orderWindowsBelowRememberedApp(const QList<QWidget*>& ownWindows);
+void parkRegularWindowsForFocusHandoffOnMac(const QList<QWidget*>& ownWindows);
 void restoreForegroundAppAfterCapture(const QList<QWidget*>& ownWindows = {});
 void orderWindowsBackOnMac(const QList<QWidget*>& ownWindows);
 void restoreLastExternalAppOnMac(const QList<QWidget*>& ownWindows = {});

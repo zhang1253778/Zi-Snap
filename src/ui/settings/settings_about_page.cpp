@@ -38,9 +38,13 @@ void SettingsWindow::buildAbout()
 
     auto* logo = new QLabel;
     logo->setObjectName(QStringLiteral("brandMark"));
-    logo->setPixmap(BrandIcons::appPixmap(72));
     logo->setFixedHeight(76);
     logo->setAlignment(Qt::AlignCenter);
+    const auto refreshAboutLogo = [this, logo] {
+        logo->setPixmap(BrandIcons::appPixmap(72, snowAirIconDprForWindow(devicePixelRatioF())));
+    };
+    refreshVisualIcons_.append(refreshAboutLogo);
+    refreshAboutLogo();
     page->addWidget(logo);
 
     page->addSpacing(10);

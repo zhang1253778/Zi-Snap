@@ -27,8 +27,11 @@ struct RememberedForegroundApp
     NSRunningApplication* app = nil;
     NSRunningApplication* lastExternalApp = nil;
     id workspaceObserver = nil;
+    id resignActiveObserver = nil;
     uint64_t generation = 0;
     uint64_t externalFocusGeneration = 0;
+    uint64_t parkGeneration = 0;
+    QList<QPointer<QWidget>> parkedWindows;
 };
 
 RememberedForegroundApp& rememberedForegroundApp()
@@ -64,8 +67,10 @@ QList<QPointer<QWidget>> trackWidgets(const QList<QWidget*>& ownWindows)
 
 void orderOwnWindowsBack(const QList<QPointer<QWidget>>& ownWindows)
 {
+    const auto& parked = rememberedForegroundApp().parkedWindows;
     for (const QPointer<QWidget>& widget : ownWindows) {
         if (!widget || !widget->isVisible() || widget->isMinimized()) continue;
+        if (parked.contains(widget)) continue;
         if (!widget->testAttribute(Qt::WA_WState_Created)) continue;
         if (NSWindow* nsWindow = nativeWindow(*widget)) {
             // Cross-process relativeTo window numbers are ignored by macOS WindowServer;
@@ -73,6 +78,68 @@ void orderOwnWindowsBack(const QList<QPointer<QWidget>>& ownWindows)
             [nsWindow orderBack:nil];
         }
     }
+}
+
+void unparkOwnWindowsBack()
+{
+    auto& state = rememberedForegroundApp();
+    if (state.resignActiveObserver) {
+        [NSNotificationCenter.defaultCenter removeObserver:state.resignActiveObserver];
+        state.resignActiveObserver = nil;
+    }
+    ++state.parkGeneration;
+    auto parked = std::exchange(state.parkedWindows, {});
+    for (const QPointer<QWidget>& widget : parked) {
+        if (!widget || !widget->isVisible() || widget->isMinimized()) continue;
+        if (!widget->testAttribute(Qt::WA_WState_Created)) continue;
+        if (NSWindow* nsWindow = nativeWindow(*widget)) {
+            if (!nsWindow.isKeyWindow && !nsWindow.isMainWindow) {
+                [nsWindow orderBack:nil];
+            }
+        }
+    }
+}
+
+void parkOwnWindowsUntilResignActive(const QList<QPointer<QWidget>>& ownWindows)
+{
+    if (!NSApp || !NSApp.isActive || ownWindows.isEmpty()) return;
+    auto& state = rememberedForegroundApp();
+    if (state.resignActiveObserver) {
+        [NSNotificationCenter.defaultCenter removeObserver:state.resignActiveObserver];
+        state.resignActiveObserver = nil;
+    }
+    QList<QPointer<QWidget>> newlyParked;
+    for (const QPointer<QWidget>& widget : ownWindows) {
+        if (!widget || !widget->isVisible() || widget->isMinimized()) continue;
+        if (!widget->testAttribute(Qt::WA_WState_Created)) continue;
+        if (NSWindow* nsWindow = nativeWindow(*widget)) {
+            // Temporarily order out background regular windows while the active key tool window
+            // closes so AppKit cannot auto-promote them to the front during NSWindow -orderOut:.
+            // Once NSApp resigns active, unparkOwnWindowsBack() orders them back at the bottom.
+            [nsWindow orderOut:nil];
+            newlyParked.append(widget);
+        }
+    }
+    if (newlyParked.isEmpty()) return;
+    for (const auto& widget : newlyParked) {
+        if (!state.parkedWindows.contains(widget)) state.parkedWindows.append(widget);
+    }
+    const uint64_t expectedParkGeneration = ++state.parkGeneration;
+    state.resignActiveObserver = [NSNotificationCenter.defaultCenter
+        addObserverForName:NSApplicationDidResignActiveNotification
+                    object:NSApp
+                     queue:NSOperationQueue.mainQueue
+                usingBlock:^(NSNotification*) {
+                    if (rememberedForegroundApp().parkGeneration == expectedParkGeneration) {
+                        unparkOwnWindowsBack();
+                    }
+                }];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, static_cast<int64_t>(180 * NSEC_PER_MSEC)),
+                   dispatch_get_main_queue(), ^{
+        if (rememberedForegroundApp().parkGeneration == expectedParkGeneration) {
+            unparkOwnWindowsBack();
+        }
+    });
 }
 
 void activateRememberedApplication(NSRunningApplication* app)
@@ -306,6 +373,12 @@ void orderWindowsBelowRememberedApp(const QList<QWidget*>& ownWindows)
     orderOwnWindowsBack(trackWidgets(ownWindows));
 }
 
+void parkRegularWindowsForFocusHandoffOnMac(const QList<QWidget*>& ownWindows)
+{
+    if (QGuiApplication::platformName() != QLatin1String("cocoa")) return;
+    parkOwnWindowsUntilResignActive(trackWidgets(ownWindows));
+}
+
 void restoreForegroundAppAfterCapture(const QList<QWidget*>& ownWindows)
 {
     if (QGuiApplication::platformName() != QLatin1String("cocoa")) return;
@@ -314,6 +387,8 @@ void restoreForegroundAppAfterCapture(const QList<QWidget*>& ownWindows)
     const uint64_t expectedGeneration = state.generation;
     state.app = nil;
     if (!app || app.terminated) return;
+    const auto tracked = trackWidgets(ownWindows);
+    parkOwnWindowsUntilResignActive(tracked);
     restoreTargetApplication(app, ownWindows, expectedGeneration);
 }
 
@@ -341,6 +416,7 @@ void clearRememberedForegroundApp()
     auto& state = rememberedForegroundApp();
     ++state.generation;
     state.app = nil;
+    unparkOwnWindowsBack();
 }
 
 bool setWindowMouseThrough(QWidget& window, bool enabled)

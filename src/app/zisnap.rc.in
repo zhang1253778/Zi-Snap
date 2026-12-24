@@ -1,5 +1,6 @@
 #include <winver.h>
 
+#define IDI_ICON1 101
 IDI_ICON1 ICON "@ZISNAP_WIN_ICON@"
 
 VS_VERSION_INFO VERSIONINFO

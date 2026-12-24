@@ -30,6 +30,7 @@ private:
     bool eventFilter(QObject* watched, QEvent* event) override;
     bool hasOpenRegularWindow() const;
     void syncDockIconVisibility();
+    void syncRegularWindowChrome();
     void populateMenu(QMenu& menu);
     void runAction(ActionId id, bool fromUi = true);
     void showClipboard();

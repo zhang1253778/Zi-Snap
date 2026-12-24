@@ -1,5 +1,6 @@
 #include "ppocr_engine.h"
 
+#include "config/app_logger.h"
 #include "config/capture_preferences.h"
 #include "lw_infer.h"
 #include "model_manager.h"
@@ -171,6 +172,7 @@ bool ensureEngineLocked(RuntimeState& state, PpOcrVariant variant, QString* erro
     const OfflineModelDownloader::ScopedDllSearchDirectory dllSearch(runtimeDirectory());
     auto lib = std::make_unique<QLibrary>(libPath);
     if (!lib->load()) {
+        qCWarning(logText) << "Failed to load PP-OCRv6 runtime" << libPath << ":" << lib->errorString();
         if (error) *error = QStringLiteral("无法加载 PP-OCRv6 运行库：%1").arg(lib->errorString());
         return false;
     }
@@ -498,6 +500,33 @@ bool installSync(PpOcrVariant variant, const std::atomic<bool>& cancelled,
                 if (error && error->isEmpty()) *error = QStringLiteral("无法写入 PP-OCRv6 运行库。");
                 return false;
             }
+#ifdef Q_OS_WIN
+            // Copy optional bundled MSVC runtime companions (never ucrtbase / api-ms-win-*)
+            // so lw_ppocr_c.dll loads cleanly even on minimal Windows systems.
+            static const QStringList kCompanionDlls{
+                QStringLiteral("msvcp140.dll"),
+                QStringLiteral("msvcp140_1.dll"),
+                QStringLiteral("msvcp140_2.dll"),
+                QStringLiteral("msvcp140_atomic_wait.dll"),
+                QStringLiteral("msvcp140_codecvt_ids.dll"),
+                QStringLiteral("vcruntime140.dll"),
+                QStringLiteral("vcruntime140_1.dll"),
+            };
+            for (const auto& dllName : kCompanionDlls) {
+                const QString srcDll = OfflineModelDownloader::findFileRecursive(extractDir, dllName);
+                if (srcDll.isEmpty()) continue;
+                const QString dstDll = QDir(rDir).filePath(dllName);
+                const QString stagedDll = dstDll + QStringLiteral(".staging");
+                QFile::remove(stagedDll);
+                if (QFile::copy(srcDll, stagedDll)) {
+                    QString dllErr;
+                    if (!OfflineModelDownloader::replaceFileAtomically(stagedDll, dstDll, &dllErr)) {
+                        QFile::remove(stagedDll);
+                        qCWarning(logText) << "Failed to stage companion DLL" << dllName << ":" << dllErr;
+                    }
+                }
+            }
+#endif
         }
         QDir(tmpDir).removeRecursively();
         baseFraction = runtimeWeight;

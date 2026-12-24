@@ -24,6 +24,7 @@
 #include <QFutureWatcher>
 #include <QHideEvent>
 #include <QHBoxLayout>
+#include <QInputMethodEvent>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -292,9 +293,9 @@ ClipboardPopup::ClipboardPopup(ClipboardHistory& history, Actions actions)
     connect(settings, &QPushButton::clicked, this, [this, settings] { toggleQuickSettings(*settings); });
     connect(closeButton, &QPushButton::clicked, this, &ClipboardPopup::dismiss);
     const auto shortcut = [this](QKeySequence key, auto action) {
-        new QShortcut(key, this, action);
+        return new QShortcut(key, this, action);
     };
-    shortcut(QKeySequence(Qt::Key_Escape), [this] { dismiss(); });
+    escapeShortcut_ = shortcut(QKeySequence(Qt::Key_Escape), [this] { dismiss(); });
     shortcut(QKeySequence(Qt::CTRL | Qt::Key_P), [this] { togglePinned(); });
     shortcut(QKeySequence(Qt::CTRL | Qt::Key_D), [this] { toggleFavorite(); });
     for (int i = 0; i < 9; ++i) {
@@ -324,11 +325,13 @@ void ClipboardPopup::openAt(QPoint position)
     const QRect bounds(panelTopLeft_, size);
     const QSignalBlocker searchSignals(search_);
     search_->clear();
+    imeComposing_ = false;
+    if (escapeShortcut_) escapeShortcut_->setEnabled(true);
     refresh();
 #ifdef Q_OS_MACOS
     if (showClipboardPanel(*this, bounds, [this] { dismissFromOutside(); })) {
         applyTransparency(preferences.clipboardTransparency);
-        search_->setFocus();
+        search_->setFocus(Qt::ActiveWindowFocusReason);
         return;
     }
 #endif
@@ -398,7 +401,14 @@ bool ClipboardPopup::eventFilter(QObject* watched, QEvent* event)
             }
         }
     }
+    if (watched == search_ && event->type() == QEvent::InputMethod) {
+        const auto* im = static_cast<QInputMethodEvent*>(event);
+        imeComposing_ = !im->preeditString().isEmpty();
+        if (escapeShortcut_) escapeShortcut_->setEnabled(!imeComposing_);
+        return QFrame::eventFilter(watched, event);
+    }
     if (event->type() != QEvent::KeyPress) return QFrame::eventFilter(watched, event);
+    if (watched == search_ && imeComposing_) return QFrame::eventFilter(watched, event);
     const auto* key = static_cast<QKeyEvent*>(event);
     if (key->matches(QKeySequence::Copy) && (watched != search_ || !search_->hasSelectedText())) {
         restore(false);
@@ -422,6 +432,8 @@ bool ClipboardPopup::eventFilter(QObject* watched, QEvent* event)
 void ClipboardPopup::hideEvent(QHideEvent* event)
 {
     dragOffset_.reset();
+    imeComposing_ = false;
+    if (escapeShortcut_) escapeShortcut_->setEnabled(true);
     if (quickMenu_) quickMenu_->closeTree();
 #ifdef Q_OS_MACOS
     hideClipboardPanel(*this);

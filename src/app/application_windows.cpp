@@ -20,6 +20,7 @@ static bool isFloatingToolWindow(const QWidget* widget)
     if (!widget || !widget->isWindow()) return false;
     const auto name = widget->objectName();
     return name == QLatin1String("pinnedImage")
+        || name == QLatin1String("clipboardPopup")
         || name == QLatin1String("longCaptureControls")
         || name == QLatin1String("recordingControls");
 }
@@ -39,7 +40,8 @@ bool ZiSnapApplication::eventFilter(QObject* watched, QEvent* event)
         return false;
     }
 #endif
-    if (type != QEvent::Show && type != QEvent::Hide && type != QEvent::Close && type != QEvent::WindowActivate) {
+    if (type != QEvent::Show && type != QEvent::Hide && type != QEvent::Close && type != QEvent::WindowActivate
+        && type != QEvent::DevicePixelRatioChange && type != QEvent::ScreenChangeInternal) {
         return false;
     }
     auto* widget = qobject_cast<QWidget*>(watched);
@@ -63,6 +65,10 @@ bool ZiSnapApplication::eventFilter(QObject* watched, QEvent* event)
     }
 #endif
     if (!isRegularAppWindow(widget)) return false;
+    if (type == QEvent::DevicePixelRatioChange || type == QEvent::ScreenChangeInternal) {
+        applyNativeWindowChrome(*widget, themes_.effectiveScheme() == Qt::ColorScheme::Dark);
+        return false;
+    }
     if (type == QEvent::WindowActivate) {
 #ifdef Q_OS_MACOS
         if (suppressRegularActivation_ == 0 && !overlay_) {
@@ -73,6 +79,7 @@ bool ZiSnapApplication::eventFilter(QObject* watched, QEvent* event)
         return false;
     }
     if (type == QEvent::Show) {
+        applyNativeWindowChrome(*widget, themes_.effectiveScheme() == Qt::ColorScheme::Dark);
 #ifdef Q_OS_MACOS
         regularWindowOwnsFocus_ = true;
         clearRememberedForegroundApp();
@@ -88,6 +95,16 @@ bool ZiSnapApplication::eventFilter(QObject* watched, QEvent* event)
         dockSyncTimer_.start();
     }
     return false;
+}
+
+void ZiSnapApplication::syncRegularWindowChrome()
+{
+    const bool dark = themes_.effectiveScheme() == Qt::ColorScheme::Dark;
+    for (auto* top : QApplication::topLevelWidgets()) {
+        if (isRegularAppWindow(top) && top->testAttribute(Qt::WA_WState_Created)) {
+            applyNativeWindowChrome(*top, dark);
+        }
+    }
 }
 
 bool ZiSnapApplication::hasOpenRegularWindow() const
@@ -242,10 +259,10 @@ void ZiSnapApplication::finishOverlayMacFocus()
 {
     if (replacingOverlay_) return;
     beginSuppressRegularActivation();
-    orderWindowsBelowRememberedApp(visibleRegularWindows());
-    QTimer::singleShot(0, this, [this] {
-        restoreForegroundAppAfterCapture(visibleRegularWindows());
-    });
+    const auto regularWindows = visibleRegularWindows();
+    // Synchronously park background regular windows and hand activation back to the remembered app
+    // BEFORE QWidget::closeEvent orders out the overlay NSWindow, so AppKit never flashes Settings.
+    restoreForegroundAppAfterCapture(regularWindows);
 }
 
 void ZiSnapApplication::finishFloatingToolMacFocus()

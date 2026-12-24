@@ -102,6 +102,10 @@ void ZiSnapApplication::openRegionOverlay(QScreen& screen, ScreenCapture capture
     });
     if (nextTool) overlay->selectForTool(*nextTool);
     if (!initialRegion.isEmpty()) overlay->selectRegion(initialRegion);
+#ifdef Q_OS_MACOS
+    beginSuppressRegularActivation(650);
+    orderWindowsBelowRememberedApp(visibleRegularWindows());
+#endif
     overlay->show();
 #ifdef Q_OS_MACOS
     if (!nextTool) setScreenshotOverlayLevel(*overlay);
@@ -221,6 +225,10 @@ void ZiSnapApplication::showDemo()
         }
     }, {}, true);
     overlay_ = demo;
+#ifdef Q_OS_MACOS
+    beginSuppressRegularActivation(650);
+    orderWindowsBelowRememberedApp(visibleRegularWindows());
+#endif
     demo->show();
     demo->raise();
     demo->activateWindow();

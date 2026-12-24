@@ -59,8 +59,15 @@ void RegionOverlay::useTool(CaptureTool tool)
     canvas_->finishText();
     auto image = selectionImage();
     if (image.isNull()) return;
-    if (tool == CaptureTool::Pin) ExportService::recordPinnedCapture(image, preferences_, exportContext());
-    else if (tool == CaptureTool::Editor) ExportService::rememberSelection(exportContext());
+    if (tool == CaptureTool::Pin) {
+        ExportService::recordPinnedCapture(image, preferences_, exportContext());
+    } else if (tool == CaptureTool::Editor) {
+        ExportService::rememberSelection(exportContext());
+        // Open Editor before closing overlay so macOS does not bounce activation back to the previous app.
+        handler(tool, std::move(image), position);
+        close();
+        return;
+    }
     close();
     handler(tool, std::move(image), position);
 }

@@ -123,9 +123,13 @@ SettingsWindow::SettingsWindow(ThemeManager& themes, ClipboardHistory& clipboard
     brand->setSpacing(8);
     auto* mark = new QLabel;
     mark->setObjectName(QStringLiteral("brandMark"));
-    mark->setPixmap(BrandIcons::appPixmap(40));
     mark->setAlignment(Qt::AlignCenter);
     mark->setFixedSize(44, 44);
+    const auto refreshBrandMark = [this, mark] {
+        mark->setPixmap(BrandIcons::appPixmap(40, snowAirIconDprForWindow(devicePixelRatioF())));
+    };
+    refreshVisualIcons_.append(refreshBrandMark);
+    refreshBrandMark();
     brand->addWidget(mark);
     auto* brandText = new QVBoxLayout;
     brandText->setSpacing(1);
@@ -146,8 +150,8 @@ SettingsWindow::SettingsWindow(ThemeManager& themes, ClipboardHistory& clipboard
         const auto name = QString::fromUtf8(pageInfo[i].title);
         item->setAccessibleName(name);
         const wchar_t glyph = pageInfo[i].icon;
-        const auto refreshNavIcon = [&themes, item, glyph] {
-            const qreal dpr = snowAirIconDpr();
+        const auto refreshNavIcon = [this, &themes, item, glyph] {
+            const qreal dpr = snowAirIconDprForWindow(devicePixelRatioF());
             QPixmap pm(qRound(26 * dpr), qRound(18 * dpr));
             pm.setDevicePixelRatio(dpr);
             pm.fill(Qt::transparent);
@@ -157,7 +161,7 @@ SettingsWindow::SettingsWindow(ThemeManager& themes, ClipboardHistory& clipboard
                 ? themes.iconColor(ThemeManager::IconRole::Primary)
                 : themes.iconColor(ThemeManager::IconRole::Secondary);
             if (glyph == 0) {
-                const QPixmap markPm = BrandIcons::monochromeMark(16, col).pixmap(QSize(16, 16), dpr);
+                const QPixmap markPm = BrandIcons::monochromeMark(16, col, dpr).pixmap(QSize(16, 16), dpr);
                 p.setRenderHint(QPainter::SmoothPixmapTransform);
                 p.drawPixmap(QRect(1, 1, 16, 16), markPm);
             } else {
@@ -169,6 +173,7 @@ SettingsWindow::SettingsWindow(ThemeManager& themes, ClipboardHistory& clipboard
         };
         connect(&themes, &ThemeManager::themeChanged, item, refreshNavIcon);
         connect(item, &QPushButton::toggled, item, [refreshNavIcon](bool) { refreshNavIcon(); });
+        refreshVisualIcons_.append(refreshNavIcon);
         item->setText(name);
         item->setIconSize(QSize(26, 18));
         navigation->addWidget(item);
@@ -445,9 +450,19 @@ void SettingsWindow::selectTranslationSettings()
     static_cast<QScrollArea*>(featurePages_->widget(Recognition))->ensureWidgetVisible(translationSettingsAnchor_, 0, 8);
 }
 
+bool SettingsWindow::event(QEvent* event)
+{
+    const bool handled = QWidget::event(event);
+    if (event->type() == QEvent::DevicePixelRatioChange || event->type() == QEvent::ScreenChangeInternal) {
+        for (const auto& refresh : refreshVisualIcons_) refresh();
+    }
+    return handled;
+}
+
 void SettingsWindow::showEvent(QShowEvent* event)
 {
     QWidget::showEvent(event);
+    for (const auto& refresh : refreshVisualIcons_) refresh();
 #ifdef Q_OS_MACOS
     refreshAccessibilityPermission();
 #endif

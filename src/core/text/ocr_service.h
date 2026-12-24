@@ -31,8 +31,10 @@ class OcrService
 public:
     explicit OcrService(const OcrBackend* native);
     OcrService(const OcrBackend* native, const OcrBackend& tesseract);
+    OcrService(const OcrBackend* native, const OcrBackend* ppOcr, const OcrBackend* tesseract);
 
     static QString engineName(OcrEngine engine);
+    static QString tidyCjkSpaces(const QString& text);
     QList<OcrEngineStatus> engines() const;
     TextRecognition recognize(const QImage& image, OcrEngine preference) const;
     static QList<OcrTextBlock> paragraphs(const QList<OcrTextBlock>& lines);

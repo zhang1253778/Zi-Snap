@@ -11,6 +11,7 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QEnterEvent>
+#include <QInputMethodEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -418,6 +419,55 @@ private slots:
         menu = openItemMenu(0);
         trigger(*menu, QStringLiteral("取消置顶"));
         QCOMPARE(list->item(0)->text(), QStringLiteral("first"));
+    }
+
+    void quickClipboardSupportsChineseSearchAndImePreedit()
+    {
+        auto preferences = CapturePreferences::load();
+        preferences.clipboardAutoPaste = true;
+        QVERIFY(preferences.save());
+        ClipboardHistory history(temp_.filePath(QStringLiteral("quick-clipboard-chinese-ime")));
+        history.recordText(QStringLiteral("你好世界"));
+        history.recordText(QStringLiteral("截屏标注工具"));
+        history.recordText(QStringLiteral("alpha"));
+        std::optional<ClipboardPopup::CloseAction> closed;
+        ClipboardPopup popup(history, {.finished = [&](ClipboardPopup::CloseAction action, QString) { closed = action; }});
+        popup.openAt(QPoint(40, 40));
+        auto* search = popup.findChild<QLineEdit*>(QStringLiteral("clipboardQuickSearch"));
+        auto* list = popup.findChild<QListWidget*>(QStringLiteral("clipboardQuickList"));
+        QShortcut* escapeShortcut = nullptr;
+        for (auto* shortcut : popup.findChildren<QShortcut*>()) {
+            if (shortcut->key() == QKeySequence(Qt::Key_Escape)) escapeShortcut = shortcut;
+        }
+        QVERIFY(search && list && escapeShortcut);
+        QCOMPARE(list->count(), 3);
+        QCOMPARE(list->currentRow(), 0);
+        QVERIFY(escapeShortcut->isEnabled());
+
+        // Active IME preedit (e.g. typing Pinyin) must not trigger paste, list navigation, or Esc close.
+        QInputMethodEvent composing(QStringLiteral("nihao"), {});
+        QApplication::sendEvent(search, &composing);
+        QVERIFY(!escapeShortcut->isEnabled());
+        QTest::keyClick(search, Qt::Key_Down);
+        QCOMPARE(list->currentRow(), 0);
+        QTest::keyClick(search, Qt::Key_Return);
+        QVERIFY(popup.isVisible());
+        QVERIFY(!closed.has_value());
+
+        // Committing Chinese text clears preedit, filters Chinese entries, and re-enables shortcuts.
+        QInputMethodEvent commit;
+        commit.setCommitString(QStringLiteral("你好"));
+        QApplication::sendEvent(search, &commit);
+        QVERIFY(escapeShortcut->isEnabled());
+        QCOMPARE(search->text(), QStringLiteral("你好"));
+        QCOMPARE(list->count(), 1);
+        QCOMPARE(list->item(0)->text(), QStringLiteral("你好世界"));
+
+        // Pressing Enter after IME commit pastes the matched Chinese entry.
+        QTest::keyClick(search, Qt::Key_Return);
+        QCOMPARE(closed, std::optional(ClipboardPopup::CloseAction::Paste));
+        QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("你好世界"));
+        QVERIFY(!popup.isVisible());
     }
 };
 

@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <optional>
 
 const OcrBackend& tesseractOcrBackend();
 
@@ -347,6 +348,32 @@ OcrService::OcrService(const OcrBackend* native, const OcrBackend& tesseract)
 {
 }
 
+OcrService::OcrService(const OcrBackend* native, const OcrBackend* ppOcr, const OcrBackend* tesseract)
+    : backends_{native, ppOcr, tesseract}
+{
+}
+
+QString OcrService::tidyCjkSpaces(const QString& text)
+{
+    const auto isCjk = [](QChar ch) {
+        const char16_t u = ch.unicode();
+        return (u >= 0x2E80 && u <= 0x9FFF) || (u >= 0xAC00 && u <= 0xD7AF)
+            || (u >= 0xF900 && u <= 0xFAFF) || (u >= 0xFF00 && u <= 0xFFEF);
+    };
+    QString out;
+    out.reserve(text.size());
+    for (qsizetype i = 0; i < text.size(); ++i) {
+        const QChar ch = text.at(i);
+        if (ch == u' ' || ch == u'\u3000') {
+            const bool prevCjk = !out.isEmpty() && isCjk(out.back());
+            const bool nextCjk = (i + 1 < text.size()) && isCjk(text.at(i + 1));
+            if (prevCjk && nextCjk) continue;
+        }
+        out.append(ch);
+    }
+    return out;
+}
+
 QString OcrService::engineName(OcrEngine engine)
 {
     switch (engine) {
@@ -373,17 +400,31 @@ QList<OcrEngineStatus> OcrService::engines() const
 TextRecognition OcrService::recognize(const QImage& image, OcrEngine preference) const
 {
     QStringList errors;
+    std::optional<TextRecognition> emptyWindowsResult;
     for (const auto* backend : backends_) {
         if (!backend || (preference != OcrEngine::Automatic && backend->engine() != preference)) continue;
+        if (emptyWindowsResult) {
+            if (backend->engine() != OcrEngine::PpOcr || !backend->unavailableReason().isEmpty()) continue;
+        }
 
         const auto name = engineName(backend->engine());
         auto result = backend->recognize(image);
         if (result.error.isEmpty()) {
             result.engineName = name;
+            if (preference == OcrEngine::Automatic && backend->engine() == OcrEngine::Windows
+                && result.text.trimmed().isEmpty()) {
+                emptyWindowsResult = std::move(result);
+                continue;
+            }
+            if (emptyWindowsResult && result.text.trimmed().isEmpty()) {
+                return *emptyWindowsResult;
+            }
             return result;
         }
+        if (emptyWindowsResult) continue;
         errors.append(QStringLiteral("%1：%2").arg(name, result.error));
     }
+    if (emptyWindowsResult) return *emptyWindowsResult;
     if (errors.isEmpty()) return {.error = QStringLiteral("%1 在当前平台不可用。").arg(engineName(preference))};
     return {.error = errors.join(u'\n')};
 }

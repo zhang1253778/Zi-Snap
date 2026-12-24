@@ -52,14 +52,24 @@ void ZiSnapApplication::showClipboard()
                 if (!clipboardTarget_.restore || overlay_ || capturing_) return;
                 beginSuppressRegularActivation(650);
                 regularWindowOwnsFocus_ = false;
-                orderWindowsBackOnMac(visibleRegularWindows());
+                parkRegularWindowsForFocusHandoffOnMac(visibleRegularWindows());
                 clipboardTarget_.restore();
             },
 #endif
             .discardPasteTarget = [this] { clipboardTarget_ = {}; },
         });
     }
+#ifdef Q_OS_MACOS
+    beginSuppressRegularActivation(650);
+    regularWindowOwnsFocus_ = false;
+    orderWindowsBackOnMac(visibleRegularWindows());
+#endif
     clipboardPopup_->openAt(QCursor::pos());
+#ifdef Q_OS_MACOS
+    QTimer::singleShot(0, this, [this] {
+        if (!regularWindowOwnsFocus_ && !overlay_) orderWindowsBackOnMac(visibleRegularWindows());
+    });
+#endif
 }
 
 void ZiSnapApplication::cancelClipboardPaste()

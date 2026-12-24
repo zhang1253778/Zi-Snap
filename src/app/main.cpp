@@ -44,6 +44,7 @@ int checkRuntime(int argc, char* argv[])
 int main(int argc, char* argv[])
 {
     configureBundlePluginPath();
+    configurePlatformApplication();
     if (argc == 2 && std::string_view(argv[1]) == "--check-runtime") return checkRuntime(argc, argv);
 
     QApplication app(argc, argv);

@@ -5,6 +5,10 @@
 
 #include <atomic>
 #include <functional>
+#ifdef Q_OS_WIN
+#include <mutex>
+#include <string>
+#endif
 
 namespace OfflineModelDownloader {
 
@@ -37,6 +41,9 @@ public:
 
 private:
 #ifdef Q_OS_WIN
+    std::unique_lock<std::mutex> lock_;
+    std::wstring previousDirectory_;
+    bool changed_ = false;
     void* cookie_ = nullptr;
 #endif
 };

@@ -170,15 +170,32 @@ bool replaceFileAtomically(const QString& stagedPath, const QString& destPath, Q
     return SafeArchive::replaceFileAtomically(stagedPath, destPath, error);
 }
 
+#ifdef Q_OS_WIN
+namespace {
+std::mutex& dllSearchMutex()
+{
+    static std::mutex mutex;
+    return mutex;
+}
+} // namespace
+#endif
+
 ScopedDllSearchDirectory::ScopedDllSearchDirectory(const QString& directory)
 {
 #ifdef Q_OS_WIN
     if (!directory.isEmpty()) {
-        const auto wide = QDir::toNativeSeparators(directory).toStdWString();
-        cookie_ = AddDllDirectory(wide.c_str());
-        if (!cookie_) {
-            SetDllDirectoryW(wide.c_str());
+        lock_ = std::unique_lock<std::mutex>(dllSearchMutex());
+        const DWORD prevLen = GetDllDirectoryW(0, nullptr);
+        if (prevLen > 1) {
+            previousDirectory_.resize(prevLen);
+            const DWORD copied = GetDllDirectoryW(prevLen, previousDirectory_.data());
+            previousDirectory_.resize(copied);
         }
+        const auto wide = QDir::toNativeSeparators(directory).toStdWString();
+        // SetDllDirectoryW is honored by QLibrary::load() (LoadLibraryW); AddDllDirectory
+        // additionally covers LoadLibraryEx calls using LOAD_LIBRARY_SEARCH_USER_DIRS.
+        changed_ = SetDllDirectoryW(wide.c_str()) != FALSE;
+        cookie_ = AddDllDirectory(wide.c_str());
     }
 #else
     Q_UNUSED(directory);
@@ -191,8 +208,10 @@ ScopedDllSearchDirectory::~ScopedDllSearchDirectory()
     if (cookie_) {
         RemoveDllDirectory(cookie_);
         cookie_ = nullptr;
-    } else {
-        SetDllDirectoryW(nullptr);
+    }
+    if (changed_) {
+        SetDllDirectoryW(previousDirectory_.empty() ? nullptr : previousDirectory_.c_str());
+        changed_ = false;
     }
 #endif
 }

@@ -40,6 +40,7 @@ ZiSnapApplication::ZiSnapApplication(QApplication& app)
     dockSyncTimer_.setSingleShot(true);
     dockSyncTimer_.setInterval(0);
     connect(&dockSyncTimer_, &QTimer::timeout, this, &ZiSnapApplication::syncDockIconVisibility);
+    connect(&themes_, &ThemeManager::themeChanged, this, &ZiSnapApplication::syncRegularWindowChrome);
     app.installEventFilter(this);
     connect(&app, &QCoreApplication::aboutToQuit, this, &ZiSnapApplication::cleanupBeforeQuit);
 #ifdef Q_OS_MACOS
