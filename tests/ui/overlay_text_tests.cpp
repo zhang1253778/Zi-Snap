@@ -814,6 +814,7 @@ private slots:
         auto* chooseDir = window.findChild<QPushButton*>(QStringLiteral("choosePluginDirectory"));
         auto* openDir = window.findChild<QPushButton*>(QStringLiteral("openPluginDirectory"));
         auto* dirLabel = window.findChild<QLabel*>(QStringLiteral("pluginDirectoryLabel"));
+        auto* ocrEngine = window.findChild<QComboBox*>(QStringLiteral("ocrEngine"));
         auto* ppVariant = window.findChild<QComboBox*>(QStringLiteral("ppOcrVariant"));
         auto* ppAction = window.findChild<QPushButton*>(QStringLiteral("ppOcrActionButton"));
         auto* packCombo = window.findChild<QComboBox*>(QStringLiteral("offlineTranslationPack"));
@@ -821,8 +822,12 @@ private slots:
         QVERIFY(chooseDir && chooseDir->isVisible());
         QVERIFY(openDir && openDir->isVisible());
         QVERIFY(dirLabel && dirLabel->isVisible());
-        QVERIFY(ppVariant && ppVariant->isVisible() && ppVariant->count() == 2);
-        QVERIFY(ppAction && ppAction->isVisible());
+        QVERIFY(ocrEngine && ppVariant && ppAction);
+        QTRY_VERIFY(ocrEngine->isEnabled());
+        QVERIFY(!ppVariant->isVisible() && !ppAction->isVisible());
+        ocrEngine->setCurrentIndex(ocrEngine->findData(int(OcrEngine::PpOcr)));
+        QVERIFY(ppVariant->isVisible() && ppVariant->count() == 2);
+        QVERIFY(ppAction->isVisible());
         QVERIFY(packCombo && packCombo->isVisible() && packCombo->count() == 8);
         QVERIFY(packAction && packAction->isVisible());
 

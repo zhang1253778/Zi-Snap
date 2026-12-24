@@ -49,62 +49,83 @@ void SettingsWindow::buildOcrSettings(QVBoxLayout& page)
         dialog->open();
     });
 
-    ocrStatus_ = label({}, "keyValue");
+    auto* card = new QFrame;
+    card->setObjectName(QStringLiteral("ocrConfigCard"));
+    auto* cardLayout = new QVBoxLayout(card);
+    cardLayout->setContentsMargins(18, 16, 18, 16);
+    cardLayout->setSpacing(14);
+
+    const auto formField = [](const QString& title, QWidget* field) {
+        auto* box = new QWidget;
+        auto* column = new QVBoxLayout(box);
+        column->setContentsMargins(0, 0, 0, 0);
+        column->setSpacing(6);
+        auto* caption = new QLabel(title, box);
+        caption->setObjectName(QStringLiteral("ocrFieldLabel"));
+        caption->setBuddy(field);
+        field->setAccessibleName(title);
+        column->addWidget(caption);
+        column->addWidget(field);
+        return box;
+    };
+
     ocrEngine_ = new SettingsComboBox;
     ocrEngine_->setObjectName(QStringLiteral("ocrEngine"));
+    ocrEngine_->setMinimumHeight(34);
     ocrEngine_->setEnabled(false);
-    auto* options = new QGridLayout;
-    options->setHorizontalSpacing(10);
-    options->setColumnStretch(0, 1);
-    options->setColumnStretch(1, 1);
-    options->addWidget(featureField(QStringLiteral("首选 OCR 引擎"), ocrEngine_), 0, 0);
-    ocrStatus_->setWordWrap(true);
-    options->addWidget(featureField(QStringLiteral("OCR 后端"), ocrStatus_), 0, 1);
-    page.addLayout(options);
-    page.addSpacing(5);
-    auto* display = optionGrid(page);
-    option(*display, QStringLiteral("识别结果模式"), preferenceChoice("ocrResultMode", &CapturePreferences::ocrReflow,
-        {QStringLiteral("原位显示"), QStringLiteral("文本重排")}));
-    connect(&ocrEngines_, &QFutureWatcher<QList<OcrEngineStatus>>::finished, this, [this] {
-        const QSignalBlocker guard(ocrEngine_);
-        ocrEngine_->clear();
-        ocrEngine_->addItem(OcrService::engineName(OcrEngine::Automatic), int(OcrEngine::Automatic));
-        QStringList statuses;
-        QStringList unavailable;
-        for (const auto& status : ocrEngines_.result()) {
-            const auto name = OcrService::engineName(status.engine);
-            ocrEngine_->addItem(name, int(status.engine));
-            statuses.append(QStringLiteral("%1 %2").arg(name, status.available ? QStringLiteral("可用") : QStringLiteral("不可用")));
-            if (!status.available) unavailable.append(status.reason);
-        }
-        const int preference = int(preferences_.ocrEngine);
-        if (ocrEngine_->findData(preference) < 0) ocrEngine_->addItem(OcrService::engineName(preferences_.ocrEngine), preference);
-        ocrEngine_->setCurrentIndex(ocrEngine_->findData(preference));
-        ocrEngine_->setEnabled(true);
-        ocrStatus_->setText(statuses.join(QStringLiteral(" · ")));
-        ocrStatus_->setToolTip(unavailable.join(u'\n'));
-    });
-    connect(ocrEngine_, &QComboBox::currentIndexChanged, this, [this] {
-        auto next = preferences_;
-        next.ocrEngine = OcrEngine(ocrEngine_->currentData().toInt());
-        apply(next);
-    });
 
-    page.addSpacing(8);
-    auto* ppCard = new QFrame;
-    ppCard->setObjectName(QStringLiteral("settingsOption"));
-    auto* ppLayout = new QVBoxLayout(ppCard);
-    ppLayout->setContentsMargins(16, 14, 16, 14);
+    auto* resultMode = preferenceChoice("ocrResultMode", &CapturePreferences::ocrReflow,
+        {QStringLiteral("原位显示"), QStringLiteral("文本重排")});
+    resultMode->setMinimumHeight(34);
+
+    auto* baseGrid = new QGridLayout;
+    baseGrid->setContentsMargins(0, 0, 0, 0);
+    baseGrid->setHorizontalSpacing(12);
+    baseGrid->setColumnStretch(0, 1);
+    baseGrid->setColumnStretch(1, 1);
+    baseGrid->addWidget(formField(QStringLiteral("首选 OCR 引擎"), ocrEngine_), 0, 0);
+    baseGrid->addWidget(formField(QStringLiteral("识别结果模式"), resultMode), 0, 1);
+    cardLayout->addLayout(baseGrid);
+
+    auto* divider = new QFrame(card);
+    divider->setObjectName(QStringLiteral("settingsDivider"));
+    divider->setFixedHeight(1);
+    cardLayout->addWidget(divider);
+
+    auto* summaryPanel = new QWidget(card);
+    summaryPanel->setObjectName(QStringLiteral("ocrSummaryPanel"));
+    auto* summaryRow = new QHBoxLayout(summaryPanel);
+    summaryRow->setContentsMargins(0, 0, 0, 0);
+    summaryRow->setSpacing(10);
+    ocrStatus_ = new QLabel(QStringLiteral("正在检测本地 OCR 引擎…"), summaryPanel);
+    ocrStatus_->setObjectName(QStringLiteral("ocrStatus"));
+    ocrStatus_->setAccessibleName(QStringLiteral("OCR 后端"));
+    ocrStatus_->setWordWrap(true);
+    summaryRow->addWidget(ocrStatus_, 1);
+    auto* jumpToPpOcr = new QPushButton(QStringLiteral("管理 PP-OCRv6 增强模型 →"), summaryPanel);
+    jumpToPpOcr->setObjectName(QStringLiteral("ocrJumpToPpOcr"));
+    jumpToPpOcr->setProperty("buttonVariant", QStringLiteral("ghost"));
+    jumpToPpOcr->setCursor(Qt::PointingHandCursor);
+    jumpToPpOcr->setMinimumHeight(26);
+    summaryRow->addWidget(jumpToPpOcr, 0, Qt::AlignVCenter);
+    cardLayout->addWidget(summaryPanel);
+
+    auto* ppPanel = new QWidget(card);
+    ppPanel->setObjectName(QStringLiteral("ppOcrPanel"));
+    auto* ppLayout = new QVBoxLayout(ppPanel);
+    ppLayout->setContentsMargins(0, 0, 0, 0);
     ppLayout->setSpacing(8);
 
     auto* ppTop = new QHBoxLayout;
+    ppTop->setContentsMargins(0, 0, 0, 0);
     ppTop->setSpacing(10);
-    ppTop->addWidget(label(QStringLiteral("离线文字识别"), "featureFieldLabel"));
+    ppTop->addWidget(label(QStringLiteral("模型档位"), "featureFieldLabel"));
     auto* ppVariant = new SettingsComboBox;
     ppVariant->setObjectName(QStringLiteral("ppOcrVariant"));
-    ppVariant->setMinimumWidth(116);
+    ppVariant->setMinimumWidth(144);
+    ppVariant->setMinimumHeight(32);
     for (const auto& info : PpOcrEngine::variants()) {
-        ppVariant->addItem(info.name, int(info.variant));
+        ppVariant->addItem(QStringLiteral("%1（%2）").arg(info.name, info.sizeHint), int(info.variant));
     }
     ppTop->addWidget(ppVariant);
     auto* ppStatus = label({}, "secondary");
@@ -118,9 +139,8 @@ void SettingsWindow::buildOcrSettings(QVBoxLayout& page)
     ppTop->addWidget(ppAction);
     ppLayout->addLayout(ppTop);
 
-    auto* ppDesc = label(
-        QStringLiteral("采用 PP-OCRv6 离线文字识别方案，轻量约 7MB，速度最快；标准约 31MB，支持更多语言、识别更准。下载后可在上方「首选 OCR 引擎」选择使用。"),
-        "secondary");
+    auto* ppDesc = label({}, "secondary");
+    ppDesc->setObjectName(QStringLiteral("ppOcrDescription"));
     ppDesc->setWordWrap(true);
     ppLayout->addWidget(ppDesc);
 
@@ -139,11 +159,102 @@ void SettingsWindow::buildOcrSettings(QVBoxLayout& page)
     ppProgressLayout->addWidget(ppStage);
     ppProgressRow->hide();
     ppLayout->addWidget(ppProgressRow);
-    page.addWidget(ppCard);
+    ppPanel->hide();
+    cardLayout->addWidget(ppPanel);
+
+    page.addWidget(card);
     page.addSpacing(8);
 
     const auto ppBusy = std::make_shared<bool>(false);
-    const auto refreshPpCard = [ppVariant, ppStatus, ppAction, ppProgressRow, ppBusy] {
+    const auto engineStatuses = std::make_shared<QList<OcrEngineStatus>>();
+
+    const auto setTone = [](QLabel* target, const QString& tone) {
+        if (target->property("statusTone").toString() == tone) return;
+        target->setProperty("statusTone", tone);
+        target->style()->unpolish(target);
+        target->style()->polish(target);
+    };
+
+    const auto refreshOcrContext = [this, summaryPanel, ppPanel, jumpToPpOcr, ppVariant, ppStatus, ppDesc, ppAction,
+                                    ppProgressRow, ppBusy, engineStatuses, setTone] {
+        const auto currentEngine = preferences_.ocrEngine;
+        const bool showPp = currentEngine == OcrEngine::PpOcr || *ppBusy;
+        summaryPanel->setVisible(!showPp);
+        ppPanel->setVisible(showPp);
+
+        const auto findStatus = [&](OcrEngine engine) -> const OcrEngineStatus* {
+            for (const auto& s : *engineStatuses) {
+                if (s.engine == engine) return &s;
+            }
+            return nullptr;
+        };
+
+        if (!showPp) {
+            QStringList unavailableReasons;
+            for (const auto& s : *engineStatuses) {
+                if (!s.available && !s.reason.isEmpty()) unavailableReasons.append(s.reason);
+            }
+            ocrStatus_->setToolTip(unavailableReasons.join(u'\n'));
+
+            if (engineStatuses->isEmpty()) {
+                ocrStatus_->setText(QStringLiteral("正在检测本地 OCR 引擎…"));
+                setTone(ocrStatus_, {});
+                jumpToPpOcr->setVisible(false);
+            } else if (currentEngine == OcrEngine::Automatic) {
+                const OcrEngineStatus* firstAvailable = nullptr;
+                QStringList chain;
+                for (const auto& s : *engineStatuses) {
+                    chain.append(OcrService::engineName(s.engine));
+                    if (!firstAvailable && s.available) firstAvailable = &s;
+                }
+                if (firstAvailable) {
+                    ocrStatus_->setText(QStringLiteral("当前优先使用：%1 · 按 %2 顺序自动回退")
+                                            .arg(OcrService::engineName(firstAvailable->engine),
+                                                 chain.join(QStringLiteral(" → "))));
+                    setTone(ocrStatus_, QStringLiteral("ok"));
+                } else {
+                    ocrStatus_->setText(QStringLiteral("暂无可用本地 OCR 引擎，可安装 PP-OCRv6 离线增强模型"));
+                    setTone(ocrStatus_, QStringLiteral("error"));
+                }
+                const bool ppReady = PpOcrEngine::isAnyInstalled();
+                jumpToPpOcr->setText(ppReady ? QStringLiteral("管理 PP-OCRv6 模型 →")
+                                             : QStringLiteral("可选安装 PP-OCRv6 增强模型 →"));
+                jumpToPpOcr->setVisible(PpOcrEngine::isPlatformSupported());
+            } else if (currentEngine == OcrEngine::Vision || currentEngine == OcrEngine::Windows) {
+                const auto* nativeStatus = findStatus(currentEngine);
+                const QString name = OcrService::engineName(currentEngine);
+                if (nativeStatus && nativeStatus->available) {
+                    ocrStatus_->setText(QStringLiteral("%1 已就绪 · 系统原生离线框架，免下载，支持逐词定位").arg(name));
+                    setTone(ocrStatus_, QStringLiteral("ok"));
+                } else {
+                    const QString reason = nativeStatus && !nativeStatus->reason.isEmpty()
+                        ? nativeStatus->reason : QStringLiteral("当前环境不可用");
+                    ocrStatus_->setText(QStringLiteral("%1 不可用 · %2").arg(name, reason));
+                    setTone(ocrStatus_, QStringLiteral("error"));
+                }
+                const bool ppReady = PpOcrEngine::isAnyInstalled();
+                jumpToPpOcr->setText(ppReady ? QStringLiteral("管理 PP-OCRv6 模型 →")
+                                             : QStringLiteral("管理 PP-OCRv6 增强模型 →"));
+                jumpToPpOcr->setVisible(PpOcrEngine::isPlatformSupported());
+            } else {
+                const auto* tessStatus = findStatus(OcrEngine::Tesseract);
+                if (tessStatus && tessStatus->available) {
+                    const auto langs = ModelManager::installedTesseractLanguages();
+                    const QString langInfo = langs.isEmpty()
+                        ? QStringLiteral("使用系统语言包")
+                        : QStringLiteral("已检测到 %1 个本地语言包").arg(langs.size());
+                    ocrStatus_->setText(QStringLiteral("Tesseract 已就绪 · %1（仅支持文本重排模式）").arg(langInfo));
+                    setTone(ocrStatus_, QStringLiteral("ok"));
+                } else {
+                    const QString reason = tessStatus && !tessStatus->reason.isEmpty()
+                        ? tessStatus->reason : QStringLiteral("未检测到 Tesseract");
+                    ocrStatus_->setText(QStringLiteral("Tesseract 不可用 · %1（仅支持文本重排）").arg(reason));
+                    setTone(ocrStatus_, QStringLiteral("error"));
+                }
+                jumpToPpOcr->setVisible(false);
+            }
+        }
+
         const auto variant = PpOcrEngine::clampVariant(ppVariant->currentData().toInt());
         const auto& info = PpOcrEngine::variants().at(int(variant));
         const bool supported = PpOcrEngine::isPlatformSupported();
@@ -154,47 +265,106 @@ void SettingsWindow::buildOcrSettings(QVBoxLayout& page)
         ppProgressRow->setVisible(busy);
         if (!supported) {
             ppStatus->setText(QStringLiteral("当前架构暂不支持"));
-            ppStatus->setProperty("statusTone", QStringLiteral("error"));
+            setTone(ppStatus, QStringLiteral("error"));
             ppAction->setText(QStringLiteral("不可用"));
             ppAction->setProperty("buttonVariant", QStringLiteral("outline"));
             ppAction->setEnabled(false);
         } else if (busy) {
             ppStatus->setText(QStringLiteral("正在下载…"));
-            ppStatus->setProperty("statusTone", QString{});
+            setTone(ppStatus, {});
             ppAction->setText(QStringLiteral("取消"));
             ppAction->setProperty("buttonVariant", QStringLiteral("outline"));
             ppAction->setEnabled(true);
         } else if (installed) {
             ppStatus->setText(QStringLiteral("已安装 · %1").arg(info.sizeHint));
-            ppStatus->setProperty("statusTone", QStringLiteral("ok"));
+            setTone(ppStatus, QStringLiteral("ok"));
             ppAction->setText(QStringLiteral("卸载"));
             ppAction->setProperty("buttonVariant", QStringLiteral("outline"));
             ppAction->setEnabled(true);
         } else {
-            ppStatus->setText(QStringLiteral("%1 · 未下载").arg(info.sizeHint));
-            ppStatus->setProperty("statusTone", QString{});
+            ppStatus->setText(QStringLiteral("未下载 · 需下载后生效"));
+            setTone(ppStatus, QStringLiteral("error"));
             ppAction->setText(QStringLiteral("下载"));
             ppAction->setProperty("buttonVariant", QStringLiteral("primary"));
             ppAction->setEnabled(true);
         }
-        ppStatus->style()->unpolish(ppStatus);
-        ppStatus->style()->polish(ppStatus);
         ppAction->style()->unpolish(ppAction);
         ppAction->style()->polish(ppAction);
+
+        const QString variantDesc = variant == PpOcrVariant::Small
+            ? QStringLiteral("精度更高，支持更多语言与复杂排版")
+            : QStringLiteral("速度最快，适合日常中英文快速识别");
+        const QString readyHint = installed
+            ? QStringLiteral("已就绪，截图按 W 即可直接使用。")
+            : QStringLiteral("下载完成后将直接生效，无需再次切换。");
+        ppDesc->setText(QStringLiteral("PP-OCRv6 本地离线增强模型：%1。%2").arg(variantDesc, readyHint));
     };
 
-    refreshPreferences_.append([this, ppVariant, refreshPpCard] {
+    connect(&ocrEngines_, &QFutureWatcher<QList<OcrEngineStatus>>::finished, this, [this, engineStatuses, refreshOcrContext] {
+        *engineStatuses = ocrEngines_.result();
+        const QSignalBlocker guard(ocrEngine_);
+        ocrEngine_->clear();
+
+        QString autoLabel = OcrService::engineName(OcrEngine::Automatic);
+        for (const auto& status : *engineStatuses) {
+            if (status.available) {
+                autoLabel = QStringLiteral("自动（优先 %1）").arg(OcrService::engineName(status.engine));
+                break;
+            }
+        }
+        ocrEngine_->addItem(autoLabel, int(OcrEngine::Automatic));
+
+        for (const auto& status : *engineStatuses) {
+            const auto name = OcrService::engineName(status.engine);
+            QString itemLabel = name;
+            if (status.engine == OcrEngine::Vision || status.engine == OcrEngine::Windows) {
+                itemLabel = status.available
+                    ? QStringLiteral("%1 · 系统自带").arg(name)
+                    : QStringLiteral("%1 · 不可用").arg(name);
+            } else if (status.engine == OcrEngine::PpOcr) {
+                itemLabel = status.available
+                    ? QStringLiteral("%1 · 已安装").arg(name)
+                    : QStringLiteral("%1 · 未下载").arg(name);
+            } else if (status.engine == OcrEngine::Tesseract) {
+                itemLabel = status.available
+                    ? QStringLiteral("%1 · 可用").arg(name)
+                    : QStringLiteral("%1 · 未安装").arg(name);
+            }
+            ocrEngine_->addItem(itemLabel, int(status.engine));
+        }
+        const int preference = int(preferences_.ocrEngine);
+        if (ocrEngine_->findData(preference) < 0) {
+            ocrEngine_->addItem(OcrService::engineName(preferences_.ocrEngine), preference);
+        }
+        ocrEngine_->setCurrentIndex(ocrEngine_->findData(preference));
+        ocrEngine_->setEnabled(true);
+        refreshOcrContext();
+    });
+
+    connect(ocrEngine_, &QComboBox::currentIndexChanged, this, [this, refreshOcrContext] {
+        auto next = preferences_;
+        next.ocrEngine = OcrEngine(ocrEngine_->currentData().toInt());
+        apply(next);
+        refreshOcrContext();
+    });
+
+    connect(jumpToPpOcr, &QPushButton::clicked, this, [this] {
+        const int idx = ocrEngine_->findData(int(OcrEngine::PpOcr));
+        if (idx >= 0) ocrEngine_->setCurrentIndex(idx);
+    });
+
+    refreshPreferences_.append([this, ppVariant, refreshOcrContext] {
         const QSignalBlocker guard(ppVariant);
         ppVariant->setCurrentIndex(qMax(0, ppVariant->findData(preferences_.ppOcrVariant)));
-        refreshPpCard();
+        refreshOcrContext();
     });
-    connect(ppVariant, &QComboBox::currentIndexChanged, this, [this, ppVariant, refreshPpCard] {
+    connect(ppVariant, &QComboBox::currentIndexChanged, this, [this, ppVariant, refreshOcrContext] {
         auto next = preferences_;
         next.ppOcrVariant = ppVariant->currentData().toInt();
         apply(next);
-        refreshPpCard();
+        refreshOcrContext();
     });
-    connect(ppAction, &QPushButton::clicked, this, [this, ppVariant, ppBar, ppStage, ppBusy, refreshPpCard] {
+    connect(ppAction, &QPushButton::clicked, this, [this, ppVariant, ppBar, ppStage, ppBusy, refreshOcrContext] {
         if (*ppBusy) {
             if (ppOcrCancel_) ppOcrCancel_->store(true);
             return;
@@ -202,7 +372,7 @@ void SettingsWindow::buildOcrSettings(QVBoxLayout& page)
         const auto variant = PpOcrEngine::clampVariant(ppVariant->currentData().toInt());
         if (PpOcrEngine::isInstalled(variant)) {
             const bool removed = PpOcrEngine::uninstall(variant);
-            refreshPpCard();
+            refreshOcrContext();
             refreshOcrEngines();
             showMessage(removed
                 ? QStringLiteral("已卸载 PP-OCRv6（%1）模型。").arg(PpOcrEngine::variantLabel(variant))
@@ -218,17 +388,17 @@ void SettingsWindow::buildOcrSettings(QVBoxLayout& page)
         const QPointer<QLabel> stageGuard(ppStage);
         ppBar->setValue(0);
         ppStage->setText(QStringLiteral("准备下载 PP-OCRv6…"));
-        refreshPpCard();
+        refreshOcrContext();
 
         ppOcrWatcher_.disconnect(this);
         connect(&ppOcrWatcher_, &QFutureWatcher<std::pair<bool, QString>>::finished, this,
-            [this, variant, ppBusy, refreshPpCard] {
+            [this, variant, ppBusy, refreshOcrContext] {
                 const auto [ok, error] = ppOcrWatcher_.result();
                 *ppBusy = false;
-                refreshPpCard();
+                refreshOcrContext();
                 refreshOcrEngines();
                 if (ok) {
-                    showMessage(QStringLiteral("PP-OCRv6（%1）已安装，可在上方「首选 OCR 引擎」切换使用。")
+                    showMessage(QStringLiteral("PP-OCRv6（%1）已安装，可直接使用。")
                                     .arg(PpOcrEngine::variantLabel(variant)));
                 } else if (!error.isEmpty()) {
                     showMessage(error);
@@ -255,11 +425,11 @@ void SettingsWindow::buildOcrSettings(QVBoxLayout& page)
         }));
     });
     const auto prevRefresh = refreshOfflineModelCards_;
-    refreshOfflineModelCards_ = [prevRefresh, refreshPpCard] {
+    refreshOfflineModelCards_ = [prevRefresh, refreshOcrContext] {
         if (prevRefresh) prevRefresh();
-        refreshPpCard();
+        refreshOcrContext();
     };
-    refreshPpCard();
+    refreshOcrContext();
 }
 
 void SettingsWindow::buildOfflineModelStorage(QVBoxLayout& page)

@@ -307,13 +307,16 @@ QString buildSettingsQss()
         #settingsWindow QPushButton#toolbarThemeChoice:hover { background: {{outlineHover}}; }
         #settingsWindow QPushButton#toolbarThemeChoice:checked { border: 1px solid {{accent}}; }
         #settingsWindow QFrame#settingsDivider { background: {{border}}; }
+        #settingsWindow QFrame#ocrConfigCard,
         #settingsWindow QFrame#translationConfigCard {
             border: 1px solid {{border}}; border-radius: 14px; background: {{card}};
         }
+        #settingsWindow QLabel#ocrFieldLabel,
         #settingsWindow QLabel#translationFieldLabel,
         #settingsWindow QLabel#openAiAdvancedSummary { color: {{secondary}}; font-size: 12px; }
         #settingsWindow QLabel#openAiTemperatureValue { color: {{foreground}}; font-size: 12px; }
-        #settingsWindow QPushButton#openAiAdvancedToggle { padding: 2px 8px; font-size: 12px; }
+        #settingsWindow QPushButton#openAiAdvancedToggle,
+        #settingsWindow QPushButton#ocrJumpToPpOcr { padding: 2px 8px; font-size: 12px; }
         #settingsWindow QFrame#translationConfigCard QLineEdit,
         #settingsWindow QFrame#translationConfigCard QPlainTextEdit {
             background: {{surface}}; color: {{foreground}}; border: 1px solid {{border}};
@@ -323,6 +326,7 @@ QString buildSettingsQss()
         #settingsWindow QFrame#translationConfigCard QPlainTextEdit:focus {
             border-color: {{secondary}}; background: {{card}};
         }
+        #settingsWindow QLabel#ocrStatus,
         #settingsWindow QLabel#translationStatus { color: {{secondary}}; font-size: 12px; }
         #settingsWindow QLabel[statusTone="ok"] { color: {{successFg}}; }
         #settingsWindow QLabel[statusTone="error"] { color: {{warning}}; }

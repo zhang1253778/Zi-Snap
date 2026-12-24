@@ -459,14 +459,32 @@ private slots:
         settings.show();
         settings.selectTranslationSettings();
         auto* choice = settings.findChild<QComboBox*>(QStringLiteral("ocrEngine"));
+        auto* status = settings.findChild<QLabel*>(QStringLiteral("ocrStatus"));
+        auto* ppPanel = settings.findChild<QWidget*>(QStringLiteral("ppOcrPanel"));
+        auto* jumpPp = settings.findChild<QPushButton*>(QStringLiteral("ocrJumpToPpOcr"));
+        QVERIFY(choice && status && ppPanel && jumpPp);
         QTRY_VERIFY(choice->isEnabled());
         QCOMPARE(choice->currentData().toInt(), int(OcrEngine::Automatic));
-        const auto values = settings.findChildren<QLabel*>(QStringLiteral("keyValue"));
-        QVERIFY(std::ranges::any_of(values, [](const QLabel* label) {
-            return label->accessibleName() == QStringLiteral("OCR 后端") && label->text().contains(QStringLiteral("Tesseract"));
-        }));
+        QCOMPARE(status->accessibleName(), QStringLiteral("OCR 后端"));
+        QVERIFY(status->isVisible());
+        QVERIFY(status->text().contains(QStringLiteral("Tesseract")));
+        QVERIFY(!ppPanel->isVisible());
+
+        // Switching to PP-OCRv6 (via shortcut button or dropdown) reveals the model panel in-place.
+        if (jumpPp->isVisible()) {
+            jumpPp->click();
+        } else {
+            choice->setCurrentIndex(choice->findData(int(OcrEngine::PpOcr)));
+        }
+        QCOMPARE(CapturePreferences::load().ocrEngine, OcrEngine::PpOcr);
+        QVERIFY(ppPanel->isVisible());
+        QVERIFY(!status->isVisible());
+
         choice->setCurrentIndex(choice->findData(int(OcrEngine::Tesseract)));
         QCOMPARE(CapturePreferences::load().ocrEngine, OcrEngine::Tesseract);
+        QVERIFY(!ppPanel->isVisible());
+        QVERIFY(status->isVisible());
+        QVERIFY(status->text().contains(QStringLiteral("Tesseract")));
     }
 
     void appliesFileOutputSettingsToTheScreenshotSaveDialog()
