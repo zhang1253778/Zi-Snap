@@ -2,11 +2,42 @@ name: Build and test Zi-Snap
 
 on:
   push:
-    branches: [main]
     tags: ['v*']
   pull_request:
     branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+      - 'LICENSE'
+      - 'NOTICE'
+      - '.editorconfig'
+      - '.clang-format'
   workflow_dispatch:
+    inputs:
+      platform:
+        description: 'Target platform(s) to build'
+        type: choice
+        default: windows
+        options:
+          - windows
+          - all
+          - macos
+      run_sanitizers:
+        description: 'Run macOS ASan + UBSan check'
+        type: boolean
+        default: false
+      package_artifacts:
+        description: 'Build and upload installer/zip/dmg packages'
+        type: boolean
+        default: true
+      release_tag:
+        description: 'Optional v* tag to create or overwrite in GitHub Release (e.g. v0.1.0)'
+        type: string
+        default: ''
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' && (github.event_name != 'workflow_dispatch' || inputs.release_tag == '') }}
 
 permissions:
   contents: read
@@ -14,6 +45,9 @@ permissions:
 jobs:
   sanitizers:
     name: macOS ASan + UBSan
+    # Disabled by default to conserve macOS runner minutes; enable via workflow_dispatch
+    # (or restore tag/PR triggers once ready to build macOS releases in CI).
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_sanitizers }}
     runs-on: macos-15
     timeout-minutes: 30
     env:
@@ -22,86 +56,69 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: jurplel/install-qt-action@v4
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
         with:
           version: '6.8.3'
           arch: clang_64
-      - run: cmake --preset macos-release -DCMAKE_BUILD_TYPE=Debug -DZISNAP_ENABLE_SANITIZERS=ON -DZISNAP_DEPLOY_RUNTIME=OFF
-      - run: cmake --build --preset macos-release --parallel 4
-      - run: ctest --preset macos-release --output-on-failure
+          cache: 'true'
+          cache-key-prefix: zisnap-qt
 
-  build:
-    name: ${{ matrix.platform }}
-    runs-on: ${{ matrix.runner }}
+      - name: Configure
+        run: cmake --preset macos-release -DCMAKE_BUILD_TYPE=Debug -DZISNAP_ENABLE_SANITIZERS=ON -DZISNAP_DEPLOY_RUNTIME=OFF
+
+      - name: Build
+        run: cmake --build --preset macos-release --parallel
+
+      - name: Test
+        run: ctest --preset macos-release --output-on-failure
+
+  build-windows:
+    name: Windows x64
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'windows' }}
+    runs-on: windows-2022
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: macOS arm64
-            runner: macos-15
-            preset: macos-release
-            qt-arch: clang_64
-            package: Zi-Snap-macos-arm64
-          - platform: Windows x64
-            runner: windows-2022
-            preset: windows-msvc
-            qt-arch: win64_msvc2022_64
-            package: Zi-Snap-windows-x64
     env:
-      ZISNAP_PRESET: ${{ matrix.preset }}
-      ZISNAP_PACKAGE: ${{ matrix.package }}
+      ZISNAP_PRESET: windows-msvc
+      ZISNAP_PACKAGE: Zi-Snap-windows-x64
+      ZISNAP_SHOULD_PACKAGE: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.package_artifacts) }}
+      ZISNAP_RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || (github.ref_type == 'tag' && github.ref_name || '') }}
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
 
-      - uses: jurplel/install-qt-action@v4
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
         with:
           version: '6.8.3'
-          arch: ${{ matrix.qt-arch }}
+          arch: win64_msvc2022_64
+          cache: 'true'
+          cache-key-prefix: zisnap-qt
 
       - name: Configure
+        shell: bash
         run: |
           extra_args=()
-          if [[ "${GITHUB_REF_TYPE}" == "tag" && "${GITHUB_REF_NAME}" =~ ^v?([0-9]+\.[0-9]+\.[0-9]+) ]]; then
+          if [[ "${ZISNAP_SHOULD_PACKAGE}" != "true" ]]; then
+            extra_args+=("-DZISNAP_DEPLOY_RUNTIME=OFF")
+          fi
+          if [[ "${ZISNAP_RELEASE_TAG}" =~ ^v?([0-9]+\.[0-9]+\.[0-9]+) ]]; then
             extra_args+=("-DZISNAP_VERSION_OVERRIDE=${BASH_REMATCH[1]}")
           fi
           cmake --preset "$ZISNAP_PRESET" -S "$GITHUB_WORKSPACE" "${extra_args[@]}"
-        shell: bash
 
       - name: Build
-        run: cmake --build --preset "$ZISNAP_PRESET" --parallel 4
         shell: bash
+        run: cmake --build --preset "$ZISNAP_PRESET" --parallel
 
       - name: Test
+        shell: bash
         run: ctest --preset "$ZISNAP_PRESET" --output-on-failure
-        shell: bash
-
-      - name: Package and check macOS application
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          stage="$RUNNER_TEMP/$ZISNAP_PACKAGE"
-          cmake --install "build/$ZISNAP_PRESET" --prefix "$stage"
-          app="$stage/ZiSnap.app"
-          codesign --verify --deep --strict "$app"
-          env -i PATH=/usr/bin:/bin HOME="$HOME" TMPDIR="$RUNNER_TEMP" \
-            "$app/Contents/MacOS/ZiSnap" --check-runtime
-          mkdir -p build/packages
-          ditto -c -k --sequesterRsrc "$stage" "build/packages/$ZISNAP_PACKAGE.zip"
-
-          dmg_stage="$RUNNER_TEMP/dmg-stage"
-          rm -rf "$dmg_stage"
-          mkdir -p "$dmg_stage"
-          ditto "$app" "$dmg_stage/ZiSnap.app"
-          ln -s /Applications "$dmg_stage/Applications"
-          cp "$stage/LICENSE" "$stage/NOTICE" "$dmg_stage/"
-          hdiutil create -volname "Zi-Snap" -srcfolder "$dmg_stage" -ov -format UDZO \
-            "build/packages/$ZISNAP_PACKAGE.dmg"
 
       - name: Package and check Windows application
-        if: runner.os == 'Windows'
+        if: env.ZISNAP_SHOULD_PACKAGE == 'true'
         shell: pwsh
         run: |
           $stage = Join-Path $env:RUNNER_TEMP $env:ZISNAP_PACKAGE
@@ -126,44 +143,136 @@ jobs:
           $iscc = Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
           if (-not $iscc) { $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' }
           if (!(Test-Path -PathType Leaf $iscc)) { throw "Inno Setup compiler not found at $iscc" }
-          $appVersion = if ($env:GITHUB_REF_NAME -match '^v?(\d+\.\d+\.\d+)') { $Matches[1] } else { (Get-Content (Join-Path $env:GITHUB_WORKSPACE 'VERSION') -Raw).Trim() }
+          $appVersion = if ($env:ZISNAP_RELEASE_TAG -match '^v?(\d+\.\d+\.\d+)') {
+            $Matches[1]
+          } else {
+            (Get-Content (Join-Path $env:GITHUB_WORKSPACE 'VERSION') -Raw).Trim()
+          }
           & $iscc "/DAppVersion=$appVersion" "/DStageDir=$stage" "/DOutputDir=$pkgDir" `
             "/DOutputBaseName=$env:ZISNAP_PACKAGE-setup" `
             (Join-Path $env:GITHUB_WORKSPACE 'packaging\windows\zisnap.iss')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Upload portable zip
+      - name: Upload Windows portable zip
+        if: env.ZISNAP_SHOULD_PACKAGE == 'true'
         uses: actions/upload-artifact@v7
         with:
-          path: build/packages/${{ matrix.package }}.zip
+          path: build/packages/Zi-Snap-windows-x64.zip
           archive: false
-          if-no-files-found: error
-
-      - name: Upload macOS dmg
-        if: runner.os == 'macOS'
-        uses: actions/upload-artifact@v7
-        with:
-          path: build/packages/${{ matrix.package }}.dmg
-          archive: false
+          retention-days: 7
           if-no-files-found: error
 
       - name: Upload Windows installer
-        if: runner.os == 'Windows'
+        if: env.ZISNAP_SHOULD_PACKAGE == 'true'
         uses: actions/upload-artifact@v7
         with:
-          path: build/packages/${{ matrix.package }}-setup.exe
+          path: build/packages/Zi-Snap-windows-x64-setup.exe
           archive: false
+          retention-days: 7
+          if-no-files-found: error
+
+  build-macos:
+    name: macOS arm64
+    # Disabled for automatic triggers right now to save 10x macOS runner minutes.
+    # Run via workflow_dispatch (platform: macos or all), or add
+    # `(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))` when ready to ship macOS releases.
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || inputs.platform == 'macos') }}
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      ZISNAP_PRESET: macos-release
+      ZISNAP_PACKAGE: Zi-Snap-macos-arm64
+      ZISNAP_SHOULD_PACKAGE: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.package_artifacts) }}
+      ZISNAP_RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || (github.ref_type == 'tag' && github.ref_name || '') }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          arch: clang_64
+          cache: 'true'
+          cache-key-prefix: zisnap-qt
+
+      - name: Configure
+        shell: bash
+        run: |
+          extra_args=()
+          if [[ "${ZISNAP_SHOULD_PACKAGE}" != "true" ]]; then
+            extra_args+=("-DZISNAP_DEPLOY_RUNTIME=OFF")
+          fi
+          if [[ "${ZISNAP_RELEASE_TAG}" =~ ^v?([0-9]+\.[0-9]+\.[0-9]+) ]]; then
+            extra_args+=("-DZISNAP_VERSION_OVERRIDE=${BASH_REMATCH[1]}")
+          fi
+          cmake --preset "$ZISNAP_PRESET" -S "$GITHUB_WORKSPACE" "${extra_args[@]}"
+
+      - name: Build
+        shell: bash
+        run: cmake --build --preset "$ZISNAP_PRESET" --parallel
+
+      - name: Test
+        shell: bash
+        run: ctest --preset "$ZISNAP_PRESET" --output-on-failure
+
+      - name: Package and check macOS application
+        if: env.ZISNAP_SHOULD_PACKAGE == 'true'
+        shell: bash
+        run: |
+          stage="$RUNNER_TEMP/$ZISNAP_PACKAGE"
+          cmake --install "build/$ZISNAP_PRESET" --prefix "$stage"
+          app="$stage/ZiSnap.app"
+          codesign --verify --deep --strict "$app"
+          env -i PATH=/usr/bin:/bin HOME="$HOME" TMPDIR="$RUNNER_TEMP" \
+            "$app/Contents/MacOS/ZiSnap" --check-runtime
+          mkdir -p build/packages
+          ditto -c -k --sequesterRsrc "$stage" "build/packages/$ZISNAP_PACKAGE.zip"
+
+          dmg_stage="$RUNNER_TEMP/dmg-stage"
+          rm -rf "$dmg_stage"
+          mkdir -p "$dmg_stage"
+          ditto "$app" "$dmg_stage/ZiSnap.app"
+          ln -s /Applications "$dmg_stage/Applications"
+          cp "$stage/LICENSE" "$stage/NOTICE" "$dmg_stage/"
+          hdiutil create -volname "Zi-Snap" -srcfolder "$dmg_stage" -ov -format UDZO \
+            "build/packages/$ZISNAP_PACKAGE.dmg"
+
+      - name: Upload macOS zip
+        if: env.ZISNAP_SHOULD_PACKAGE == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          path: build/packages/Zi-Snap-macos-arm64.zip
+          archive: false
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload macOS dmg
+        if: env.ZISNAP_SHOULD_PACKAGE == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          path: build/packages/Zi-Snap-macos-arm64.dmg
+          archive: false
+          retention-days: 7
           if-no-files-found: error
 
   release:
     name: Publish GitHub Release
-    needs: [build, sanitizers]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [build-windows, build-macos, sanitizers]
+    if: >-
+      always() &&
+      !contains(needs.*.result, 'failure') &&
+      !contains(needs.*.result, 'cancelled') &&
+      (needs.build-windows.result == 'success' || needs.build-macos.result == 'success') &&
+      ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+       (github.event_name == 'workflow_dispatch' && inputs.release_tag != '' && inputs.package_artifacts))
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - name: Download macOS dmg
+        if: needs.build-macos.result == 'success'
         uses: actions/download-artifact@v8
         with:
           name: Zi-Snap-macos-arm64.dmg
@@ -171,6 +280,7 @@ jobs:
           skip-decompress: true
 
       - name: Download macOS zip
+        if: needs.build-macos.result == 'success'
         uses: actions/download-artifact@v8
         with:
           name: Zi-Snap-macos-arm64.zip
@@ -178,6 +288,7 @@ jobs:
           skip-decompress: true
 
       - name: Download Windows installer
+        if: needs.build-windows.result == 'success'
         uses: actions/download-artifact@v8
         with:
           name: Zi-Snap-windows-x64-setup.exe
@@ -185,6 +296,7 @@ jobs:
           skip-decompress: true
 
       - name: Download Windows zip
+        if: needs.build-windows.result == 'success'
         uses: actions/download-artifact@v8
         with:
           name: Zi-Snap-windows-x64.zip
@@ -194,25 +306,43 @@ jobs:
       - name: Generate checksums
         working-directory: dist
         run: |
-          sha256sum \
-            Zi-Snap-macos-arm64.dmg \
-            Zi-Snap-macos-arm64.zip \
-            Zi-Snap-windows-x64-setup.exe \
-            Zi-Snap-windows-x64.zip > SHA256SUMS.txt
+          if [[ -f Zi-Snap-windows-x64-setup.exe && -f Zi-Snap-windows-x64.zip ]]; then
+            sha256sum Zi-Snap-windows-x64-setup.exe Zi-Snap-windows-x64.zip > SHA256SUMS-windows.txt
+          fi
+          if [[ -f Zi-Snap-macos-arm64.dmg && -f Zi-Snap-macos-arm64.zip ]]; then
+            sha256sum Zi-Snap-macos-arm64.dmg Zi-Snap-macos-arm64.zip > SHA256SUMS-macos.txt
+          fi
+          if [[ -f SHA256SUMS-macos.txt && -f SHA256SUMS-windows.txt ]]; then
+            cat SHA256SUMS-macos.txt SHA256SUMS-windows.txt > SHA256SUMS.txt
+          fi
 
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
         run: |
-          assets=(
-            dist/Zi-Snap-macos-arm64.dmg
-            dist/Zi-Snap-macos-arm64.zip
-            dist/Zi-Snap-windows-x64-setup.exe
-            dist/Zi-Snap-windows-x64.zip
-            dist/SHA256SUMS.txt
-          )
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag: $TAG (expected vX.Y.Z)" >&2
+            exit 1
+          fi
+          assets=()
+          for file in \
+            dist/Zi-Snap-macos-arm64.dmg \
+            dist/Zi-Snap-macos-arm64.zip \
+            dist/Zi-Snap-windows-x64-setup.exe \
+            dist/Zi-Snap-windows-x64.zip \
+            dist/SHA256SUMS-macos.txt \
+            dist/SHA256SUMS-windows.txt \
+            dist/SHA256SUMS.txt; do
+            if [[ -f "$file" ]]; then
+              assets+=("$file")
+            fi
+          done
+          if [[ ${#assets[@]} -eq 0 ]]; then
+            echo "No release assets found to upload." >&2
+            exit 1
+          fi
           if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
             gh release upload "$TAG" "${assets[@]}" --repo "$GH_REPO" --clobber
           else

@@ -32,11 +32,14 @@ CTest 使用 Qt 的离屏平台和合成截图，覆盖窗口吸附、高分屏�
 
 ## 获取 GitHub Actions 构建
 
-向 `main` 推送、提交面向 `main` 的 PR、推送 `v*` 标签或手动运行 **Build and test Zi-Snap**，均会触发构建。各任务在测试和包内平台插件、JPEG 读写检查通过后上传 ZIP，可以从该次运行的 **Artifacts** 下载。
+向 `main` 提交 PR（忽略纯文档改动）、推送 `v*` 标签或手动运行 **Build and test Zi-Snap**，均会触发构建：
+- 默认仅构建 **Windows x64**（PR 仅编译与测试，推送 `v*` 标签或手动勾选打包时产出 `Zi-Snap-windows-x64-setup.exe` 与 `Zi-Snap-windows-x64.zip`，并自动覆盖更新对应 GitHub Release，不触碰已有 macOS 资产）；
+- **macOS arm64** 正式包与 **macOS ASan + UBSan** 检查保留在工作流中，按需通过 `workflow_dispatch` 选择 `platform: macos / all` 或勾选 `run_sanitizers` 触发。
 
-| ZIP | 解压后的入口 |
+| 包文件 | 说明 |
 | --- | --- |
-| `Zi-Snap-macos-arm64.zip` | Apple 芯片 Mac 上打开 `ZiSnap.app` |
-| `Zi-Snap-windows-x64.zip` | 保留解压后的目录结构，运行 `bin/ZiSnap.exe` |
+| `Zi-Snap-windows-x64-setup.exe` | Windows x64 安装版（Inno Setup） |
+| `Zi-Snap-windows-x64.zip` | Windows x64 便携免安装版（保留目录结构运行 `bin/ZiSnap.exe`） |
+| `Zi-Snap-macos-arm64.dmg` / `.zip` | Apple 芯片 Mac 正式包（按需在 Actions 中选择 `macos` 或 `all` 生成） |
 
-CI 使用 Qt 6.8.3。macOS 使用 Apple Clang，部署目标为 macOS 14 或更新版本。Windows 使用 Visual Studio 2022 的 MSVC。包内附带 Qt 运行库、平台插件和 JPEG 插件。Windows 包也包含 MSVC 运行库 DLL。macOS 产物使用临时签名，供开发测试。正式的 GitHub Releases 和 macOS Developer ID 签名及公证属于独立发布步骤。
+CI 使用 Qt 6.8.3 并启用 Qt 缓存。Windows 使用 Visual Studio 2022 的 MSVC，附带 Qt 运行库、平台插件、JPEG 插件及 MSVC 运行库 DLL。macOS 使用 Apple Clang，部署目标为 macOS 14 或更新版本，产物使用临时签名供开发测试。正式的 macOS Developer ID 签名及公证属于独立发布步骤。
