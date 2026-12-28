@@ -1161,7 +1161,7 @@ private slots:
         QCOMPARE(preparedWide.image.size(), QSize(2440, 280));
         QCOMPARE(preparedWide.image.pixelColor(2, 2), QColor(0x1E, 0x1E, 0x1E));
         const QRectF mappedWide = preparedWide.toOriginal.mapRect(QRectF(20, 20, 2400, 240));
-        QCOMPARE(mappedWide.toAlignedRect(), QRect(0, 0, 1200, 120));
+        QCOMPARE(mappedWide.toRect(), QRect(0, 0, 1200, 120));
 
         // Tiny single-line capture upscales 3x with 20px border padding and exact inverse mapping.
         QImage tinyLine(200, 40, QImage::Format_RGB32);
@@ -1170,7 +1170,11 @@ private slots:
         QCOMPARE(preparedTiny.image.size(), QSize(640, 160));
         QCOMPARE(preparedTiny.image.pixelColor(0, 0), QColor(Qt::white));
         const QRectF mappedTiny = preparedTiny.toOriginal.mapRect(QRectF(20 + 30, 20 + 15, 300, 60));
-        QCOMPARE(mappedTiny.toAlignedRect(), QRect(10, 5, 100, 20));
+        QVERIFY(qFuzzyCompare(mappedTiny.left(), 10.0));
+        QVERIFY(qFuzzyCompare(mappedTiny.top(), 5.0));
+        QVERIFY(qFuzzyCompare(mappedTiny.width(), 100.0));
+        QVERIFY(qFuzzyCompare(mappedTiny.height(), 20.0));
+        QCOMPARE(mappedTiny.toRect(), QRect(10, 5, 100, 20));
 
         // Oversized capture downscales to stay within maxDimension including padding.
         QImage huge(3200, 1600, QImage::Format_RGB32);
@@ -1180,7 +1184,7 @@ private slots:
         QVERIFY(preparedHuge.image.height() <= 2600);
         const QRectF innerRect(20, 20, preparedHuge.image.width() - 40, preparedHuge.image.height() - 40);
         const QRectF mappedHuge = preparedHuge.toOriginal.mapRect(innerRect);
-        QCOMPARE(mappedHuge.toAlignedRect(), QRect(0, 0, 3200, 1600));
+        QCOMPARE(mappedHuge.toRect(), QRect(0, 0, 3200, 1600));
     }
 };
 
