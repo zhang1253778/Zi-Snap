@@ -409,6 +409,12 @@ void SettingsWindow::buildTranslationSettings(QVBoxLayout& features)
     trProgressRow->hide();
     offlineLayout->addWidget(trProgressRow);
 
+    auto* trError = label({}, "secondary");
+    trError->setObjectName(QStringLiteral("offlineTranslationError"));
+    trError->setWordWrap(true);
+    trError->hide();
+    offlineLayout->addWidget(trError);
+
     features.addWidget(offlineCard);
 
     const auto trBusy = std::make_shared<bool>(false);
@@ -468,12 +474,18 @@ void SettingsWindow::buildTranslationSettings(QVBoxLayout& features)
         }
     };
 
-    connect(packCombo, &QComboBox::currentIndexChanged, this, refreshOfflineCard);
-    connect(packAction, &QPushButton::clicked, this, [this, packCombo, trBar, trStage, trBusy, refreshOfflineCard] {
+    connect(packCombo, &QComboBox::currentIndexChanged, this, [trError, refreshOfflineCard] {
+        trError->clear();
+        trError->hide();
+        refreshOfflineCard();
+    });
+    connect(packAction, &QPushButton::clicked, this, [this, packCombo, trBar, trStage, trError, trBusy, refreshOfflineCard] {
         if (*trBusy) {
             if (offlineTranslationCancel_) offlineTranslationCancel_->store(true);
             return;
         }
+        trError->clear();
+        trError->hide();
         const QString packId = packCombo->currentData().toString();
         const QString name = OfflineTranslation::packName(packId);
         if (OfflineTranslation::isPackInstalled(packId)) {
@@ -490,19 +502,28 @@ void SettingsWindow::buildTranslationSettings(QVBoxLayout& features)
         const auto alive = alive_;
         const QPointer<QProgressBar> barGuard(trBar);
         const QPointer<QLabel> stageGuard(trStage);
-        trBar->setValue(0);
-        trStage->setText(QStringLiteral("准备下载 %1…").arg(name));
+        trBar->setRange(0, 0);
+        trStage->setText(QStringLiteral("正在连接下载服务器（%1）…").arg(name));
         refreshOfflineCard();
 
         offlineTranslationWatcher_.disconnect(this);
         connect(&offlineTranslationWatcher_, &QFutureWatcher<std::pair<bool, QString>>::finished, this,
-            [this, name, trBusy, refreshOfflineCard] {
+            [this, name, trBar, trError, trBusy, refreshOfflineCard] {
                 const auto [ok, error] = offlineTranslationWatcher_.result();
                 *trBusy = false;
+                trBar->setRange(0, 100);
+                trBar->setValue(ok ? 100 : 0);
                 refreshOfflineCard();
                 if (ok) {
+                    trError->clear();
+                    trError->hide();
                     showMessage(QStringLiteral("离线翻译语言包（%1）已安装，可在上方「翻译服务」选择「离线翻译」使用。").arg(name));
                 } else if (!error.isEmpty()) {
+                    trError->setProperty("statusTone", QStringLiteral("error"));
+                    trError->style()->unpolish(trError);
+                    trError->style()->polish(trError);
+                    trError->setText(error);
+                    trError->show();
                     showMessage(error);
                 }
             });
@@ -517,8 +538,16 @@ void SettingsWindow::buildTranslationSettings(QVBoxLayout& features)
                     if (!app) return;
                     const int pct = qBound(0, qRound(progress.fraction * 100.0), 100);
                     const QString text = progress.stage;
-                    QMetaObject::invokeMethod(app, [barGuard, stageGuard, pct, text] {
-                        if (barGuard) barGuard->setValue(pct);
+                    const bool indeterminate = progress.indeterminate;
+                    QMetaObject::invokeMethod(app, [barGuard, stageGuard, pct, text, indeterminate] {
+                        if (barGuard) {
+                            if (indeterminate) {
+                                if (barGuard->minimum() != 0 || barGuard->maximum() != 0) barGuard->setRange(0, 0);
+                            } else {
+                                if (barGuard->minimum() != 0 || barGuard->maximum() != 100) barGuard->setRange(0, 100);
+                                barGuard->setValue(pct);
+                            }
+                        }
                         if (stageGuard) stageGuard->setText(text);
                     }, Qt::QueuedConnection);
                 },

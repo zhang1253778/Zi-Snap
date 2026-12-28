@@ -889,8 +889,15 @@ private slots:
         QVERIFY(!PpOcrEngine::isInstalled(PpOcrVariant::Tiny));
         QVERIFY(!PpOcrEngine::isRuntimeInstalled());
 
-        // Offline translation packs, pair resolution, and provider persistence.
+        // Offline translation packs, pair resolution, pinned Mozilla CDN SHA-256 manifest, and provider persistence.
         QCOMPARE(OfflineTranslation::packs().size(), 8);
+        for (const auto& pack : OfflineTranslation::packs()) {
+            const auto hashes = OfflineTranslation::expectedPackSha256s(pack.id);
+            QVERIFY2(hashes.size() >= 6, qPrintable(pack.id));
+            for (const auto& h : hashes) {
+                QVERIFY2(sha256Re.match(h).hasMatch(), qPrintable(pack.id + u':' + h));
+            }
+        }
         QCOMPARE(OfflineTranslation::resolvePairIds(QStringLiteral("zh"), QStringLiteral("en")),
                  QStringList{QStringLiteral("zh-en")});
         QCOMPARE(OfflineTranslation::resolvePairIds(QStringLiteral("en"), QStringLiteral("ja")),

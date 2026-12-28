@@ -19,6 +19,7 @@ struct OfflineTranslationProgress
 {
     double fraction = 0.0; // 0.0 .. 1.0
     QString stage;
+    bool indeterminate = false;
 };
 
 struct OfflineTranslationResult
@@ -44,6 +45,7 @@ bool isAnyPackInstalled();
 
 QStringList resolvePairIds(const QString& sourceLang, const QString& targetLang);
 QString missingPackMessage(const QString& sourceLang, const QString& targetLang);
+QStringList expectedPackSha256s(const QString& packId);
 
 bool installPackSync(const QString& packId, const std::atomic<bool>& cancelled,
                      const std::function<void(const OfflineTranslationProgress&)>& onProgress = {},
