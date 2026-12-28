@@ -5,6 +5,7 @@
 #include <QCryptographicHash>
 #include <QDir>
 #include <QDirIterator>
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
@@ -13,6 +14,7 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QSaveFile>
+#include <QThread>
 #include <QTimer>
 #include <QUrl>
 
@@ -224,24 +226,13 @@ ScopedDllSearchDirectory::~ScopedDllSearchDirectory()
 #endif
 }
 
-bool downloadFile(const QString& url, const QString& destPath, const std::atomic<bool>& cancelled,
-                  const ByteProgress& progress, QString* error, const DownloadOptions& options)
-{
-    if (cancelled.load()) {
-        if (error) *error = QStringLiteral("已取消下载。");
-        return false;
-    }
-    const QUrl parsedUrl(url);
-    if (!isAllowedDownloadUrl(parsedUrl, options.allowLoopbackHttp)) {
-        if (error) *error = QStringLiteral("拒绝不安全的下载地址（仅允许 HTTPS）。");
-        return false;
-    }
-    const QFileInfo info(destPath);
-    if (!QDir().mkpath(info.absolutePath())) {
-        if (error) *error = QStringLiteral("无法创建下载目录：%1").arg(info.absolutePath());
-        return false;
-    }
+namespace {
 
+bool downloadFileOnce(const QUrl& parsedUrl, const QString& destPath, const std::atomic<bool>& cancelled,
+                      const ByteProgress& progress, QString* error, const DownloadOptions& options, bool* retryable)
+{
+    if (retryable) *retryable = false;
+    const QFileInfo info(destPath);
     const QString partPath = destPath + QStringLiteral(".part");
     QFile::remove(partPath);
     QFile outFile(partPath);
@@ -371,6 +362,7 @@ bool downloadFile(const QString& url, const QString& destPath, const std::atomic
     }
     if (timedOut) {
         QFile::remove(partPath);
+        if (retryable) *retryable = true;
         qCWarning(logText) << "Download timed out for" << info.fileName() << "from" << parsedUrl.host()
                            << "after receiving" << writtenBytes << "bytes";
         if (error) *error = QStringLiteral("下载超时，请检查网络后重试。");
@@ -378,6 +370,7 @@ bool downloadFile(const QString& url, const QString& destPath, const std::atomic
     }
     if (netError != QNetworkReply::NoError || (httpStatus >= 400)) {
         QFile::remove(partPath);
+        if (retryable) *retryable = (httpStatus == 0 || httpStatus == 408 || httpStatus == 429 || httpStatus >= 500);
         qCWarning(logText) << "Download failed for" << info.fileName() << "from" << parsedUrl.host()
                            << "http=" << httpStatus << "err=" << netErrorString;
         if (error) {
@@ -389,6 +382,7 @@ bool downloadFile(const QString& url, const QString& destPath, const std::atomic
     }
     if (writtenBytes <= 0 || QFileInfo(partPath).size() <= 0) {
         QFile::remove(partPath);
+        if (retryable) *retryable = true;
         qCWarning(logText) << "Empty download response for" << info.fileName() << "from" << parsedUrl.host();
         if (error) *error = QStringLiteral("下载得到空文件。");
         return false;
@@ -398,6 +392,7 @@ bool downloadFile(const QString& url, const QString& destPath, const std::atomic
         const QString actual = QString::fromLatin1(sha256.result().toHex());
         if (actual != expected) {
             QFile::remove(partPath);
+            if (retryable) *retryable = true;
             qCWarning(logText) << "SHA-256 mismatch for" << info.fileName() << "from" << parsedUrl.host();
             if (error) *error = QStringLiteral("下载文件完整性校验失败（SHA-256 不匹配）。");
             return false;
@@ -411,6 +406,53 @@ bool downloadFile(const QString& url, const QString& destPath, const std::atomic
     if (progress) progress(receivedBytes > 0 ? receivedBytes : writtenBytes,
                            totalBytes > 0 ? totalBytes : writtenBytes);
     return true;
+}
+
+} // namespace
+
+bool downloadFile(const QString& url, const QString& destPath, const std::atomic<bool>& cancelled,
+                  const ByteProgress& progress, QString* error, const DownloadOptions& options)
+{
+    if (cancelled.load()) {
+        if (error) *error = QStringLiteral("已取消下载。");
+        return false;
+    }
+    const QUrl parsedUrl(url);
+    if (!isAllowedDownloadUrl(parsedUrl, options.allowLoopbackHttp)) {
+        if (error) *error = QStringLiteral("拒绝不安全的下载地址（仅允许 HTTPS）。");
+        return false;
+    }
+    const QFileInfo info(destPath);
+    if (!QDir().mkpath(info.absolutePath())) {
+        if (error) *error = QStringLiteral("无法创建下载目录：%1").arg(info.absolutePath());
+        return false;
+    }
+
+    const int retries = qBound(0, options.maxRetries, 5);
+    QString lastError;
+    for (int attempt = 0; attempt <= retries; ++attempt) {
+        if (cancelled.load()) {
+            if (error) *error = QStringLiteral("已取消下载。");
+            return false;
+        }
+        bool retryable = false;
+        QString attemptError;
+        if (downloadFileOnce(parsedUrl, destPath, cancelled, progress, &attemptError, options, &retryable)) {
+            return true;
+        }
+        lastError = attemptError;
+        if (!retryable || attempt >= retries || cancelled.load()) break;
+        const int backoffMs = 800 * (attempt + 1);
+        qCInfo(logText) << "Retrying download (" << (attempt + 1) << "/" << retries << ") for"
+                        << info.fileName() << "from" << parsedUrl.host() << "in" << backoffMs << "ms";
+        QElapsedTimer timer;
+        timer.start();
+        while (!cancelled.load() && timer.elapsed() < backoffMs) {
+            QThread::msleep(50);
+        }
+    }
+    if (error) *error = lastError;
+    return false;
 }
 
 bool downloadFile(const QString& url, const QString& destPath, const std::atomic<bool>& cancelled,

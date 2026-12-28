@@ -21,6 +21,7 @@ struct DownloadOptions
     int stallTimeoutMs = 30000;
     bool allowLoopbackHttp = false;
     int connectTimeoutMs = 12000;
+    int maxRetries = 0;
     std::function<void(int attemptIndex, int totalAttempts, const QString& url)> onAttempt = {};
 };
 

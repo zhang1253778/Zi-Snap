@@ -503,7 +503,7 @@ void SettingsWindow::buildTranslationSettings(QVBoxLayout& features)
         const QPointer<QProgressBar> barGuard(trBar);
         const QPointer<QLabel> stageGuard(trStage);
         trBar->setRange(0, 0);
-        trStage->setText(QStringLiteral("正在连接下载服务器（%1）…").arg(name));
+        trStage->setText(QStringLiteral("正在准备下载 %1…").arg(name));
         refreshOfflineCard();
 
         offlineTranslationWatcher_.disconnect(this);

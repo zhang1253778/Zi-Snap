@@ -398,7 +398,7 @@ void SettingsWindow::buildOcrSettings(QVBoxLayout& page)
         const QPointer<QProgressBar> barGuard(ppBar);
         const QPointer<QLabel> stageGuard(ppStage);
         ppBar->setRange(0, 0);
-        ppStage->setText(QStringLiteral("正在连接下载服务器…"));
+        ppStage->setText(QStringLiteral("正在准备下载 PP-OCRv6…"));
         refreshOcrContext();
 
         ppOcrWatcher_.disconnect(this);
