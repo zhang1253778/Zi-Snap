@@ -153,7 +153,7 @@ bool CaptureOcrView::placeParagraphs(const QList<OcrTextBlock>& paragraphs)
         auto* editor = makeEditor(paragraph.text, "captureOcrParagraph");
         editors_.append(editor);
         const auto style = OcrService::analyzeStyle(original_, paragraph, {}, pageBg);
-        editor->setPalette(CaptureTextHelpers::applyTextStyle(editor->palette(), style));
+        CaptureTextHelpers::applyParagraphColors(*editor, style);
         if (!style.styledMarkup.isEmpty()) {
             editor->setHtml(OcrService::renderRichHtml(style.styledMarkup, style));
         }

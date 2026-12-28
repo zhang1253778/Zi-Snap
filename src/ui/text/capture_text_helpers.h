@@ -35,6 +35,17 @@ inline QPalette applyTextStyle(QPalette palette, const OcrTextStyle& style)
     return palette;
 }
 
+inline void applyParagraphColors(QWidget& widget, const OcrTextStyle& style)
+{
+    widget.setPalette(applyTextStyle(widget.palette(), style));
+    if (!style.background.isValid() || !style.foreground.isValid()) return;
+    // Override app-level QLabel/theme QSS color so dark/light screenshot text matches OCR contrast.
+    // arch-guard: allow-dynamic-style
+    widget.setStyleSheet(
+        QStringLiteral("border: 0; background: %1; color: %2; selection-background-color: #1890ff; selection-color: white;")
+            .arg(style.background.name(), style.foreground.name()));
+}
+
 inline QFont styledFont(const QFont& base, const OcrTextStyle& style, int pixelSize)
 {
     QFont font = style.monospace ? QFontDatabase::systemFont(QFontDatabase::FixedFont) : base;

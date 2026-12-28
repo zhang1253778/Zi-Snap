@@ -288,7 +288,7 @@ void CaptureTranslationView::showResult(TranslationService::ScreenshotResult res
             }
             label->setTextInteractionFlags(Qt::TextSelectableByMouse);
             label->setAutoFillBackground(true);
-            label->setPalette(CaptureTextHelpers::applyTextStyle(label->palette(), style));
+            CaptureTextHelpers::applyParagraphColors(*label, style);
             label->installEventFilter(this);
             label->setWordWrap(true);
             constexpr int padX = 2;
