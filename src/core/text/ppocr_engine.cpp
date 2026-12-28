@@ -383,6 +383,26 @@ QString unsupportedReason()
     return QStringLiteral("当前 CPU 架构暂未提供 PP-OCRv6 预编译运行库，请使用系统原生文字识别。");
 }
 
+QString runtimeArchiveSha256()
+{
+#if defined(Q_OS_MACOS) && (defined(__aarch64__) || defined(_M_ARM64))
+    return QStringLiteral("4bdfca43503cc2d35bca17d81bdf3f36b0544307e45353d7290f0ed956227d2e");
+#elif defined(Q_OS_WIN) && (defined(__x86_64__) || defined(_M_X64))
+    return QStringLiteral("085a90a560921e05ab4b8f3906398c16a70096b9f5444b8a3bda257fae2243c3");
+#elif defined(Q_OS_LINUX) && defined(__x86_64__)
+    return QStringLiteral("590d630f48f73b09e518c18a983893e0a3a49347dccd398a0ae7a3f531d31d73");
+#else
+    return {};
+#endif
+}
+
+QString modelArchiveSha256(PpOcrVariant variant)
+{
+    return variant == PpOcrVariant::Small
+        ? QStringLiteral("4520dff9b947903bc6cbc4cb5a65aaa094d4f8a0973b6ee62ee8a42a268f4240")
+        : QStringLiteral("47c8d23fb82310d57763edcb234e9b6f754942acc99741e6eb7cbd2f4afec6c9");
+}
+
 QString runtimePath()
 {
     return QDir(runtimeDirectory()).filePath(runtimeFileName());
@@ -449,26 +469,45 @@ bool installSync(PpOcrVariant variant, const std::atomic<bool>& cancelled,
         const QString archiveName = runtimeArchiveName();
         const QString archivePath = QDir(tmpDir).filePath(archiveName);
 
-        if (onProgress) onProgress({0.0, QStringLiteral("正在下载 PP-OCRv6 运行库…")});
-        // Native executable binaries must be fetched directly from official HTTPS origin.
+        if (onProgress) onProgress({0.0, QStringLiteral("正在连接并下载 PP-OCRv6 运行库…"), true});
+        const QString expectedRuntimeSha = runtimeArchiveSha256();
+        OfflineModelDownloader::DownloadOptions runtimeOptions;
+        runtimeOptions.expectedSha256 = expectedRuntimeSha;
+        runtimeOptions.connectTimeoutMs = 10000;
+        runtimeOptions.stallTimeoutMs = 30000;
+        runtimeOptions.onAttempt = [&](int index, int total, const QString&) {
+            if (!onProgress) return;
+            if (index == 0) {
+                onProgress({0.0, QStringLiteral("正在连接并下载 PP-OCRv6 运行库…"), true});
+            } else {
+                onProgress({0.0, QStringLiteral("直连较慢，正在切换镜像下载运行库（%1/%2）…").arg(index + 1).arg(total), true});
+            }
+        };
+        // Mirrors are allowed only when the archive is pinned with its official SHA-256 digest.
         const bool downloaded = OfflineModelDownloader::downloadWithFallback(
-            OfflineModelDownloader::githubMirrors(kReleaseBase + archiveName, false),
+            OfflineModelDownloader::githubMirrors(kReleaseBase + archiveName, !expectedRuntimeSha.isEmpty()),
             archivePath,
             cancelled,
             [&](qint64 got, qint64 total) {
                 if (!onProgress) return;
+                if (got <= 0) {
+                    onProgress({0.0, QStringLiteral("正在连接并下载 PP-OCRv6 运行库…"), true});
+                    return;
+                }
                 const double part = total > 0 ? double(got) / double(total) : 0.0;
                 const int pct = total > 0 ? qBound(0, qRound(part * 100.0), 100) : 0;
                 onProgress({part * runtimeWeight * 0.85,
                             total > 0 ? QStringLiteral("正在下载运行库（%1%）…").arg(pct)
-                                      : QStringLiteral("正在下载运行库…")});
+                                      : QStringLiteral("正在下载运行库…"),
+                            total <= 0});
             },
-            error);
+            error,
+            runtimeOptions);
         if (!downloaded) {
             QDir(tmpDir).removeRecursively();
             return false;
         }
-        if (onProgress) onProgress({runtimeWeight * 0.9, QStringLiteral("正在解压运行库…")});
+        if (onProgress) onProgress({runtimeWeight * 0.9, QStringLiteral("正在校验并解压运行库…"), false});
         const QString extractDir = QDir(tmpDir).filePath(QStringLiteral("x"));
         const bool extracted = archiveName.endsWith(QStringLiteral(".tar.gz"))
             ? OfflineModelDownloader::extractTarGz(archivePath, extractDir, error, &cancelled)
@@ -540,25 +579,47 @@ bool installSync(PpOcrVariant variant, const std::atomic<bool>& cancelled,
         const QString archiveName = modelArchiveName(variant);
         const QString archivePath = QDir(tmpDir).filePath(archiveName);
 
-        if (onProgress) onProgress({baseFraction, QStringLiteral("正在下载 PP-OCRv6 %1模型…").arg(variantLabel(variant))});
+        if (onProgress) onProgress({baseFraction, QStringLiteral("正在连接并下载 PP-OCRv6 %1模型…").arg(variantLabel(variant)), true});
+        const QString expectedModelSha = modelArchiveSha256(variant);
+        OfflineModelDownloader::DownloadOptions modelOptions;
+        modelOptions.expectedSha256 = expectedModelSha;
+        modelOptions.connectTimeoutMs = 10000;
+        modelOptions.stallTimeoutMs = 30000;
+        modelOptions.onAttempt = [&](int index, int total, const QString&) {
+            if (!onProgress) return;
+            if (index == 0) {
+                onProgress({baseFraction, QStringLiteral("正在连接并下载 PP-OCRv6 %1模型…").arg(variantLabel(variant)), true});
+            } else {
+                onProgress({baseFraction,
+                            QStringLiteral("直连较慢，正在切换镜像下载%1模型（%2/%3）…")
+                                .arg(variantLabel(variant)).arg(index + 1).arg(total),
+                            true});
+            }
+        };
         const bool downloaded = OfflineModelDownloader::downloadWithFallback(
-            OfflineModelDownloader::githubMirrors(kReleaseBase + archiveName, false),
+            OfflineModelDownloader::githubMirrors(kReleaseBase + archiveName, !expectedModelSha.isEmpty()),
             archivePath,
             cancelled,
             [&](qint64 got, qint64 total) {
                 if (!onProgress) return;
+                if (got <= 0) {
+                    onProgress({baseFraction, QStringLiteral("正在连接并下载 PP-OCRv6 %1模型…").arg(variantLabel(variant)), true});
+                    return;
+                }
                 const double part = total > 0 ? double(got) / double(total) : 0.0;
                 const int pct = total > 0 ? qBound(0, qRound(part * 100.0), 100) : 0;
                 onProgress({baseFraction + part * modelWeight * 0.85,
                             total > 0 ? QStringLiteral("正在下载%1模型（%2%）…").arg(variantLabel(variant)).arg(pct)
-                                      : QStringLiteral("正在下载%1模型…").arg(variantLabel(variant))});
+                                      : QStringLiteral("正在下载%1模型…").arg(variantLabel(variant)),
+                            total <= 0});
             },
-            error);
+            error,
+            modelOptions);
         if (!downloaded) {
             QDir(tmpDir).removeRecursively();
             return false;
         }
-        if (onProgress) onProgress({baseFraction + modelWeight * 0.9, QStringLiteral("正在解压模型文件…")});
+        if (onProgress) onProgress({baseFraction + modelWeight * 0.9, QStringLiteral("正在校验并解压模型文件…"), false});
         const QString extractDir = QDir(tmpDir).filePath(QStringLiteral("x"));
         if (!OfflineModelDownloader::extractZip(archivePath, extractDir, error, &cancelled)) {
             QDir(tmpDir).removeRecursively();

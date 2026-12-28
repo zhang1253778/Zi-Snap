@@ -159,6 +159,13 @@ void SettingsWindow::buildOcrSettings(QVBoxLayout& page)
     ppProgressLayout->addWidget(ppStage);
     ppProgressRow->hide();
     ppLayout->addWidget(ppProgressRow);
+
+    auto* ppError = label({}, "secondary");
+    ppError->setObjectName(QStringLiteral("ppOcrError"));
+    ppError->setWordWrap(true);
+    ppError->hide();
+    ppLayout->addWidget(ppError);
+
     ppPanel->hide();
     cardLayout->addWidget(ppPanel);
 
@@ -358,17 +365,21 @@ void SettingsWindow::buildOcrSettings(QVBoxLayout& page)
         ppVariant->setCurrentIndex(qMax(0, ppVariant->findData(preferences_.ppOcrVariant)));
         refreshOcrContext();
     });
-    connect(ppVariant, &QComboBox::currentIndexChanged, this, [this, ppVariant, refreshOcrContext] {
+    connect(ppVariant, &QComboBox::currentIndexChanged, this, [this, ppVariant, ppError, refreshOcrContext] {
+        ppError->clear();
+        ppError->hide();
         auto next = preferences_;
         next.ppOcrVariant = ppVariant->currentData().toInt();
         apply(next);
         refreshOcrContext();
     });
-    connect(ppAction, &QPushButton::clicked, this, [this, ppVariant, ppBar, ppStage, ppBusy, refreshOcrContext] {
+    connect(ppAction, &QPushButton::clicked, this, [this, ppVariant, ppBar, ppStage, ppError, ppBusy, refreshOcrContext, setTone] {
         if (*ppBusy) {
             if (ppOcrCancel_) ppOcrCancel_->store(true);
             return;
         }
+        ppError->clear();
+        ppError->hide();
         const auto variant = PpOcrEngine::clampVariant(ppVariant->currentData().toInt());
         if (PpOcrEngine::isInstalled(variant)) {
             const bool removed = PpOcrEngine::uninstall(variant);
@@ -386,21 +397,28 @@ void SettingsWindow::buildOcrSettings(QVBoxLayout& page)
         const auto alive = alive_;
         const QPointer<QProgressBar> barGuard(ppBar);
         const QPointer<QLabel> stageGuard(ppStage);
-        ppBar->setValue(0);
-        ppStage->setText(QStringLiteral("准备下载 PP-OCRv6…"));
+        ppBar->setRange(0, 0);
+        ppStage->setText(QStringLiteral("正在连接下载服务器…"));
         refreshOcrContext();
 
         ppOcrWatcher_.disconnect(this);
         connect(&ppOcrWatcher_, &QFutureWatcher<std::pair<bool, QString>>::finished, this,
-            [this, variant, ppBusy, refreshOcrContext] {
+            [this, variant, ppBar, ppError, ppBusy, refreshOcrContext, setTone] {
                 const auto [ok, error] = ppOcrWatcher_.result();
                 *ppBusy = false;
+                ppBar->setRange(0, 100);
+                ppBar->setValue(ok ? 100 : 0);
                 refreshOcrContext();
                 refreshOcrEngines();
                 if (ok) {
+                    ppError->clear();
+                    ppError->hide();
                     showMessage(QStringLiteral("PP-OCRv6（%1）已安装，可直接使用。")
                                     .arg(PpOcrEngine::variantLabel(variant)));
                 } else if (!error.isEmpty()) {
+                    setTone(ppError, QStringLiteral("error"));
+                    ppError->setText(error);
+                    ppError->show();
                     showMessage(error);
                 }
             });
@@ -415,8 +433,16 @@ void SettingsWindow::buildOcrSettings(QVBoxLayout& page)
                     if (!app) return;
                     const int pct = qBound(0, qRound(progress.fraction * 100.0), 100);
                     const QString text = progress.stage;
-                    QMetaObject::invokeMethod(app, [barGuard, stageGuard, pct, text] {
-                        if (barGuard) barGuard->setValue(pct);
+                    const bool indeterminate = progress.indeterminate;
+                    QMetaObject::invokeMethod(app, [barGuard, stageGuard, pct, text, indeterminate] {
+                        if (barGuard) {
+                            if (indeterminate) {
+                                if (barGuard->minimum() != 0 || barGuard->maximum() != 0) barGuard->setRange(0, 0);
+                            } else {
+                                if (barGuard->minimum() != 0 || barGuard->maximum() != 100) barGuard->setRange(0, 100);
+                                barGuard->setValue(pct);
+                            }
+                        }
                         if (stageGuard) stageGuard->setText(text);
                     }, Qt::QueuedConnection);
                 },

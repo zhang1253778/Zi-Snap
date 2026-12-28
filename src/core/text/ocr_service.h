@@ -4,6 +4,7 @@
 
 #include <QColor>
 #include <QList>
+#include <QTransform>
 
 #include <array>
 
@@ -26,6 +27,12 @@ struct OcrTextStyle
     QString styledMarkup;
 };
 
+struct PreparedOcrImage
+{
+    QImage image;
+    QTransform toOriginal;
+};
+
 class OcrService
 {
 public:
@@ -35,6 +42,7 @@ public:
 
     static QString engineName(OcrEngine engine);
     static QString tidyCjkSpaces(const QString& text);
+    static PreparedOcrImage prepareImageForSystemOcr(const QImage& image, int maxDimension = 2600);
     QList<OcrEngineStatus> engines() const;
     TextRecognition recognize(const QImage& image, OcrEngine preference) const;
     static QList<OcrTextBlock> paragraphs(const QList<OcrTextBlock>& lines);

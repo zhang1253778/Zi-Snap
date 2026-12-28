@@ -1,7 +1,9 @@
 #include "ocr_service.h"
+#include "imaging/coordinate_mapper.h"
 #include "ppocr_engine.h"
 
 #include <QHash>
+#include <QPainter>
 #include <QRegularExpression>
 #include <QStringList>
 #include <QtMath>
@@ -372,6 +374,65 @@ QString OcrService::tidyCjkSpaces(const QString& text)
         out.append(ch);
     }
     return out;
+}
+
+PreparedOcrImage OcrService::prepareImageForSystemOcr(const QImage& image, int maxDimension)
+{
+    if (image.isNull() || image.width() <= 0 || image.height() <= 0) return {};
+    QImage base = image.convertToFormat(QImage::Format_RGB32);
+    if (base.isNull()) return {};
+
+    const int limit = maxDimension > 0 ? maxDimension : 2600;
+    const int pad = limit >= 128 ? 20 : qMax(0, (limit - 1) / 8);
+    const int innerLimit = qMax(1, limit - 2 * pad);
+
+    const int w = base.width();
+    const int h = base.height();
+    const int maxDim = qMax(w, h);
+    const int minDim = qMin(w, h);
+    double scale = 1.0;
+    if (w > innerLimit || h > innerLimit) {
+        scale = qMin(double(innerLimit) / double(w), double(innerLimit) / double(h));
+    } else if (!(w >= 1800 && h >= 1200)) {
+        const double targetScale = (minDim <= 64 && maxDim <= 800) ? 3.0 : 2.0;
+        const double maxByDim = double(innerLimit) / double(maxDim);
+        const double maxByArea = std::sqrt(16'000'000.0 / (double(w) * double(h)));
+        const double candidate = std::min({targetScale, maxByDim, maxByArea});
+        if (candidate >= 1.25) scale = candidate;
+    }
+
+    const int scaledW = qBound(1, qRound(w * scale), innerLimit);
+    const int scaledH = qBound(1, qRound(h * scale), innerLimit);
+    QImage scaled = (scaledW != w || scaledH != h)
+        ? base.scaled(scaledW, scaledH, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+              .convertToFormat(QImage::Format_RGB32)
+        : base;
+    if (scaled.isNull()) return {};
+
+    if (pad <= 0) {
+        return {std::move(scaled), CoordinateMapper::between(QRectF(0, 0, scaledW, scaledH), QRectF(image.rect()))};
+    }
+
+    QList<QColor> edgeSamples;
+    const int xStep = qMax(1, w / 16);
+    const int yStep = qMax(1, h / 16);
+    for (int x = 0; x < w; x += xStep) {
+        edgeSamples.append(base.pixelColor(x, 0));
+        edgeSamples.append(base.pixelColor(x, h - 1));
+    }
+    for (int y = 0; y < h; y += yStep) {
+        edgeSamples.append(base.pixelColor(0, y));
+        edgeSamples.append(base.pixelColor(w - 1, y));
+    }
+    const QColor borderColor = edgeSamples.isEmpty() ? QColor(Qt::white) : modeColor(edgeSamples, 3);
+
+    QImage padded(scaledW + 2 * pad, scaledH + 2 * pad, QImage::Format_RGB32);
+    padded.fill(borderColor);
+    QPainter painter(&padded);
+    painter.drawImage(pad, pad, scaled);
+    painter.end();
+
+    return {std::move(padded), CoordinateMapper::between(QRectF(pad, pad, scaledW, scaledH), QRectF(image.rect()))};
 }
 
 QString OcrService::engineName(OcrEngine engine)

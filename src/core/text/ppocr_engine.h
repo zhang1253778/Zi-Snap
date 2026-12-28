@@ -23,6 +23,7 @@ struct PpOcrDownloadProgress
 {
     double fraction = 0.0; // 0.0 .. 1.0
     QString stage;
+    bool indeterminate = false;
 };
 
 namespace PpOcrEngine {
@@ -32,6 +33,8 @@ PpOcrVariant clampVariant(int value);
 QString variantLabel(PpOcrVariant variant);
 bool isPlatformSupported();
 QString unsupportedReason();
+QString runtimeArchiveSha256();
+QString modelArchiveSha256(PpOcrVariant variant);
 
 QString runtimePath();
 QString modelDirectory(PpOcrVariant variant);

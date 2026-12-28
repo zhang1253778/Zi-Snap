@@ -20,8 +20,11 @@ struct DownloadOptions
     qint64 maxBytes = 256LL * 1024 * 1024;
     int stallTimeoutMs = 30000;
     bool allowLoopbackHttp = false;
+    int connectTimeoutMs = 12000;
+    std::function<void(int attemptIndex, int totalAttempts, const QString& url)> onAttempt = {};
 };
 
+void configureSystemNetworkProxy();
 QStringList githubMirrors(const QString& url, bool allowThirdPartyProxies = false);
 
 QString computeFileSha256(const QString& filePath);

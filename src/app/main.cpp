@@ -1,6 +1,7 @@
 #include "application.h"
 #include "config/app_logger.h"
 #include "config/single_instance_guard.h"
+#include "text/offline_model_downloader.h"
 #include "theme/brand_icons.h"
 
 #include <QApplication>
@@ -48,6 +49,7 @@ int main(int argc, char* argv[])
     if (argc == 2 && std::string_view(argv[1]) == "--check-runtime") return checkRuntime(argc, argv);
 
     QApplication app(argc, argv);
+    OfflineModelDownloader::configureSystemNetworkProxy();
     app.setOrganizationName(QStringLiteral("Zi-Snap"));
     app.setOrganizationDomain(QStringLiteral("zhang1253778.github.io"));
     app.setApplicationName(QStringLiteral("ZiSnap"));

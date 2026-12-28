@@ -2,7 +2,6 @@
 
 #if defined(Q_OS_WIN) && __has_include(<winrt/Windows.Media.Ocr.h>)
 #include "config/app_logger.h"
-#include "imaging/coordinate_mapper.h"
 #include "text/ocr_service.h"
 
 #include <QScopeGuard>
@@ -221,21 +220,8 @@ TextRecognition WindowsOcrBackend::recognize(const QImage& image) const
                 return {.error = QStringLiteral("未安装可用的 Windows OCR 语言（请在系统「设置 → 时间和语言 → 语言」中安装中文或英文语言包）。")};
             }
 
-            const int limit = int(OcrEngine::MaxImageDimension());
-            QImage pixels = image.convertToFormat(QImage::Format_RGB32);
-            if (pixels.isNull()) return {.error = QStringLiteral("无法转换 OCR 图片。")};
-
-            // Upscale small captures 2x so Windows OCR can read small UI/CJK fonts reliably.
-            const int maxDim = qMax(pixels.width(), pixels.height());
-            if (maxDim > 0 && maxDim < 1000 && maxDim * 2 <= limit
-                && qint64(pixels.width()) * 2 * pixels.height() * 2 <= 16'000'000) {
-                pixels = pixels.scaled(pixels.width() * 2, pixels.height() * 2,
-                                       Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
-                             .convertToFormat(QImage::Format_RGB32);
-            } else if (pixels.width() > limit || pixels.height() > limit) {
-                pixels = pixels.scaled(limit, limit, Qt::KeepAspectRatio, Qt::SmoothTransformation)
-                             .convertToFormat(QImage::Format_RGB32);
-            }
+            const auto prepared = OcrService::prepareImageForSystemOcr(image, int(OcrEngine::MaxImageDimension()));
+            const QImage& pixels = prepared.image;
             if (pixels.isNull()) return {.error = QStringLiteral("无法转换 OCR 图片。")};
 
             const uint32_t rowBytes = static_cast<uint32_t>(pixels.width()) * 4U;
@@ -255,7 +241,7 @@ TextRecognition WindowsOcrBackend::recognize(const QImage& image) const
             SoftwareBitmap bitmap(BitmapPixelFormat::Bgra8, pixels.width(), pixels.height(), BitmapAlphaMode::Ignore);
             bitmap.CopyFromBuffer(buffer);
 
-            const auto toPixels = CoordinateMapper::between(QRectF(pixels.rect()), QRectF(image.rect()));
+            const auto& toPixels = prepared.toOriginal;
             const QRectF imageRect(image.rect());
             const size_t maxAttempts = std::min<size_t>(engines.size(), 2);
             TextRecognition best;

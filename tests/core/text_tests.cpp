@@ -843,6 +843,14 @@ private slots:
         QCOMPARE(PpOcrEngine::clampVariant(0), PpOcrVariant::Tiny);
         QCOMPARE(PpOcrEngine::clampVariant(1), PpOcrVariant::Small);
         QCOMPARE(OcrService::engineName(OcrEngine::PpOcr), QStringLiteral("PP-OCRv6（离线增强）"));
+        const QRegularExpression sha256Re(QStringLiteral("^[0-9a-f]{64}$"));
+        if (PpOcrEngine::isPlatformSupported()) {
+            QVERIFY(sha256Re.match(PpOcrEngine::runtimeArchiveSha256()).hasMatch());
+        }
+        QVERIFY(sha256Re.match(PpOcrEngine::modelArchiveSha256(PpOcrVariant::Tiny)).hasMatch());
+        QVERIFY(sha256Re.match(PpOcrEngine::modelArchiveSha256(PpOcrVariant::Small)).hasMatch());
+        QVERIFY(PpOcrEngine::modelArchiveSha256(PpOcrVariant::Tiny)
+                != PpOcrEngine::modelArchiveSha256(PpOcrVariant::Small));
         QVERIFY(!PpOcrEngine::isInstalled(PpOcrVariant::Tiny));
         QVERIFY(!PpOcrEngine::isAnyInstalled());
         QVERIFY(!PpOcrEngine::backend().unavailableReason().isEmpty());
@@ -1142,6 +1150,37 @@ private slots:
                              });
         QTRY_VERIFY(trDone);
         QVERIFY(!trError.isEmpty());
+    }
+
+    void preparesSystemOcrImagesWithUpscalingBackgroundPaddingAndInverseTransform()
+    {
+        // Wide capture (>= 1000 px) still upscales 2x within MaxImageDimension and preserves dark border color.
+        QImage darkWide(1200, 120, QImage::Format_RGB32);
+        darkWide.fill(QColor(0x1E, 0x1E, 0x1E));
+        const auto preparedWide = OcrService::prepareImageForSystemOcr(darkWide, 2600);
+        QCOMPARE(preparedWide.image.size(), QSize(2440, 280));
+        QCOMPARE(preparedWide.image.pixelColor(2, 2), QColor(0x1E, 0x1E, 0x1E));
+        const QRectF mappedWide = preparedWide.toOriginal.mapRect(QRectF(20, 20, 2400, 240));
+        QCOMPARE(mappedWide.toAlignedRect(), QRect(0, 0, 1200, 120));
+
+        // Tiny single-line capture upscales 3x with 20px border padding and exact inverse mapping.
+        QImage tinyLine(200, 40, QImage::Format_RGB32);
+        tinyLine.fill(Qt::white);
+        const auto preparedTiny = OcrService::prepareImageForSystemOcr(tinyLine, 2600);
+        QCOMPARE(preparedTiny.image.size(), QSize(640, 160));
+        QCOMPARE(preparedTiny.image.pixelColor(0, 0), QColor(Qt::white));
+        const QRectF mappedTiny = preparedTiny.toOriginal.mapRect(QRectF(20 + 30, 20 + 15, 300, 60));
+        QCOMPARE(mappedTiny.toAlignedRect(), QRect(10, 5, 100, 20));
+
+        // Oversized capture downscales to stay within maxDimension including padding.
+        QImage huge(3200, 1600, QImage::Format_RGB32);
+        huge.fill(Qt::white);
+        const auto preparedHuge = OcrService::prepareImageForSystemOcr(huge, 2600);
+        QVERIFY(preparedHuge.image.width() <= 2600);
+        QVERIFY(preparedHuge.image.height() <= 2600);
+        const QRectF innerRect(20, 20, preparedHuge.image.width() - 40, preparedHuge.image.height() - 40);
+        const QRectF mappedHuge = preparedHuge.toOriginal.mapRect(innerRect);
+        QCOMPARE(mappedHuge.toAlignedRect(), QRect(0, 0, 3200, 1600));
     }
 };
 

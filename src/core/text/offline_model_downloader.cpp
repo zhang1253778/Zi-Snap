@@ -1,4 +1,5 @@
 #include "offline_model_downloader.h"
+#include "config/app_logger.h"
 #include "safe_archive.h"
 
 #include <QCryptographicHash>
@@ -8,6 +9,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QNetworkAccessManager>
+#include <QNetworkProxyFactory>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QSaveFile>
@@ -57,6 +59,11 @@ bool hasExpectedNativeMagic(const QByteArray& header)
 
 } // namespace
 
+void configureSystemNetworkProxy()
+{
+    QNetworkProxyFactory::setUseSystemConfiguration(true);
+}
+
 QStringList githubMirrors(const QString& url, bool allowThirdPartyProxies)
 {
     QStringList out{url};
@@ -65,6 +72,7 @@ QStringList githubMirrors(const QString& url, bool allowThirdPartyProxies)
         QStringLiteral("https://gh-proxy.com/"),
         QStringLiteral("https://ghfast.top/"),
         QStringLiteral("https://ghproxy.net/"),
+        QStringLiteral("https://gh.llkk.cc/"),
     };
     out.reserve(prefixes.size() + 1);
     for (const auto& prefix : prefixes) out.append(prefix + url);
@@ -248,17 +256,24 @@ bool downloadFile(const QString& url, const QString& destPath, const std::atomic
     request.setMaximumRedirectsAllowed(8);
     request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Zi-Snap/1.0"));
 
+    const int stallMs = qMax(1000, options.stallTimeoutMs);
+    const int initialTimeoutMs = options.connectTimeoutMs > 0
+        ? qMin(qMax(1000, options.connectTimeoutMs), stallMs)
+        : stallMs;
+
+    qCInfo(logText) << "Downloading asset" << info.fileName() << "from host" << parsedUrl.host();
     QNetworkReply* reply = manager.get(request);
     QEventLoop loop;
     QTimer stallTimer;
     stallTimer.setSingleShot(true);
-    stallTimer.setInterval(qMax(1000, options.stallTimeoutMs));
+    stallTimer.setInterval(initialTimeoutMs);
     QTimer cancelTimer;
     cancelTimer.setInterval(50);
 
     bool timedOut = false;
     bool writeError = false;
     bool sizeExceeded = false;
+    bool receivedPayload = false;
     qint64 totalBytes = 0;
     qint64 receivedBytes = 0;
     qint64 writtenBytes = 0;
@@ -292,18 +307,32 @@ bool downloadFile(const QString& url, const QString& destPath, const std::atomic
             reply->abort();
             return;
         }
+        const bool advanced = got > receivedBytes;
         receivedBytes = got;
         totalBytes = total > 0 ? total : totalBytes;
-        stallTimer.start();
+        if (advanced) {
+            if (!receivedPayload) {
+                receivedPayload = true;
+                stallTimer.setInterval(stallMs);
+            }
+            stallTimer.start();
+        }
         if (progress) progress(got, totalBytes);
     });
     QObject::connect(reply, &QNetworkReply::readyRead, &loop, [&] {
-        stallTimer.start();
         if (cancelled.load()) {
             reply->abort();
             return;
         }
-        appendData(reply->readAll());
+        const QByteArray chunk = reply->readAll();
+        if (!chunk.isEmpty()) {
+            if (!receivedPayload) {
+                receivedPayload = true;
+                stallTimer.setInterval(stallMs);
+            }
+            stallTimer.start();
+            appendData(chunk);
+        }
     });
     QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
 
@@ -313,7 +342,7 @@ bool downloadFile(const QString& url, const QString& destPath, const std::atomic
     stallTimer.stop();
     cancelTimer.stop();
 
-    appendData(reply->readAll());
+    if (reply->isOpen()) appendData(reply->readAll());
     outFile.flush();
     outFile.close();
 
@@ -324,26 +353,33 @@ bool downloadFile(const QString& url, const QString& destPath, const std::atomic
 
     if (cancelled.load()) {
         QFile::remove(partPath);
+        qCInfo(logText) << "Download cancelled for" << info.fileName();
         if (error) *error = QStringLiteral("已取消下载。");
         return false;
     }
     if (sizeExceeded) {
         QFile::remove(partPath);
+        qCWarning(logText) << "Download exceeded size cap for" << info.fileName() << "from" << parsedUrl.host();
         if (error) *error = QStringLiteral("下载文件体积超过安全上限。");
         return false;
     }
     if (writeError) {
         QFile::remove(partPath);
+        qCWarning(logText) << "Disk write error while downloading" << info.fileName();
         if (error) *error = QStringLiteral("写入磁盘失败，请检查剩余空间。");
         return false;
     }
     if (timedOut) {
         QFile::remove(partPath);
+        qCWarning(logText) << "Download timed out for" << info.fileName() << "from" << parsedUrl.host()
+                           << "after receiving" << writtenBytes << "bytes";
         if (error) *error = QStringLiteral("下载超时，请检查网络后重试。");
         return false;
     }
     if (netError != QNetworkReply::NoError || (httpStatus >= 400)) {
         QFile::remove(partPath);
+        qCWarning(logText) << "Download failed for" << info.fileName() << "from" << parsedUrl.host()
+                           << "http=" << httpStatus << "err=" << netErrorString;
         if (error) {
             *error = httpStatus >= 400
                 ? QStringLiteral("下载失败（HTTP %1）。").arg(httpStatus)
@@ -353,6 +389,7 @@ bool downloadFile(const QString& url, const QString& destPath, const std::atomic
     }
     if (writtenBytes <= 0 || QFileInfo(partPath).size() <= 0) {
         QFile::remove(partPath);
+        qCWarning(logText) << "Empty download response for" << info.fileName() << "from" << parsedUrl.host();
         if (error) *error = QStringLiteral("下载得到空文件。");
         return false;
     }
@@ -361,6 +398,7 @@ bool downloadFile(const QString& url, const QString& destPath, const std::atomic
         const QString actual = QString::fromLatin1(sha256.result().toHex());
         if (actual != expected) {
             QFile::remove(partPath);
+            qCWarning(logText) << "SHA-256 mismatch for" << info.fileName() << "from" << parsedUrl.host();
             if (error) *error = QStringLiteral("下载文件完整性校验失败（SHA-256 不匹配）。");
             return false;
         }
@@ -369,6 +407,7 @@ bool downloadFile(const QString& url, const QString& destPath, const std::atomic
         QFile::remove(partPath);
         return false;
     }
+    qCInfo(logText) << "Downloaded" << info.fileName() << "(" << writtenBytes << "bytes) from" << parsedUrl.host();
     if (progress) progress(receivedBytes > 0 ? receivedBytes : writtenBytes,
                            totalBytes > 0 ? totalBytes : writtenBytes);
     return true;
@@ -386,16 +425,22 @@ bool downloadWithFallback(const QStringList& urls, const QString& destPath, cons
                           const ByteProgress& progress, QString* error, const DownloadOptions& options)
 {
     QString lastError;
-    for (const auto& url : urls) {
+    const int total = int(urls.size());
+    for (int i = 0; i < total; ++i) {
+        const auto& url = urls.at(i);
         if (cancelled.load()) {
             if (error) *error = QStringLiteral("已取消下载。");
             return false;
         }
+        if (options.onAttempt) options.onAttempt(i, total, url);
         QString attemptError;
         if (downloadFile(url, destPath, cancelled, progress, &attemptError, options)) {
             return true;
         }
         lastError = attemptError;
+        if (i + 1 < total && !cancelled.load()) {
+            qCInfo(logText) << "Mirror attempt" << (i + 1) << "of" << total << "failed; trying next mirror";
+        }
     }
     if (error) *error = lastError.isEmpty() ? QStringLiteral("下载失败，请检查网络后重试。") : lastError;
     return false;
