@@ -5,7 +5,7 @@
       "name": "macos-conda",
       "displayName": "macOS · Conda dependencies and Apple Clang",
       "generator": "Ninja",
-      "binaryDir": "${sourceDir}/build/macos-conda",
+      "binaryDir": "${sourceDir}/build-local",
       "condition": {
         "type": "equals",
         "lhs": "${hostSystemName}",
@@ -14,11 +14,22 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
         "ZISNAP_SIGN_LOCAL_BUNDLE": true,
+        "ZISNAP_BUNDLE_NAME": "ZiSnap",
+        "ZISNAP_BUNDLE_OUTPUT_DIR": "${sourceDir}/build-local",
         "CMAKE_CXX_COMPILER": "/usr/bin/clang++",
         "CMAKE_OBJCXX_COMPILER": "/usr/bin/clang++",
         "CMAKE_OSX_SYSROOT": "macosx",
         "CMAKE_PREFIX_PATH": "${sourceDir}/.conda/envs/zisnap",
         "CMAKE_MAKE_PROGRAM": "${sourceDir}/.conda/envs/zisnap/bin/ninja"
+      }
+    },
+    {
+      "name": "macos-conda-test",
+      "displayName": "macOS · Conda temporary comparison build (ZiSnap-test.app)",
+      "inherits": "macos-conda",
+      "binaryDir": "${sourceDir}/build/macos-conda-test",
+      "cacheVariables": {
+        "ZISNAP_BUNDLE_NAME": "ZiSnap-test"
       }
     },
     {
@@ -37,6 +48,7 @@
       "binaryDir": "${sourceDir}/build/macos-conda-asan",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
+        "ZISNAP_BUNDLE_NAME": "ZiSnap-test",
         "ZISNAP_ENABLE_SANITIZERS": true
       }
     },
@@ -81,6 +93,10 @@
       "configurePreset": "macos-conda"
     },
     {
+      "name": "macos-conda-test",
+      "configurePreset": "macos-conda-test"
+    },
+    {
       "name": "macos-conda-release",
       "configurePreset": "macos-conda-release"
     },
@@ -102,6 +118,11 @@
     {
       "name": "macos-conda",
       "configurePreset": "macos-conda",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "macos-conda-test",
+      "configurePreset": "macos-conda-test",
       "output": { "outputOnFailure": true }
     },
     {

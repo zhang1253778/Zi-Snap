@@ -250,9 +250,22 @@ if(APPLE)
     enable_language(OBJCXX)
     option(ZISNAP_SIGN_LOCAL_BUNDLE "Sign the local macOS application bundle" ON)
     set(ZISNAP_CODESIGN_IDENTITY "ZiSnap Local Dev" CACHE STRING "Local macOS code-signing identity")
+    set(ZISNAP_BUNDLE_NAME "ZiSnap" CACHE STRING "macOS application bundle output name (ZiSnap or *-test)")
+    set(ZISNAP_BUNDLE_OUTPUT_DIR "" CACHE PATH "Output directory for the macOS .app bundle")
     if(ZISNAP_SIGN_LOCAL_BUNDLE AND NOT ZISNAP_CODESIGN_IDENTITY STREQUAL "ZiSnap Local Dev")
         message(FATAL_ERROR "Local macOS builds require ZISNAP_CODESIGN_IDENTITY=ZiSnap Local Dev.")
     endif()
+    if(ZISNAP_SIGN_LOCAL_BUNDLE AND NOT (ZISNAP_BUNDLE_NAME STREQUAL "ZiSnap" OR ZISNAP_BUNDLE_NAME MATCHES "-test$"))
+        message(FATAL_ERROR "Local macOS builds require ZISNAP_BUNDLE_NAME to be 'ZiSnap' or end with '-test' (got '${ZISNAP_BUNDLE_NAME}').")
+    endif()
+    if(ZISNAP_BUNDLE_OUTPUT_DIR)
+        set(_zisnap_bundle_output_dir "${ZISNAP_BUNDLE_OUTPUT_DIR}")
+    elseif(ZISNAP_SIGN_LOCAL_BUNDLE)
+        set(_zisnap_bundle_output_dir "${CMAKE_SOURCE_DIR}/build-local")
+    else()
+        set(_zisnap_bundle_output_dir "")
+    endif()
+    set(ZISNAP_BUNDLE_EXECUTABLE "${ZISNAP_BUNDLE_NAME}")
     find_library(APPKIT_FRAMEWORK AppKit REQUIRED)
     find_library(APPLICATIONSERVICES_FRAMEWORK ApplicationServices REQUIRED)
     find_library(AVFOUNDATION_FRAMEWORK AVFoundation REQUIRED)
@@ -284,10 +297,16 @@ if(APPLE)
     set_source_files_properties(${zisnap_macos_sources} PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     set_target_properties(zisnap_platform PROPERTIES OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED YES)
     set_target_properties(ZiSnap PROPERTIES
+        OUTPUT_NAME "${ZISNAP_BUNDLE_NAME}"
         MACOSX_BUNDLE_GUI_IDENTIFIER io.github.zhang1253778.zisnap
         MACOSX_BUNDLE_ICON_FILE ZiSnap.icns
         MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_BINARY_DIR}/ZiSnap-Info.plist"
     )
+    if(_zisnap_bundle_output_dir)
+        set_target_properties(ZiSnap PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY "${_zisnap_bundle_output_dir}"
+        )
+    endif()
     target_link_libraries(zisnap_platform PRIVATE
         Qt6::Widgets
         "${APPKIT_FRAMEWORK}"

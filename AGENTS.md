@@ -58,3 +58,13 @@
 1. 运行完整构建与 `ctest --output-on-failure`（包含架构门禁测试 `arch_guard_test`），确保零失败。
 2. 如新增、移动了服务类或公共组件，同步更新 `docs/CAPABILITY_MAP.md`。
 3. 在最终回复中简要列出：**复用了哪些现有模块、是否抽离了公共能力、以及测试运行结果**。
+
+---
+
+## 5. 本机构建与发布红线（详见 `BUILD_RULES.md`）
+
+每次进行本机编译打包或推送发版前，**必须无条件遵守 `BUILD_RULES.md` 的以下 4 条规定**：
+1. **唯一存放目录**：本机所有构建出来的 `.app` **只能**放在 `/Users/code/Zi-Snap/build-local/` 中，禁止在 `build/`、桌面、`/Applications` 等其他任何位置生成副本。
+2. **主程序只留 1 个**：目录内平时只保留一个主 App（`/Users/code/Zi-Snap/build-local/ZiSnap.app`），改完代码直接原地覆盖更新，不重复堆砌多版本。
+3. **测试版放同目录、名加 `-test`**：若确需临时测试版对比验证，必须放在同一目录主 App 旁边并命名为带 `-test` 后缀（`/Users/code/Zi-Snap/build-local/ZiSnap-test.app`）。
+4. **当前构建分工**：本机 Mac 仅做开发版调试；GitHub Actions 默认只构建并上传 Windows 的 `.exe` 安装版和 `.zip` 便携版（推 `v*` 标签或手动填 `release_tag` 自动覆盖 Release，不消耗 macOS 额度）。

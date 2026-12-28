@@ -6,13 +6,23 @@ Zi-Snap 支持 Apple 芯片 Mac（macOS 14 或更新版本）和 Windows x64。�
 
 本地预设使用系统 Apple Clang 和 Command Line Tools。CMake、Ninja 和 Qt 放在仓库的 `.conda/envs/zisnap` 下。
 
+本地构建与输出路径必须严格遵守 [BUILD_RULES.md](../BUILD_RULES.md)：所有本机 `.app` 产物仅输出到仓库根目录的 `build-local/` 下，平时只保留唯一的 `build-local/ZiSnap.app` 并原地覆盖更新。
+
 本地 macOS 构建与安装使用钥匙串中的 `ZiSnap Local Dev` 证书和私钥。签名身份不可用时，流程会在覆盖应用包前报错。已有构建目录如果还缓存着旧的签名身份，重新配置时传入 `-DZISNAP_CODESIGN_IDENTITY="ZiSnap Local Dev"`。CI 发布使用独立的构建预设。
 
 ```sh
 .conda/envs/zisnap/bin/cmake --preset macos-conda
 .conda/envs/zisnap/bin/cmake --build --preset macos-conda
 .conda/envs/zisnap/bin/ctest --preset macos-conda
-open build/macos-conda/ZiSnap.app
+open build-local/ZiSnap.app
+```
+
+若临时需要对比验证测试版，使用 `macos-conda-test` 预设，在主 App 旁生成 `build-local/ZiSnap-test.app`（不会在 `build/` 下生成 `.app` 副本）；验证完成后及时删除 `build-local/ZiSnap-test.app`：
+
+```sh
+.conda/envs/zisnap/bin/cmake --preset macos-conda-test
+.conda/envs/zisnap/bin/cmake --build --preset macos-conda-test --target ZiSnap
+open build-local/ZiSnap-test.app
 ```
 
 CTest 使用 Qt 的离屏平台和合成截图，覆盖窗口吸附、高分屏裁切、截图工具栏、标注、长图拼接，以及 MP4、AVI 和 GIF 的导出重试。系统录屏权限和平台原生截图仍需在桌面会话中验证。
