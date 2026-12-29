@@ -193,6 +193,24 @@ void CaptureTranslationView::start()
     }
 }
 
+void CaptureTranslationView::clearSelection()
+{
+    if (dictPopover_) dictPopover_->hide();
+    if (auto* plain = qobject_cast<QPlainTextEdit*>(widget())) {
+        auto cursor = plain->textCursor();
+        if (cursor.hasSelection()) {
+            cursor.clearSelection();
+            plain->setTextCursor(cursor);
+        }
+        return;
+    }
+    if (auto* content = widget()) {
+        for (auto* label : content->findChildren<QLabel*>(QStringLiteral("captureTranslationParagraph"))) {
+            if (label->hasSelectedText()) label->setSelection(0, 0);
+        }
+    }
+}
+
 void CaptureTranslationView::dismiss()
 {
     service_.reset();

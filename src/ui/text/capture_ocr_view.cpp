@@ -338,6 +338,26 @@ void CaptureOcrView::selectText(TextPoint from, TextPoint to)
     syncCopyAction();
 }
 
+void CaptureOcrView::clearSelection()
+{
+    dragStart_.reset();
+    const QScopedValueRollback guard(syncingSelection_, true);
+    for (auto* editor : editors_) {
+        auto cursor = editor->textCursor();
+        if (!cursor.hasSelection()) continue;
+        cursor.clearSelection();
+        editor->setTextCursor(cursor);
+    }
+    if (reflow_) {
+        auto cursor = reflow_->textCursor();
+        if (cursor.hasSelection()) {
+            cursor.clearSelection();
+            reflow_->setTextCursor(cursor);
+        }
+    }
+    syncCopyAction();
+}
+
 QString CaptureOcrView::selectedText() const
 {
     if (showingReflow()) {
@@ -415,6 +435,11 @@ bool CaptureOcrView::eventFilter(QObject* watched, QEvent* event)
         const auto* mouse = static_cast<QMouseEvent*>(event);
         if (type == QEvent::MouseButtonRelease && mouse->button() == Qt::RightButton) {
             emit dismissRequested();
+            return true;
+        }
+        if (type == QEvent::MouseButtonPress && mouse->button() == Qt::LeftButton
+            && (watched == this || watched == result_)) {
+            clearSelection();
             return true;
         }
         auto* editor = qobject_cast<QTextEdit*>(watched->parent());

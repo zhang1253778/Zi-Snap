@@ -204,6 +204,7 @@ void RegionOverlay::startOcr()
     }, Qt::QueuedConnection);
     if (auto* ocrButton = static_cast<QToolButton*>(toolbarItems_.value(CaptureToolbar::Item::Ocr))) ocrButton->setChecked(true);
     placeToolbar();
+    setCursor(Qt::ArrowCursor);
     setFocus(Qt::OtherFocusReason);
     update();
 }
@@ -229,6 +230,7 @@ void RegionOverlay::startTranslation(const std::function<void()>& openSettings)
     translation_ = new CaptureTranslationView(*this, themes_, selection, screenImage_, pixels, imageToView,
                                                preferences_.ocrEngine, openSettings, cached);
     placeSelectionInfo();
+    setCursor(Qt::ArrowCursor);
     setFocus(Qt::OtherFocusReason);
     translation_->start();
     update();

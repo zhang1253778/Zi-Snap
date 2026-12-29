@@ -29,6 +29,7 @@ public:
                    QTransform imageToView, OcrEngine engine, const TextRecognition* cached = nullptr,
                    const std::optional<QString>& draft = {});
     bool copyText() const;
+    void clearSelection();
     std::optional<QString> draft() const;
     void placeControls();
 

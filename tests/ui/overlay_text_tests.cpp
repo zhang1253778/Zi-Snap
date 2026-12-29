@@ -910,6 +910,95 @@ private slots:
         }
         QVERIFY2(brightPixels > 20, "Dark-background translation label must render bright/white text even in Light theme");
     }
+
+    void clickingOutsideOcrClearsSelectionWithoutRestartingCapture()
+    {
+        {
+            const QMutexLocker lock(&ocrMutex);
+            recognitionResult.text = QStringLiteral("Keep OCR active");
+            recognitionResult.lines = {{QStringLiteral("Keep OCR active"), QRectF(40, 40, 220, 44)}};
+        }
+        const QRect region(60, 50, 260, 140);
+        QImage screenshot(QApplication::primaryScreen()->size() * 2, QImage::Format_RGB32);
+        screenshot.setDevicePixelRatio(2);
+        screenshot.fill(Qt::white);
+        showOverlay(screenshot);
+        overlay_->enableTools([](CaptureTool, QImage, QRectF) {});
+        overlay_->selectRegion(region);
+        clickTool(QStringLiteral("OCR 文字识别"));
+
+        auto* view = overlay_->findChild<QWidget*>(QStringLiteral("captureOcrView"));
+        QVERIFY(view);
+        QTRY_VERIFY(!view->findChildren<QTextEdit*>(QStringLiteral("captureOcrParagraph")).isEmpty());
+        auto* editor = view->findChildren<QTextEdit*>(QStringLiteral("captureOcrParagraph")).first();
+        editor->selectAll();
+        QVERIFY(editor->textCursor().hasSelection());
+
+        const QPoint outside(12, 12);
+        QTest::mouseMove(overlay_, outside);
+        QCOMPARE(overlay_->cursor().shape(), Qt::ArrowCursor);
+
+        QTest::mousePress(overlay_, Qt::LeftButton, {}, outside);
+        QTest::mouseMove(overlay_, QPoint(38, 36));
+        QTest::mouseRelease(overlay_, Qt::LeftButton, {}, QPoint(38, 36));
+        QCoreApplication::processEvents();
+
+        QVERIFY2(overlay_->findChild<QWidget*>(QStringLiteral("captureOcrView")) == view && view->isVisible(),
+                 "Left-clicking outside must not dismiss OCR or restart capture");
+        QVERIFY2(!editor->textCursor().hasSelection(), "Left-clicking outside OCR must clear text selection");
+
+        QTest::mouseClick(overlay_, Qt::RightButton, {}, outside);
+        QTRY_VERIFY(!overlay_->findChild<QWidget*>(QStringLiteral("captureOcrView")));
+        QVERIFY(overlay_->findChild<QWidget*>(QStringLiteral("captureToolbar"))->isVisible());
+    }
+
+    void clickingOutsideTranslationClearsSelectionWithoutRestartingCapture()
+    {
+        const QJsonArray translations{QStringLiteral("Keep translation active")};
+        TranslationFixture server{QJsonValue(translations)};
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        QVERIFY(TranslationService::saveSettings({.endpoint = server.endpoint(), .target = QStringLiteral("en"),
+            .provider = TranslationService::Provider::LibreTranslate}));
+        {
+            const QMutexLocker lock(&ocrMutex);
+            recognitionResult.text = QStringLiteral("保持翻译层开启");
+            recognitionResult.lines = {{QStringLiteral("保持翻译层开启"), QRectF(40, 40, 220, 44)}};
+        }
+        const QRect region(60, 50, 260, 140);
+        QImage screenshot(QApplication::primaryScreen()->size() * 2, QImage::Format_RGB32);
+        screenshot.setDevicePixelRatio(2);
+        screenshot.fill(Qt::white);
+        showOverlay(screenshot);
+        overlay_->enableTools([](CaptureTool, QImage, QRectF) {});
+        overlay_->selectRegion(region);
+        clickTool(QStringLiteral("截图翻译"));
+
+        auto* layer = overlay_->findChild<QScrollArea*>(QStringLiteral("captureTranslationView"));
+        auto* copy = overlay_->findChild<QPushButton*>(QStringLiteral("copyCaptureTranslation"));
+        QVERIFY(layer && copy);
+        QTRY_VERIFY(copy->isVisible());
+        const auto paragraphs = layer->findChildren<QLabel*>(QStringLiteral("captureTranslationParagraph"));
+        QCOMPARE(paragraphs.size(), 1);
+        paragraphs.first()->setSelection(0, 4);
+        QVERIFY(paragraphs.first()->hasSelectedText());
+
+        const QPoint outside(12, 12);
+        QTest::mouseMove(overlay_, outside);
+        QCOMPARE(overlay_->cursor().shape(), Qt::ArrowCursor);
+
+        QTest::mousePress(overlay_, Qt::LeftButton, {}, outside);
+        QTest::mouseMove(overlay_, QPoint(38, 36));
+        QTest::mouseRelease(overlay_, Qt::LeftButton, {}, QPoint(38, 36));
+        QCoreApplication::processEvents();
+
+        QVERIFY2(overlay_->findChild<QScrollArea*>(QStringLiteral("captureTranslationView")) == layer && layer->isVisible(),
+                 "Left-clicking outside must not dismiss translation or restart capture");
+        QVERIFY2(!paragraphs.first()->hasSelectedText(), "Left-clicking outside translation must clear text selection");
+
+        QTest::mouseClick(overlay_, Qt::RightButton, {}, outside);
+        QTRY_VERIFY(!overlay_->findChild<QScrollArea*>(QStringLiteral("captureTranslationView")));
+        QVERIFY(overlay_->findChild<QWidget*>(QStringLiteral("captureToolbar"))->isVisible());
+    }
 };
 
 } // namespace

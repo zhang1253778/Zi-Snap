@@ -504,7 +504,13 @@ void RegionOverlay::mousePressEvent(QMouseEvent* event)
         canvas_->press(event->position());
         return;
     }
-    if (dismissOcr() || dismissTranslation()) confirmSelection();
+    if (ocr_ || translation_) {
+        if (ocr_) ocr_->clearSelection();
+        if (translation_) translation_->clearSelection();
+        setFocus(Qt::MouseFocusReason);
+        event->accept();
+        return;
+    }
     setFocus(Qt::MouseFocusReason);
     const auto position = event->position();
     const auto modifiers = event->modifiers();
@@ -554,7 +560,9 @@ void RegionOverlay::mouseMoveEvent(QMouseEvent* event)
         update();
     } else if (!confirmed_.isEmpty()) {
         if (!demo_ && !ocr_ && !translation_) canvas_->updateTextHover(event->position());
-        if (const auto link = canvas_->hoverLink(event->position())) {
+        if (ocr_ || translation_) {
+            setCursor(Qt::ArrowCursor);
+        } else if (const auto link = canvas_->hoverLink(event->position())) {
             setCursor(*link);
         } else if (const auto existing = demo_ ? std::nullopt : canvas_->existingCursor(event->position())) {
             setCursor(*existing);

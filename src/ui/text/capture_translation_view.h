@@ -24,6 +24,7 @@ public:
                            const TextRecognition* cached = nullptr);
     ~CaptureTranslationView() override;
     void start();
+    void clearSelection();
     void dismiss();
 
 protected:
