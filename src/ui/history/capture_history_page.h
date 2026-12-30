@@ -3,7 +3,6 @@
 #include "config/capture_history.h"
 #include "config/clipboard_history.h"
 
-#include <QFutureWatcher>
 #include <QHash>
 #include <QImage>
 #include <QPointer>
@@ -11,7 +10,6 @@
 #include <QTimer>
 #include <QWidget>
 
-#include <array>
 #include <functional>
 #include <optional>
 
@@ -34,6 +32,9 @@ public:
     CaptureHistoryPage(ThemeManager& themes, ClipboardHistory& clipboard, Category category, QWidget* parent = nullptr);
     void reload();
     void openOutputDirectory(QWidget& anchor);
+    qint64 thumbnailCacheBytes() const { return thumbnailCacheBytes_; }
+    qsizetype loadedThumbnailCardCount() const;
+    int activeThumbnailWorkerCount() const { return activeThumbnailWorkers_; }
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -52,19 +53,15 @@ private:
 
     static constexpr int kMaxThumbnailWorkers = 4;
     static constexpr int kMaxThumbnailCache = 64;
-    struct ThumbnailWorker
-    {
-        QFutureWatcher<QImage>* watcher = nullptr;
-        QPointer<Card> target;
-        QString cacheKey;
-        bool busy = false;
-    };
+    static constexpr qint64 kMaxThumbnailCacheBytes = 16LL * 1024 * 1024;
 
     void refresh();
     void refreshTags();
     void arrangeCards();
     void loadThumbnail();
     void cacheThumbnail(const QString& key, const QImage& image);
+    void clearThumbnailCache();
+    bool isCardNearViewport(const Card& card) const;
     void startPreview(Card& card);
     void leavePreview(const Card& card);
     void clearPreview();
@@ -97,8 +94,10 @@ private:
     QTimer layoutTimer_;
     QTimer searchTimer_;
     bool debounceSearch_ = false;
-    std::array<ThumbnailWorker, kMaxThumbnailWorkers> thumbnailWorkers_{};
+    int activeThumbnailWorkers_ = 0;
+    quint64 thumbnailGeneration_ = 0;
     QSet<const Card*> inFlightThumbnails_;
     QHash<QString, QImage> thumbnailCache_;
     QList<QString> thumbnailCacheOrder_;
+    qint64 thumbnailCacheBytes_ = 0;
 };

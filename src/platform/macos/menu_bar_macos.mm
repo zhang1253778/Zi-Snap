@@ -1,6 +1,7 @@
 #include "application_menu.h"
 
 #import <AppKit/AppKit.h>
+#import <QuartzCore/QuartzCore.h>
 #include <Carbon/Carbon.h>
 #include <mach-o/dyld.h>
 
@@ -19,7 +20,7 @@
 
 @interface ZiSnapMenuBarTarget : NSObject {
 @public
-    QMenu* contextMenu;
+    std::function<QMenu*()> ensureMenu;
     std::function<void()> startCapture;
 }
 - (void)activate:(NSStatusBarButton*)button;
@@ -31,6 +32,8 @@
     NSEvent* event = NSApp.currentEvent;
     if (event.type == NSEventTypeRightMouseUp ||
         (event.type == NSEventTypeLeftMouseUp && (event.modifierFlags & NSEventModifierFlagControl))) {
+        QMenu* contextMenu = ensureMenu ? ensureMenu() : nullptr;
+        if (!contextMenu) return;
         const NSRect bounds = button.bounds;
         const CGFloat bottom = button.isFlipped ? NSMaxY(bounds) : NSMinY(bounds);
         [contextMenu->toNSMenu() popUpMenuPositioningItem:nil
@@ -95,9 +98,13 @@ NSImage* makeDynamicAccentStatusImage(const QIcon& lightAccent, const QIcon& dar
 
 struct ApplicationMenu::Native
 {
-    QMenu menu;
-    QMenu dockMenu;
+    std::optional<QMenu> menu;
+    std::optional<QMenu> dockMenu;
     QObject reopenContext;
+    std::function<void(QMenu&)> populate;
+    QIcon lightAccentIcon;
+    QIcon darkAccentIcon;
+    std::function<std::pair<QIcon, QIcon>()> loadAccentIcons;
     std::function<void(Activation)> activate;
     NSStatusItem* item = nil;
     ZiSnapMenuBarTarget* target = nil;
@@ -107,6 +114,26 @@ struct ApplicationMenu::Native
     AEEventHandlerUPP previousReopen = nullptr;
     SRefCon previousRefcon = 0;
     bool reopenInstalled = false;
+
+    QMenu* ensureContextMenu()
+    {
+        if (!menu) {
+            menu.emplace();
+            menu->setObjectName(QStringLiteral("ziSnapTrayMenu"));
+            if (populate) populate(*menu);
+        }
+        return &*menu;
+    }
+
+    void ensureDockMenu()
+    {
+        if (!dockMenu) {
+            dockMenu.emplace();
+            dockMenu->setObjectName(QStringLiteral("ziSnapDockMenu"));
+            if (populate) populate(*dockMenu);
+            dockMenu->setAsDockMenu();
+        }
+    }
 
     void installReopenHandler()
     {
@@ -127,12 +154,11 @@ ApplicationMenu::ApplicationMenu(TrayIcons icons, const std::function<void(QMenu
                                  std::function<void(Activation)> activate)
     : native_(std::make_unique<Native>())
 {
+    native_->populate = populate;
     native_->activate = std::move(activate);
-    native_->menu.setObjectName(QStringLiteral("ziSnapTrayMenu"));
-    native_->dockMenu.setObjectName(QStringLiteral("ziSnapDockMenu"));
-    populate(native_->menu);
-    populate(native_->dockMenu);
-    native_->dockMenu.setAsDockMenu();
+    native_->lightAccentIcon = std::move(icons.lightAccent);
+    native_->darkAccentIcon = std::move(icons.darkAccent);
+    native_->loadAccentIcons = std::move(icons.loadAccentIcons);
     QTimer::singleShot(0, &native_->reopenContext, [native = native_.get()] { native->installReopenHandler(); });
 
     native_->item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
@@ -142,7 +168,6 @@ ApplicationMenu::ApplicationMenu(TrayIcons icons, const std::function<void(QMenu
 
     const QIcon& templateSource = !icons.macTemplate.isNull() ? icons.macTemplate : icons.light;
     native_->idleImage = makeMultiScaleStatusImage(templateSource, 18.0, YES);
-    native_->activeImage = makeDynamicAccentStatusImage(icons.lightAccent, icons.darkAccent, 18.0);
     if (native_->idleImage) {
         button.image = native_->idleImage;
     } else {
@@ -151,7 +176,7 @@ ApplicationMenu::ApplicationMenu(TrayIcons icons, const std::function<void(QMenu
     button.toolTip = @"Zi-Snap · 单击截图，右键打开菜单";
     [button setAccessibilityLabel:@"Zi-Snap"];
     native_->target = [[ZiSnapMenuBarTarget alloc] init];
-    native_->target->contextMenu = &native_->menu;
+    native_->target->ensureMenu = [native = native_.get()] { return native->ensureContextMenu(); };
     native_->target->startCapture = [native = native_.get()] { native->activate(Activation::CaptureOrResume); };
     button.target = native_->target;
     button.action = @selector(activate:);
@@ -182,6 +207,14 @@ void ApplicationMenu::setActive(bool active)
     native_->active = active;
     NSStatusBarButton* button = native_->item ? native_->item.button : nil;
     if (!button) return;
+    if (active && !native_->activeImage) {
+        if (native_->lightAccentIcon.isNull() && native_->darkAccentIcon.isNull() && native_->loadAccentIcons) {
+            auto [lightAcc, darkAcc] = native_->loadAccentIcons();
+            native_->lightAccentIcon = std::move(lightAcc);
+            native_->darkAccentIcon = std::move(darkAcc);
+        }
+        native_->activeImage = makeDynamicAccentStatusImage(native_->lightAccentIcon, native_->darkAccentIcon, 18.0);
+    }
     NSImage* image = (active && native_->activeImage) ? native_->activeImage : native_->idleImage;
     if (image) {
         button.image = image;
@@ -195,6 +228,11 @@ void ApplicationMenu::setActive(bool active)
 void ApplicationMenu::setDockIconVisible(bool visible)
 {
     if (QGuiApplication::platformName() != QLatin1String("cocoa") || !NSApp) return;
+    if (visible) {
+        native_->ensureDockMenu();
+    } else {
+        native_->dockMenu.reset();
+    }
     const NSApplicationActivationPolicy target = visible
         ? NSApplicationActivationPolicyRegular
         : NSApplicationActivationPolicyAccessory;
@@ -263,5 +301,25 @@ void configureBundlePluginPath()
 void configurePlatformApplication() {}
 
 void applyNativeWindowChrome(QWidget&, bool) {}
+
+void flushClosedNativeWindows()
+{
+    if (QGuiApplication::platformName() != QLatin1String("cocoa") || !NSApp) return;
+    @autoreleasepool {
+        [CATransaction flush];
+        NSEvent* wakeup = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
+                                             location:NSZeroPoint
+                                        modifierFlags:0
+                                            timestamp:0
+                                         windowNumber:0
+                                              context:nil
+                                              subtype:0
+                                                data1:0
+                                                data2:0];
+        if (wakeup) {
+            [NSApp postEvent:wakeup atStart:NO];
+        }
+    }
+}
 
 QString deployedPlatformPlugin() { return QStringLiteral("platforms/libqcocoa.dylib"); }

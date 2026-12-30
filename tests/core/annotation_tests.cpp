@@ -660,6 +660,223 @@ private slots:
         QVERIFY(doc.annotations().first().blurred);
         QCOMPARE(doc.render(base), gaussianRendered);
     }
+
+    void trimsImageHistoryWithinMemoryBudgetWhileKeepingLatestStep()
+    {
+        QImage base(400, 300, QImage::Format_ARGB32_Premultiplied);
+        for (int y = 0; y < base.height(); ++y) {
+            for (int x = 0; x < base.width(); ++x) {
+                base.setPixelColor(x, y, QColor((x * 3) % 255, (y * 5) % 255, (x + y) % 255));
+            }
+        }
+        AnnotationDocument doc;
+        doc.setGeometry(base.rect(), base.rect());
+        doc.style().blurred = true;
+        doc.style().mosaicBlockSize = 8;
+        doc.begin(AnnotationTool::Mosaic, QPointF(10, 10), false);
+        doc.end(QPointF(390, 290), base);
+        QCOMPARE(doc.annotations().size(), 1);
+
+        // Tight budget: force pruning when repeatedly resampling the large blur region.
+        doc.setImageHistoryMemoryBudget(600 * 1024);
+        for (int step = 0; step < 6; ++step) {
+            doc.beginEdit(0);
+            doc.moveEdit(QPointF(step % 2 == 0 ? 4 : -4, 0), base);
+            doc.finishEdit();
+        }
+        QVERIFY(doc.imageHistoryBytes() <= 600 * 1024 || doc.undoCount() == 1);
+        QVERIFY(doc.canUndo());
+        const QImage beforeUndo = doc.render(base);
+        QVERIFY(doc.undo());
+        QVERIFY(doc.render(base) != beforeUndo);
+        QVERIFY(doc.redo());
+        QCOMPARE(doc.render(base), beforeUndo);
+
+        // Budget of 0 still preserves the most recent undo step.
+        doc.setImageHistoryMemoryBudget(0);
+        QCOMPARE(doc.undoCount(), 1);
+        QVERIFY(doc.canUndo());
+    }
+
+    void releasesErasedMosaicImagesAndEnforcesBudgetAcrossBlurToggleAndReplay()
+    {
+        QImage base(320, 240, QImage::Format_ARGB32_Premultiplied);
+        for (int y = 0; y < base.height(); ++y) {
+            for (int x = 0; x < base.width(); ++x) {
+                base.setPixelColor(x, y, QColor((x * 7) % 255, (y * 11) % 255, (x + y) % 255));
+            }
+        }
+        AnnotationDocument doc;
+        doc.setGeometry(base.rect(), base.rect());
+        doc.style().blurred = true;
+        doc.style().mosaicBlockSize = 8;
+
+        // BUG-01: Erased annotations must transfer mosaic QImage into undo history and leave erased slot empty.
+        doc.begin(AnnotationTool::Mosaic, QPointF(10, 10), false);
+        doc.end(QPointF(310, 230), base);
+        QCOMPARE(doc.annotations().size(), 1);
+        const QImage withBlur = doc.render(base);
+        const qint64 singleImageBytes = doc.annotations().first().mosaic.sizeInBytes();
+        QVERIFY(singleImageBytes > 0);
+
+        doc.remove(0);
+        QVERIFY(doc.annotations().first().erased);
+        QVERIFY(doc.annotations().first().mosaic.isNull());
+        QCOMPARE(doc.imageHistoryBytes(), singleImageBytes);
+        QCOMPARE(doc.render(base), base);
+
+        // Undo restores the erased mosaic image; redo moves it back out of the erased annotation.
+        QVERIFY(doc.undo());
+        QVERIFY(!doc.annotations().first().erased);
+        QVERIFY(!doc.annotations().first().mosaic.isNull());
+        QCOMPARE(doc.render(base), withBlur);
+        QVERIFY(doc.redo());
+        QVERIFY(doc.annotations().first().erased);
+        QVERIFY(doc.annotations().first().mosaic.isNull());
+
+        // Erase via eraser gesture also clears the erased annotation image and recovers on undo.
+        doc.begin(AnnotationTool::Mosaic, QPointF(20, 20), false);
+        doc.end(QPointF(280, 200), base);
+        const QImage withSecondBlur = doc.render(base);
+        doc.begin(AnnotationTool::Eraser, QPointF(100, 100), false);
+        doc.end(QPointF(120, 100), base);
+        QVERIFY(doc.annotations()[1].erased);
+        QVERIFY(doc.annotations()[1].mosaic.isNull());
+        QVERIFY(doc.undo());
+        QCOMPARE(doc.render(base), withSecondBlur);
+
+        // Repeatedly adding and removing blurs under a tight budget must evict old erased images.
+        doc.clear();
+        const qint64 tightBudget = singleImageBytes + singleImageBytes / 2;
+        doc.setImageHistoryMemoryBudget(tightBudget);
+        for (int i = 0; i < 20; ++i) {
+            doc.begin(AnnotationTool::Mosaic, QPointF(10, 10), false);
+            doc.end(QPointF(310, 230), base);
+            doc.remove(doc.annotations().size() - 1);
+        }
+        for (const auto& ann : doc.annotations()) {
+            QVERIFY(ann.erased);
+            QVERIFY(ann.mosaic.isNull());
+        }
+        QVERIFY(doc.imageHistoryBytes() <= tightBudget);
+
+        // BUG-02A: Toggling blur/mosaic must evaluate budget AFTER replacing the active annotation image.
+        doc.clear();
+        doc.setImageHistoryMemoryBudget(tightBudget);
+        doc.begin(AnnotationTool::Mosaic, QPointF(10, 10), false);
+        doc.end(QPointF(310, 230), base);
+        for (int i = 0; i < 20; ++i) {
+            QVERIFY(doc.setAnnotationBlurred(0, i % 2 == 1, base));
+            QVERIFY(doc.imageHistoryBytes() <= tightBudget || doc.undoCount() == 1);
+        }
+
+        // BUG-02B: Undo/redo replay must re-check budget while keeping the step just undone redoable.
+        doc.clear();
+        doc.setImageHistoryMemoryBudget(tightBudget);
+        doc.begin(AnnotationTool::Mosaic, QPointF(10, 10), false);
+        doc.end(QPointF(310, 230), base);
+        doc.beginEdit(0);
+        doc.moveEdit(QPointF(2, 0), base);
+        doc.finishEdit();
+        doc.begin(AnnotationTool::Mosaic, QPointF(12, 12), false);
+        doc.end(QPointF(308, 228), base);
+        QVERIFY(doc.undo());
+        QVERIFY(doc.canRedo());
+        QVERIFY(doc.imageHistoryBytes() <= tightBudget);
+        QVERIFY(doc.redo());
+        QVERIFY(doc.canUndo());
+        QVERIFY(doc.imageHistoryBytes() <= tightBudget);
+    }
+
+    void rendersAllAnnotationTypesAndWatermarkEvenWhenUndoHistoryIsEvictedByBudget()
+    {
+        QImage base(320, 240, QImage::Format_ARGB32_Premultiplied);
+        for (int y = 0; y < base.height(); ++y) {
+            for (int x = 0; x < base.width(); ++x) {
+                base.setPixelColor(x, y, (x + y) % 2 ? Qt::white : Qt::black);
+            }
+        }
+        AnnotationDocument doc;
+        doc.setGeometry(base.rect(), base.rect());
+        doc.setImageHistoryMemoryBudget(1024);
+
+        // Add rectangle, arrow, text, watermark, mosaic, and Gaussian blur.
+        doc.style().color = Qt::red;
+        doc.style().filled = true;
+        doc.begin(AnnotationTool::Rectangle, QPointF(10, 10), false);
+        doc.end(QPointF(50, 50), base);
+
+        doc.style().color = Qt::green;
+        doc.begin(AnnotationTool::Arrow, QPointF(60, 25), false);
+        doc.end(QPointF(120, 25), base);
+
+        doc.style().color = Qt::blue;
+        doc.begin(AnnotationTool::Text, QPointF(130, 40), false);
+        doc.finishText(QStringLiteral("TEST"));
+
+        QVERIFY(doc.setWatermark(QStringLiteral("CONFIDENTIAL"), QColor(255, 0, 255), 24, 30, 60));
+
+        doc.style().blurred = false;
+        doc.style().mosaicBlockSize = 12;
+        doc.begin(AnnotationTool::Mosaic, QPointF(10, 70), false);
+        doc.end(QPointF(140, 220), base);
+
+        doc.style().blurred = true;
+        doc.style().mosaicBlockSize = 12;
+        doc.begin(AnnotationTool::Mosaic, QPointF(160, 70), false);
+        doc.end(QPointF(300, 220), base);
+        const qsizetype blurIdx = doc.annotations().size() - 1;
+
+        // Trigger a large image edit + undo so tiny budget evicts undo_ down to empty while all marks remain on canvas.
+        doc.beginEdit(blurIdx);
+        doc.moveEdit(QPointF(4, 0), base);
+        doc.finishEdit();
+        QVERIFY(doc.undo());
+        QVERIFY(!doc.canUndo());
+        QVERIFY(doc.canRedo());
+        QVERIFY(doc.hasVisibleAnnotations());
+        QVERIFY(doc.hasRenderableAnnotations());
+
+        const QImage rendered = doc.render(base);
+        QImage painted = base.copy();
+        {
+            QPainter painter(&painted);
+            doc.paint(painter, base, false);
+        }
+        QCOMPARE(rendered, painted);
+        // Verify rectangle, mosaic, and Gaussian blur occlusion remain intact in exported pixels.
+        QCOMPARE(rendered.pixelColor(30, 30), QColor(Qt::red));
+        QCOMPARE(rendered.pixelColor(75, 145), rendered.pixelColor(76, 145));
+        QVERIFY(rendered.pixelColor(75, 145) != base.pixelColor(75, 145));
+        const QColor blurCenter = rendered.pixelColor(230, 145);
+        QVERIFY(blurCenter.red() > 40 && blurCenter.red() < 215);
+
+        // Watermark-only state: excluded from hasVisibleAnnotations() for overlay interaction, included in hasRenderableAnnotations().
+        doc.clear();
+        doc.setImageHistoryMemoryBudget(1024);
+        QVERIFY(doc.setWatermark(QStringLiteral("ONLY-WM"), QColor(255, 0, 0), 28, 0, 80));
+        // Add and undo a blur so undo_ is evicted to empty while the watermark remains.
+        doc.style().blurred = true;
+        doc.begin(AnnotationTool::Mosaic, QPointF(10, 10), false);
+        doc.end(QPointF(200, 160), base);
+        QVERIFY(doc.undo());
+        QVERIFY(!doc.canUndo());
+        QVERIFY(!doc.hasVisibleAnnotations());
+        QVERIFY(doc.hasRenderableAnnotations());
+        QVERIFY(doc.render(base) != base);
+
+        // All annotations erased: neither visible nor renderable, render() shares base image directly.
+        doc.clear();
+        doc.style().blurred = true;
+        doc.begin(AnnotationTool::Mosaic, QPointF(20, 20), false);
+        doc.end(QPointF(120, 120), base);
+        doc.remove(0);
+        QVERIFY(!doc.hasVisibleAnnotations());
+        QVERIFY(!doc.hasRenderableAnnotations());
+        const QImage afterErase = doc.render(base);
+        QCOMPARE(afterErase, base);
+        QCOMPARE(afterErase.constBits(), base.constBits());
+    }
 };
 
 } // namespace

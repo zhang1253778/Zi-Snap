@@ -7,7 +7,9 @@
 #include "clipboard_monitor.h"
 #include "config/capture_history.h"
 #include "config/clipboard_history.h"
+#include "editor/collage_workspace.h"
 #include "editor/image_workspace.h"
+#include "editor/pinned_image_window.h"
 #include "capture/long_capture.h"
 #include "imaging/coordinate_mapper.h"
 #include "imaging/export_service.h"
@@ -1110,6 +1112,99 @@ private slots:
         loaded->close();
         editor_ = nullptr;
         QApplication::processEvents();
+    }
+
+    void preservesAnnotationsOnPinConfirmAndCollageRenderWhenUndoHistoryIsEvicted()
+    {
+        QImage base(240, 180, QImage::Format_ARGB32_Premultiplied);
+        for (int y = 0; y < base.height(); ++y) {
+            for (int x = 0; x < base.width(); ++x) {
+                base.setPixelColor(x, y, (x + y) % 2 ? Qt::white : Qt::black);
+            }
+        }
+
+        // 1. PinnedImageWindow confirm must bake Gaussian blur + rectangle even when annotation undo_ is empty.
+        {
+            ImageEditDocument doc(base);
+            doc.annotations().setImageHistoryMemoryBudget(1024);
+            doc.annotations().style().color = Qt::red;
+            doc.annotations().style().filled = true;
+            doc.annotations().begin(AnnotationTool::Rectangle, QPointF(12, 12), false);
+            doc.annotations().end(QPointF(52, 52), base);
+            doc.annotations().style().blurred = true;
+            doc.annotations().style().mosaicBlockSize = 12;
+            doc.annotations().begin(AnnotationTool::Mosaic, QPointF(70, 40), false);
+            doc.annotations().end(QPointF(210, 150), base);
+            doc.annotations().beginEdit(1);
+            doc.annotations().moveEdit(QPointF(4, 0), base);
+            doc.annotations().finishEdit();
+            QVERIFY(doc.annotations().undo());
+            QVERIFY(!doc.annotations().canUndo());
+            QVERIFY(doc.annotations().hasRenderableAnnotations());
+
+            const QImage expected = doc.renderedImage();
+            auto* pin = new PinnedImageWindow(std::move(doc), QRectF(40, 40, 240, 180));
+            QPointer<PinnedImageWindow> pinGuard(pin);
+            pin->show();
+            QApplication::processEvents();
+
+            // Enter inline editing via context menu and confirm via pinEditDone.
+            pinAction(*pin, QStringLiteral("原位编辑"));
+            QToolButton* done = nullptr;
+            QTRY_VERIFY(([&] {
+                for (auto* w : QApplication::topLevelWidgets()) {
+                    if (w->objectName() == QStringLiteral("captureToolbar") && w->isVisible()) {
+                        if (auto* btn = w->findChild<QToolButton*>(QStringLiteral("pinEditDone"))) {
+                            done = btn;
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            }()));
+            done->click();
+            QApplication::processEvents();
+
+            // Copy committed pin image and verify rectangle + Gaussian blur occlusion survived.
+            QApplication::clipboard()->clear();
+            pinAction(*pin, QStringLiteral("复制图片"));
+            const QImage copied = clipboardImage().convertToFormat(expected.format());
+            QCOMPARE(copied, expected);
+            QCOMPARE(copied.pixelColor(30, 30), QColor(Qt::red));
+            QVERIFY(copied.pixelColor(140, 95).red() > 40 && copied.pixelColor(140, 95).red() < 215);
+
+            pin->close();
+            QTRY_VERIFY(pinGuard.isNull());
+        }
+
+        // 2. CollageWorkspace::renderedImage() must include blur + watermark even when annotation undo_ is empty.
+        {
+            CollageWorkspace collage;
+            collage.addImage(base, QStringLiteral("checker.png"));
+            const QImage unannotated = collage.renderedImage();
+            QVERIFY(!unannotated.isNull());
+
+            auto& annotations = collage.annotations();
+            const QRectF bounds(QPointF(), unannotated.deviceIndependentSize());
+            annotations.setGeometry(bounds, bounds);
+            annotations.setImageHistoryMemoryBudget(1024);
+            QVERIFY(annotations.setWatermark(QStringLiteral("COLLAGE-WM"), QColor(255, 0, 0), 24, 0, 70));
+            annotations.style().blurred = true;
+            annotations.style().mosaicBlockSize = 12;
+            annotations.begin(AnnotationTool::Mosaic, QPointF(40, 40), false);
+            annotations.end(QPointF(200, 150), unannotated);
+            annotations.beginEdit(1);
+            annotations.moveEdit(QPointF(4, 0), unannotated);
+            annotations.finishEdit();
+            QVERIFY(annotations.undo());
+            QVERIFY(!annotations.canUndo());
+            QVERIFY(annotations.hasRenderableAnnotations());
+
+            const QImage rendered = collage.renderedImage();
+            QVERIFY(rendered != unannotated);
+            const QColor blurredPixel = rendered.pixelColor(120, 95);
+            QVERIFY(blurredPixel.red() > 40 && blurredPixel.red() < 215);
+        }
     }
 };
 

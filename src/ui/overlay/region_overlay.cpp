@@ -1,5 +1,6 @@
 #include "overlay/region_overlay.h"
 #include "capture/capture_selection.h"
+#include "config/perf_trace.h"
 #include "imaging/coordinate_mapper.h"
 #include "imaging/export_service.h"
 #include "theme/theme_manager.h"
@@ -78,10 +79,19 @@ RegionOverlay::RegionOverlay(ThemeManager& themes, QScreen& screen, QImage image
     connect(&hoverTimer_, &QTimer::timeout, this, &RegionOverlay::probeHoverElement);
     connect(&hoverProbe_, &QFutureWatcher<QRectF>::finished, this, &RegionOverlay::applyHoverElement);
     updateHover(QCursor::pos() - geometry().topLeft());
+    perfRequest_ = PerfTrace::activeCaptureRequest();
 
-    setupCanvasAndPopovers();
-    setupToolbar();
-    setupShortcuts();
+    {
+        PerfTrace::Scope scope("T5.canvas_popovers_us", perfRequest_);
+        setupCanvasAndPopovers();
+    }
+    if (demo_) {
+        ensureToolbarBuilt();
+    }
+    {
+        PerfTrace::Scope scope("T5.shortcuts_us", perfRequest_);
+        setupShortcuts();
+    }
     if (demo_) {
         selectRegion(rect());
         if (preferences_.demoDefaultTool == 0) {
@@ -101,15 +111,40 @@ RegionOverlay::RegionOverlay(ThemeManager& themes, QScreen& screen, QImage image
 void RegionOverlay::setupCanvasAndPopovers()
 {
     toolbar_->setAccessibleName(QStringLiteral("截图工具条"));
+    toolbar_->hide();
     toolbarLayout_ = CaptureToolbarWidgets::initialize(*toolbar_);
     canvas_ = new AnnotationCanvas(*this, screenImage_, annotations_, *annotationOptions_, !demo_, &preferences_.initialTools);
-    floatingTip_ = new FloatingTip(this);
     if (!demo_) {
-        toolPicker_ = new ToolPickerPopover(this);
+        shadow_ = CapturePreferences::currentScreenshotShadow();
         toolbar_->installEventFilter(this);
         annotationOptions_->installEventFilter(this);
+    }
+    connect(canvas_, &AnnotationCanvas::toolChanged, this, [this] {
+        if (!perfFirstToolEffective_ && canvas_->tool().has_value()) {
+            perfFirstToolEffective_ = true;
+            PerfTrace::record("T7.first_tool_effective", perfRequest_,
+                              static_cast<std::int64_t>(*canvas_->tool()), "tool");
+        }
+        if (toolPicker_) toolPicker_->hide();
+        if (demoLaser_) demoLaser_->setChecked(canvas_->tool() == AnnotationTool::Laser);
+        if (canvas_->tool()) dismissOcr();
+        placeToolbar();
+        scanQrSelection();
+    });
+    if (!demo_) {
+        connect(canvas_, &AnnotationCanvas::selectionChanged, this, &RegionOverlay::placeToolbar);
+        connect(&qrScanner_, &QrCodeService::resultsReady, this, &RegionOverlay::showQrResults);
+    }
+}
+
+ToolPickerPopover& RegionOverlay::ensureToolPicker()
+{
+    if (!toolPicker_) {
+        toolPicker_ = new ToolPickerPopover(this);
         toolPicker_->installEventFilter(this);
-        floatingTip_->setSuppressed([this] { return toolPicker_ && toolPicker_->isVisible(); });
+        if (floatingTip_) {
+            floatingTip_->setSuppressed([this] { return toolPicker_ && toolPicker_->isVisible(); });
+        }
         connect(toolPicker_, &ToolPickerPopover::entrySelected, this, [this](const QString& id) {
             if (const auto* tool = CaptureToolbar::find(id); tool && tool->annotation) {
                 const auto slot = tool->parentSlot.value_or(tool->id);
@@ -125,19 +160,23 @@ void RegionOverlay::setupCanvasAndPopovers()
             else if (id == QStringLiteral("qrcode")) scanQrManually();
         });
     }
-    connect(canvas_, &AnnotationCanvas::toolChanged, this, [this] {
-        if (toolPicker_) toolPicker_->hide();
-        if (demoLaser_) demoLaser_->setChecked(canvas_->tool() == AnnotationTool::Laser);
-        if (canvas_->tool()) dismissOcr();
-        placeToolbar();
-        scanQrSelection();
-    });
-    if (!demo_) {
-        connect(canvas_, &AnnotationCanvas::selectionChanged, this, &RegionOverlay::placeToolbar);
-        buildSelectionInfo();
-        magnifier_ = new PixelMagnifier(*this, screenImage_);
-        qrCard_ = new QrResultCard(this);
-        connect(&qrScanner_, &QrCodeService::resultsReady, this, &RegionOverlay::showQrResults);
+    return *toolPicker_;
+}
+
+void RegionOverlay::ensureToolbarBuilt()
+{
+    if (toolbarBuilt_) return;
+    PerfTrace::Scope scope("T5.toolbar_us", perfRequest_);
+    toolbarBuilt_ = true;
+    if (!floatingTip_) {
+        floatingTip_ = new FloatingTip(this);
+        if (!demo_) {
+            floatingTip_->setSuppressed([this] { return toolPicker_ && toolPicker_->isVisible(); });
+        }
+    }
+    setupToolbar();
+    if (toolsEnabled_ && !enabledButtonsAdded_) {
+        addEnabledToolButtons();
     }
 }
 
@@ -285,7 +324,11 @@ void RegionOverlay::setupShortcuts()
     }
 }
 
-RegionOverlay::~RegionOverlay() { delete canvas_; }
+RegionOverlay::~RegionOverlay()
+{
+    delete canvas_;
+    PerfTrace::record("T8.destroyed", perfRequest_);
+}
 
 
 QToolButton* RegionOverlay::addToolbarButton(CaptureToolbar::Item item, QAction* action)
@@ -397,6 +440,10 @@ QRect RegionOverlay::pixelBounds(QRectF selection) const
 
 void RegionOverlay::paintEvent(QPaintEvent*)
 {
+    if (screenImage_.isNull()) return;
+    if (!perfFirstPaintLogged_) {
+        PerfTrace::record("T6.first_paint_begin", perfRequest_);
+    }
     QPainter painter(this);
     if (demo_) {
         painter.drawImage(rect(), screenImage_);
@@ -407,23 +454,43 @@ void RegionOverlay::paintEvent(QPaintEvent*)
         canvas_->paint(painter);
         return;
     }
-    painter.drawImage(rect(), screenImage_);
+    painter.setCompositionMode(QPainter::CompositionMode_Source);
+    if (screenImage_.deviceIndependentSize().toSize() == size()) {
+        painter.drawImage(QPoint(0, 0), screenImage_);
+    } else {
+        painter.drawImage(rect(), screenImage_);
+    }
+    painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
 
     const bool showConfirmed = !confirmed_.isEmpty() && !selectingNewRegion();
     const QRectF selected = showConfirmed ? confirmed_ : dragging_ ? dragSelection() : hovered_;
     const bool hoverOnly = !showConfirmed && !dragging_ && !hovered_.isEmpty();
     if (!hoverOnly) {
-        QPainterPath shade;
-        shade.addRect(QRectF(rect()));
-        if (!selected.isEmpty()) {
-            if (showConfirmed && cornerRadius_ > 0) {
-                const auto r = qMin(qreal(cornerRadius_), qMin(selected.width(), selected.height()) / 2);
-                shade.addRoundedRect(selected, r, r);
-            } else {
-                shade.addRect(selected);
+        const QColor dim(0, 0, 0, 117);
+        if (selected.isEmpty()) {
+            painter.fillRect(rect(), dim);
+        } else if (showConfirmed && cornerRadius_ > 0) {
+            QPainterPath shade;
+            shade.addRect(QRectF(rect()));
+            const auto r = qMin(qreal(cornerRadius_), qMin(selected.width(), selected.height()) / 2);
+            shade.addRoundedRect(selected, r, r);
+            painter.fillPath(shade, dim);
+        } else {
+            const QRectF bounds(rect());
+            const QRectF hole = selected.intersected(bounds);
+            if (hole.top() > bounds.top()) {
+                painter.fillRect(QRectF(bounds.left(), bounds.top(), bounds.width(), hole.top() - bounds.top()), dim);
+            }
+            if (hole.bottom() < bounds.bottom()) {
+                painter.fillRect(QRectF(bounds.left(), hole.bottom(), bounds.width(), bounds.bottom() - hole.bottom()), dim);
+            }
+            if (hole.left() > bounds.left()) {
+                painter.fillRect(QRectF(bounds.left(), hole.top(), hole.left() - bounds.left(), hole.height()), dim);
+            }
+            if (hole.right() < bounds.right()) {
+                painter.fillRect(QRectF(hole.right(), hole.top(), bounds.right() - hole.right(), hole.height()), dim);
             }
         }
-        painter.fillPath(shade, QColor(0, 0, 0, 117));
     }
 
     if (showConfirmed && !pressed_) {
@@ -490,11 +557,24 @@ void RegionOverlay::paintEvent(QPaintEvent*)
         painter.setPen(Qt::white);
         painter.drawText(hint, Qt::AlignCenter, instruction);
     }
+    if (!perfFirstPaintLogged_) {
+        perfFirstPaintLogged_ = true;
+        PerfTrace::record("T6.first_paint_end", perfRequest_);
+        if (!demo_ && !toolbarBuilt_) {
+            QTimer::singleShot(25, this, [this] {
+                if (isVisible() && !toolbarBuilt_) ensureToolbarBuilt();
+            });
+        }
+    }
 }
 
 void RegionOverlay::mousePressEvent(QMouseEvent* event)
 {
     if (event->button() != Qt::LeftButton) return;
+    if (!perfFirstPressLogged_) {
+        perfFirstPressLogged_ = true;
+        PerfTrace::record("T6.first_press", perfRequest_);
+    }
     dismissShadowColorPopover();
     if (dismissQrCard()) {
         event->accept();
@@ -607,7 +687,7 @@ void RegionOverlay::mouseReleaseEvent(QMouseEvent* event)
             confirmed_ = {};
             toolbarPosition_.reset();
             wheelSteps_ = 0;
-            aspectLock_->setChecked(false);
+            if (aspectLock_) aspectLock_->setChecked(false);
             setCursor(Qt::CrossCursor);
             hideToolbar();
             placeSelectionInfo();
@@ -729,7 +809,8 @@ Qt::Edges RegionOverlay::edgesAt(QPointF position) const
 
 void RegionOverlay::adjustSelection(QPointF position)
 {
-    confirmed_ = CaptureSelection::adjust(adjustmentStart_, rect(), position - start_, activeEdges_, aspectLock_->isChecked());
+    confirmed_ = CaptureSelection::adjust(adjustmentStart_, rect(), position - start_, activeEdges_,
+                                          aspectLock_ && aspectLock_->isChecked());
 }
 
 void RegionOverlay::translateSelection(QPointF delta)
@@ -759,11 +840,12 @@ bool RegionOverlay::cancelAdjustment()
 
 void RegionOverlay::updateMagnifier()
 {
-    if (!magnifier_) return;
     if (!pressed_ || (!activeEdges_ && !(selectingNewRegion() && dragging_))) {
-        magnifier_->hide();
+        if (magnifier_) magnifier_->hide();
         return;
     }
+    if (demo_) return;
+    if (!magnifier_) magnifier_ = new PixelMagnifier(*this, screenImage_);
     auto focus = end_;
     if (activeEdges_.testFlag(Qt::LeftEdge)) focus.setX(confirmed_.left());
     else if (activeEdges_.testFlag(Qt::RightEdge)) focus.setX(confirmed_.right());
@@ -774,6 +856,7 @@ void RegionOverlay::updateMagnifier()
 
 void RegionOverlay::confirmSelection()
 {
+    PerfTrace::record("T7.selection_confirmed", perfRequest_);
     syncCanvasViewport();
     placeToolbar();
     scanQrSelection();
@@ -791,7 +874,7 @@ void RegionOverlay::selectRegion(QRectF region)
     confirmed_ = region;
     wheelSteps_ = 0;
     toolbarPosition_.reset();
-    if (!demo_) aspectLock_->setChecked(false);
+    if (!demo_ && aspectLock_) aspectLock_->setChecked(false);
     confirmSelection();
     if (const auto tool = std::exchange(nextTool_, std::nullopt)) {
         QTimer::singleShot(0, this, [this, tool = *tool] { useTool(tool); });

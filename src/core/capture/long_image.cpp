@@ -186,6 +186,14 @@ void LongImage::undo()
     undo_.reset();
 }
 
+void LongImage::clear()
+{
+    strips_.clear();
+    previous_ = {};
+    height_ = 0;
+    undo_.reset();
+}
+
 QImage LongImage::image(QSize bounds) const
 {
     if (strips_.isEmpty()) return {};

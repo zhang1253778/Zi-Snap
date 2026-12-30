@@ -899,6 +899,103 @@ private slots:
         QVERIFY(!rendered.isNull());
         QVERIFY(qint64(rendered.width()) * rendered.height() <= CollageDocument::kMaxRenderPixels);
     }
+
+    void bakesAnnotationsAndWatermarkDuringTransformsEvenWhenAnnotationUndoIsEmpty()
+    {
+        QImage base(240, 180, QImage::Format_ARGB32_Premultiplied);
+        for (int y = 0; y < base.height(); ++y) {
+            for (int x = 0; x < base.width(); ++x) {
+                base.setPixelColor(x, y, (x + y) % 2 ? Qt::white : Qt::black);
+            }
+        }
+        const auto evictAnnotationUndo = [&](ImageEditDocument& doc, qsizetype blurIdx) {
+            doc.annotations().beginEdit(blurIdx);
+            doc.annotations().moveEdit(QPointF(4, 0), doc.image());
+            doc.annotations().finishEdit();
+            QVERIFY(doc.annotations().undo());
+            QVERIFY(!doc.annotations().canUndo());
+            QVERIFY(doc.annotations().hasRenderableAnnotations());
+        };
+
+        // 1. Rotate, flip, and crop preserve rectangle, mosaic, Gaussian blur, and watermark when annotation undo_ is empty.
+        {
+            ImageEditDocument doc(base);
+            doc.annotations().setImageHistoryMemoryBudget(1024);
+            doc.annotations().style().color = Qt::red;
+            doc.annotations().style().filled = true;
+            doc.annotations().begin(AnnotationTool::Rectangle, QPointF(10, 10), false);
+            doc.annotations().end(QPointF(40, 40), base);
+            QVERIFY(doc.annotations().setWatermark(QStringLiteral("WM"), QColor(0, 0, 255), 24, 0, 60));
+            doc.annotations().style().blurred = true;
+            doc.annotations().style().mosaicBlockSize = 12;
+            doc.annotations().begin(AnnotationTool::Mosaic, QPointF(60, 40), false);
+            doc.annotations().end(QPointF(200, 150), base);
+            evictAnnotationUndo(doc, doc.annotations().annotations().size() - 1);
+
+            const QImage expectedBaked = doc.renderedImage();
+            QCOMPARE(expectedBaked.pixelColor(25, 25), QColor(Qt::red));
+            QVERIFY(expectedBaked.pixelColor(130, 95).red() > 40 && expectedBaked.pixelColor(130, 95).red() < 215);
+
+            QVERIFY(doc.rotateClockwise());
+            QCOMPARE(doc.image(), expectedBaked.transformed(QTransform().rotate(90)));
+        }
+
+        // 2. Flip and crop also bake active annotations when undo_ is empty.
+        {
+            ImageEditDocument doc(base);
+            doc.annotations().setImageHistoryMemoryBudget(64);
+            doc.annotations().style().blurred = false;
+            doc.annotations().style().mosaicBlockSize = 12;
+            doc.annotations().begin(AnnotationTool::Mosaic, QPointF(40, 30), false);
+            doc.annotations().end(QPointF(180, 140), base);
+            evictAnnotationUndo(doc, 0);
+            const QImage expectedBaked = doc.renderedImage();
+            QVERIFY(doc.flipHorizontally());
+            QCOMPARE(doc.image(), expectedBaked.transformed(QTransform().scale(-1, 1)));
+        }
+        {
+            ImageEditDocument doc(base);
+            doc.annotations().setImageHistoryMemoryBudget(1024);
+            doc.annotations().style().blurred = true;
+            doc.annotations().style().mosaicBlockSize = 12;
+            doc.annotations().begin(AnnotationTool::Mosaic, QPointF(20, 20), false);
+            doc.annotations().end(QPointF(180, 140), base);
+            evictAnnotationUndo(doc, 0);
+            const QImage expectedBaked = doc.renderedImage();
+            QVERIFY(doc.crop(QRect(20, 20, 160, 120), base.rect()));
+            QCOMPARE(doc.image(), expectedBaked.copy(QRect(20, 20, 160, 120)));
+        }
+
+        // 3. Watermark-only with empty annotation undo_ is still baked during rotation.
+        {
+            ImageEditDocument doc(base);
+            doc.annotations().setImageHistoryMemoryBudget(1024);
+            QVERIFY(doc.annotations().setWatermark(QStringLiteral("ONLY"), QColor(255, 0, 0), 28, 0, 80));
+            doc.annotations().style().blurred = true;
+            doc.annotations().begin(AnnotationTool::Mosaic, QPointF(10, 10), false);
+            doc.annotations().end(QPointF(180, 140), base);
+            QVERIFY(doc.annotations().undo());
+            QVERIFY(!doc.annotations().canUndo());
+            QVERIFY(!doc.annotations().hasVisibleAnnotations());
+            QVERIFY(doc.annotations().hasRenderableAnnotations());
+            const QImage expectedBaked = doc.renderedImage();
+            QVERIFY(expectedBaked != base);
+            QVERIFY(doc.rotateClockwise());
+            QCOMPARE(doc.image(), expectedBaked.transformed(QTransform().rotate(90)));
+        }
+
+        // 4. All annotations erased -> transform operates cleanly on unannotated base image.
+        {
+            ImageEditDocument doc(base);
+            doc.annotations().style().blurred = true;
+            doc.annotations().begin(AnnotationTool::Mosaic, QPointF(20, 20), false);
+            doc.annotations().end(QPointF(120, 120), base);
+            doc.annotations().remove(0);
+            QVERIFY(!doc.annotations().hasRenderableAnnotations());
+            QVERIFY(doc.rotateClockwise());
+            QCOMPARE(doc.image(), base.transformed(QTransform().rotate(90)));
+        }
+    }
 };
 
 } // namespace

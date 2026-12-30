@@ -276,6 +276,8 @@ void applyNativeWindowChrome(QWidget& window, bool darkTitleBar)
 #endif
 }
 
+void flushClosedNativeWindows() {}
+
 QString deployedPlatformPlugin()
 {
 #ifdef Q_OS_WIN

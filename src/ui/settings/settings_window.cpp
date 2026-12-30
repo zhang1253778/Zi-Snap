@@ -11,7 +11,9 @@
 #include <QApplication>
 #include <QButtonGroup>
 #include <QCheckBox>
+#include <QCloseEvent>
 #include <QComboBox>
+#include <QDialog>
 #include <QDir>
 #include <QFileDialog>
 #include <QFrame>
@@ -83,7 +85,9 @@ QSpinBox* SettingsWindow::preferenceNumber(const char* name, int CapturePreferen
 
 void SettingsWindow::updateResetButtons()
 {
+    if (!featureTabs_ || !resetFeatures_) return;
     const int tab = featureTabs_->currentIndex();
+    if (tab < 0 || tab >= int(std::size(featureTabInfo))) return;
     bool atDefaults = preferences_.atDefaults(featureTabInfo[tab].section);
     if (tab == Recognition) {
         const auto saved = TranslationService::loadSettings();
@@ -96,16 +100,16 @@ void SettingsWindow::updateResetButtons()
             && saved.stream == defaults.stream;
     }
     resetFeatures_->setEnabled(atDefaults == false);
-    resetToolbar_->setEnabled(!preferences_.atDefaults(appearanceTabs_->currentIndex() == 0
-        ? CapturePreferences::Section::Toolbar : CapturePreferences::Section::Appearance));
 }
 
 SettingsWindow::SettingsWindow(ThemeManager& themes, ClipboardHistory& clipboardHistory, CapturePreferences preferences, ApplySettings applySettings,
-                               std::function<void(ActionId)> runAction, std::function<void(bool)> suspendShortcuts)
+                               std::function<void(ActionId)> runAction, std::function<void(bool)> suspendShortcuts,
+                               QuickTranslationSession* quickTranslationSession)
     : themes_(themes), preferences_(std::move(preferences)), applySettings_(std::move(applySettings)),
-      suspendShortcuts_(std::move(suspendShortcuts))
+      suspendShortcuts_(std::move(suspendShortcuts)), quickTranslationSession_(quickTranslationSession)
 {
     setObjectName(QStringLiteral("settingsWindow"));
+    themes_.attachScope(*this, ThemeManager::StyleScope::Settings);
     setWindowTitle(QStringLiteral("Zi-Snap 设置中心"));
     resize(880, 600);
     setMinimumWidth(856);
@@ -203,22 +207,48 @@ SettingsWindow::SettingsWindow(ThemeManager& themes, ClipboardHistory& clipboard
     contentAreaLayout->addWidget(card);
     outer->addWidget(contentArea, 1);
 
-
     buildGlobalShortcuts();
 
-    quickTranslation_ = new QuickTranslationPage(themes, [this] { selectTranslationSettings(); },
-        [this](bool enabled) {
-            auto next = preferences_;
-            next.quickTranslateNewSession = enabled;
-            apply(next);
-        }, pages_);
-    pages_->addWidget(quickTranslation_);
+    const auto lazyPage = [this](auto build) {
+        auto* page = new QWidget;
+        const int index = pages_->addWidget(page);
+        connect(navigation_->button(index), &QAbstractButton::toggled, this, [this, page, build] {
+            build(page);
+            refreshControls();
+        }, Qt::SingleShotConnection);
+        return index;
+    };
+    translationPage_ = lazyPage([this](QWidget* page) {
+        auto* layout = new QVBoxLayout(page);
+        layout->setContentsMargins(0, 0, 0, 0);
+        quickTranslation_ = new QuickTranslationPage(themes_, [this] { selectTranslationSettings(); },
+            [this](bool enabled) {
+                auto next = preferences_;
+                next.quickTranslateNewSession = enabled;
+                apply(next);
+            }, page, quickTranslationSession_);
+        layout->addWidget(quickTranslation_);
+    });
+    lazyPage([this](QWidget* page) { buildSystemKeys(page); });
+    lazyPage([this](QWidget* page) { buildAppearance(page); });
+    featuresPage_ = lazyPage([this](QWidget* page) { buildFeatures(page); });
+    historyPage_ = lazyPage([this, &clipboardHistory](QWidget* page) { buildHistory(page, clipboardHistory); });
+    lazyPage([this](QWidget* page) { buildAbout(page); });
 
-    buildSystemKeys();
-    buildAppearance(themes);
+    connect(navigation_, &QButtonGroup::idToggled, this, [this](int page, bool checked) {
+        if (!checked) return;
+        endShortcutRecording();
+        pages_->setCurrentIndex(page);
+        if (page == featuresPage_ && featureTabs_) {
+            if (featureTabs_->currentIndex() != Basic) featureTabs_->setCurrentIndex(Basic);
+            else ensureFeatureTabBuilt(Basic);
+        }
+    });
+    refreshControls();
+}
 
-    auto* features = new QWidget;
-    featuresPage_ = pages_->addWidget(features);
+void SettingsWindow::buildFeatures(QWidget* features)
+{
     auto* featureLayout = new QVBoxLayout(features);
     featureLayout->setContentsMargins(contentInset, contentInset, contentInset, contentInset);
     featureLayout->setSpacing(16);
@@ -238,8 +268,12 @@ SettingsWindow::SettingsWindow(ThemeManager& themes, ClipboardHistory& clipboard
     featureLayout->addLayout(featureHeader);
     featurePages_ = new QStackedWidget;
     featurePages_->setObjectName(QStringLiteral("featurePages"));
+    for (size_t i = 0; i < featureTabBuilt_.size(); ++i) {
+        featurePages_->addWidget(new QWidget);
+    }
     featureLayout->addWidget(featurePages_, 1);
     connect(featureTabs_, &QTabBar::currentChanged, this, [this](int tab) {
+        ensureFeatureTabBuilt(tab);
         featurePages_->setCurrentIndex(tab);
         if (tab == Recognition) refreshOcrEngines();
 #ifdef Q_OS_MACOS
@@ -248,60 +282,48 @@ SettingsWindow::SettingsWindow(ThemeManager& themes, ClipboardHistory& clipboard
         updateResetButtons();
     });
     connect(resetFeatures, &QPushButton::clicked, this, &SettingsWindow::restoreFeatureDefaults);
-
-    buildBasic(*addScrollPage(*featurePages_, {}), themes);
-    buildRecording(*addScrollPage(*featurePages_, {}), themes);
-
-    buildFileOutput(*addScrollPage(*featurePages_, {}), themes);
-
-    auto* recognition = addScrollPage(*featurePages_, {});
-    buildOcrSettings(*recognition);
-    buildTranslationSettings(*recognition);
-    buildOfflineModelStorage(*recognition);
-    recognition->addStretch();
-
-    buildClipboard(*addScrollPage(*featurePages_, {}), themes);
-    buildOther(*addScrollPage(*featurePages_, {}), themes);
 #ifdef Q_OS_MACOS
     connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
         if (state == Qt::ApplicationActive && isVisible()) refreshAccessibilityPermission();
     });
 #endif
-    buildHistory(themes, clipboardHistory);
-    buildAbout();
+    refreshPreferences_.append([this] {
+        syncFeatureHelpVisibility();
+        updateResetButtons();
+    });
+    ensureFeatureTabBuilt(Basic);
+}
 
-    connect(navigation_, &QButtonGroup::idToggled, this, [this](int page, bool checked) {
-        if (!checked) return;
-        endShortcutRecording();
-        pages_->setCurrentIndex(page);
-        if (page == featuresPage_) featureTabs_->setCurrentIndex(Basic);
-    });
-    connect(theme_, &QComboBox::currentIndexChanged, this, [this] {
-        auto next = preferences_;
-        next.theme = static_cast<Qt::ColorScheme>(theme_->currentData().toInt());
-        apply(next);
-    });
-    const auto updateFeatures = [this] {
-        auto next = preferences_;
-        next.snapToWindows = snap_->isChecked();
-        next.snapToElements = snapToElements_->isChecked();
-        next.copyAutomatically = copy_->isChecked();
-        next.recordHistory = recordHistory_->isChecked();
-        next.recordFramesPerSecond = recordFps_->value();
-        next.screenshotCornerRadius = screenshotRadius_->value();
-        next.whiteboard = whiteboard_->isChecked();
-        next.toolbarAlignment = static_cast<CapturePreferences::ToolbarAlignment>(toolbarAlignment_->currentData().toInt());
-        apply(next);
-    };
-    connect(snap_, &QCheckBox::toggled, this, updateFeatures);
-    connect(snapToElements_, &QCheckBox::toggled, this, updateFeatures);
-    connect(copy_, &QCheckBox::toggled, this, updateFeatures);
-    connect(recordHistory_, &QCheckBox::toggled, this, updateFeatures);
-    connect(recordFps_, &QSpinBox::valueChanged, this, updateFeatures);
-    connect(screenshotRadius_, &QSpinBox::valueChanged, this, updateFeatures);
-    connect(whiteboard_, &QCheckBox::toggled, this, updateFeatures);
-    connect(toolbarAlignment_, &QComboBox::currentIndexChanged, this, updateFeatures);
+void SettingsWindow::ensureFeatureTabBuilt(int tab)
+{
+    if (!featurePages_ || tab < 0 || tab >= int(featureTabBuilt_.size()) || featureTabBuilt_[tab]) return;
+    featureTabBuilt_[tab] = true;
+    auto* host = featurePages_->widget(tab);
+    auto* page = addScrollPageIn(*host, {});
+    switch (tab) {
+    case Basic: buildBasic(*page, themes_); break;
+    case Recording: buildRecording(*page, themes_); break;
+    case Output: buildFileOutput(*page, themes_); break;
+    case Recognition:
+        buildOcrSettings(*page);
+        buildTranslationSettings(*page);
+        buildOfflineModelStorage(*page);
+        page->addStretch();
+        break;
+    case Clipboard: buildClipboard(*page, themes_); break;
+    case Other: buildOther(*page, themes_); break;
+    }
     refreshControls();
+#ifdef Q_OS_MACOS
+    if (tab == Basic || tab == Clipboard) refreshAccessibilityPermission();
+#endif
+}
+
+void SettingsWindow::syncFeatureHelpVisibility()
+{
+    for (auto* tip : findChildren<QPushButton*>(QStringLiteral("settingHelp"))) {
+        tip->setVisible(preferences_.featureTips);
+    }
 }
 
 SettingsWindow::~SettingsWindow()
@@ -320,11 +342,9 @@ SettingsWindow::~SettingsWindow()
     endShortcutRecording();
 }
 
-void SettingsWindow::buildHistory(ThemeManager& themes, ClipboardHistory& clipboardHistory)
+void SettingsWindow::buildHistory(QWidget* page, ClipboardHistory& clipboardHistory)
 {
-    auto* page = new QWidget(pages_);
     page->setObjectName(QStringLiteral("captureHistoryPage"));
-    historyPage_ = pages_->addWidget(page);
     auto* layout = new QVBoxLayout(page);
     layout->setContentsMargins(contentInset, contentInset, contentInset, 16);
     layout->setSpacing(12);
@@ -365,7 +385,7 @@ void SettingsWindow::buildHistory(ThemeManager& themes, ClipboardHistory& clipbo
     historyPages_ = new QStackedWidget;
     using Category = CaptureHistoryPage::Category;
     for (const auto category : {Category::Screenshot, Category::Clipboard, Category::Recording}) {
-        historyPages_->addWidget(new CaptureHistoryPage(themes, clipboardHistory, category, historyPages_));
+        historyPages_->addWidget(new CaptureHistoryPage(themes_, clipboardHistory, category, historyPages_));
     }
     constexpr auto clipboardTab = int(Category::Clipboard);
     layout->addWidget(historyPages_, 1);
@@ -413,10 +433,11 @@ void SettingsWindow::buildHistory(ThemeManager& themes, ClipboardHistory& clipbo
 
 void SettingsWindow::selectHistoryPage()
 {
-    historyTabs_->setCurrentIndex(int(CaptureHistoryPage::Category::Screenshot));
     auto* item = navigation_->button(historyPage_);
-    if (item->isChecked()) static_cast<CaptureHistoryPage*>(historyPages_->currentWidget())->reload();
-    else item->setChecked(true);
+    const bool reload = item->isChecked() && historyTabs_->currentIndex() == int(CaptureHistoryPage::Category::Screenshot);
+    item->setChecked(true);
+    historyTabs_->setCurrentIndex(int(CaptureHistoryPage::Category::Screenshot));
+    if (reload) static_cast<CaptureHistoryPage*>(historyPages_->currentWidget())->reload();
 }
 
 void SettingsWindow::selectClipboardHistory()
@@ -439,7 +460,7 @@ void SettingsWindow::selectTranslationPage(const QString& text)
 
 void SettingsWindow::selectTranslationPage()
 {
-    navigation_->button(pages_->indexOf(quickTranslation_))->setChecked(true);
+    navigation_->button(translationPage_)->setChecked(true);
     quickTranslation_->focusInput();
 }
 
@@ -447,7 +468,30 @@ void SettingsWindow::selectTranslationSettings()
 {
     navigation_->button(featuresPage_)->setChecked(true);
     featureTabs_->setCurrentIndex(Recognition);
-    static_cast<QScrollArea*>(featurePages_->widget(Recognition))->ensureWidgetVisible(translationSettingsAnchor_, 0, 8);
+    ensureFeatureTabBuilt(Recognition);
+    if (auto* scroll = featurePages_->widget(Recognition)->findChild<QScrollArea*>()) {
+        if (translationSettingsAnchor_) scroll->ensureWidgetVisible(translationSettingsAnchor_, 0, 8);
+    }
+}
+
+void SettingsWindow::syncPreferences(const CapturePreferences& preferences)
+{
+    preferences_ = preferences;
+    refreshControls();
+}
+
+bool SettingsWindow::hasActiveTasks() const
+{
+    if (recordingRow_ >= 0) return true;
+    if (ppOcrWatcher_.isRunning() || offlineTranslationWatcher_.isRunning()
+        || modelMigrationWatcher_.isRunning() || ocrEngines_.isRunning()) {
+        return true;
+    }
+    if (quickTranslation_ && quickTranslation_->hasActiveWork()) return true;
+    for (const auto* dialog : findChildren<QDialog*>()) {
+        if (dialog && dialog->isVisible()) return true;
+    }
+    return false;
 }
 
 bool SettingsWindow::event(QEvent* event)
@@ -464,9 +508,17 @@ void SettingsWindow::showEvent(QShowEvent* event)
     QWidget::showEvent(event);
     for (const auto& refresh : refreshVisualIcons_) refresh();
 #ifdef Q_OS_MACOS
-    refreshAccessibilityPermission();
+    if (featureTabs_) refreshAccessibilityPermission();
 #endif
-    if (pages_->currentIndex() == featuresPage_ && featureTabs_->currentIndex() == Recognition) refreshOcrEngines();
+    if (pages_->currentIndex() == featuresPage_ && featureTabs_ && featureTabs_->currentIndex() == Recognition) {
+        refreshOcrEngines();
+    }
+}
+
+void SettingsWindow::closeEvent(QCloseEvent* event)
+{
+    endShortcutRecording();
+    QWidget::closeEvent(event);
 }
 
 void SettingsWindow::showMessage(const QString& error)
@@ -498,34 +550,10 @@ bool SettingsWindow::apply(CapturePreferences preferences, Change change, int sh
 void SettingsWindow::refreshControls()
 {
     for (int i = 0; i < globalShortcutCount; ++i) updateShortcutRow(i);
-    findChild<QPushButton*>(QStringLiteral("resetGlobalShortcuts"))->setEnabled(preferences_.shortcuts != ActionRegistry::defaultShortcuts());
-    const QSignalBlocker themeGuard(theme_);
-    const QSignalBlocker snapGuard(snap_);
-    const QSignalBlocker snapToElementsGuard(snapToElements_);
-    const QSignalBlocker copyGuard(copy_);
-    const QSignalBlocker historyGuard(recordHistory_);
-    const QSignalBlocker fpsGuard(recordFps_);
-    const QSignalBlocker radiusGuard(screenshotRadius_);
-    const QSignalBlocker whiteboardGuard(whiteboard_);
-    const QSignalBlocker alignmentGuard(toolbarAlignment_);
-    const QSignalBlocker ocrEngineGuard(ocrEngine_);
-    theme_->setCurrentIndex(theme_->findData(int(preferences_.theme)));
+    if (auto* reset = findChild<QPushButton*>(QStringLiteral("resetGlobalShortcuts"))) {
+        reset->setEnabled(preferences_.shortcuts != ActionRegistry::defaultShortcuts());
+    }
     themes_.setToolbarAppearance(preferences_.toolbarAppearance);
-    toolbarAppearance_->setItems(preferences_.toolbarLayout(toolbarKind_), toolbarKind_);
     if (resetSystemKeys_) resetSystemKeys_->setEnabled(!preferences_.atDefaults(CapturePreferences::Section::SystemKeys));
-
-    snap_->setChecked(preferences_.snapToWindows);
-    snapToElements_->setChecked(preferences_.snapToElements);
-    snapToElements_->setEnabled(preferences_.snapToWindows);
-    copy_->setChecked(preferences_.copyAutomatically);
-    recordHistory_->setChecked(preferences_.recordHistory);
-    recordFps_->setValue(preferences_.recordFramesPerSecond);
-    screenshotRadius_->setValue(preferences_.screenshotCornerRadius);
-    refreshFileOutput();
     for (const auto& refresh : refreshPreferences_) refresh();
-    for (auto* tip : findChildren<QPushButton*>(QStringLiteral("settingHelp"))) tip->setVisible(preferences_.featureTips);
-    updateResetButtons();
-    whiteboard_->setChecked(preferences_.whiteboard);
-    toolbarAlignment_->setCurrentIndex(toolbarAlignment_->findData(int(preferences_.toolbarAlignment)));
-    ocrEngine_->setCurrentIndex(ocrEngine_->findData(int(preferences_.ocrEngine)));
 }

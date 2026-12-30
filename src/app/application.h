@@ -9,6 +9,7 @@
 #include "overlay/region_overlay.h"
 #include "platform/screen_capture.h"
 #include "settings/settings_window.h"
+#include "text/quick_translation_session.h"
 #include "theme/theme_manager.h"
 
 #include <QDir>
@@ -23,6 +24,7 @@ class ZiSnapApplication final : public QObject
 public:
     explicit ZiSnapApplication(QApplication& app);
     void handleExternalActivation();
+    void handlePerfCommand(const QByteArray& payload);
 
 private:
     static bool isRegularAppWindow(const QWidget* widget);
@@ -39,6 +41,10 @@ private:
                                   const QString& path, bool promote, int retries);
     void showClipboardTip(const QString& text);
     SettingsWindow::ApplyResult apply(const CapturePreferences& next, SettingsWindow::Change change);
+    bool applyExternalPreferences(const CapturePreferences& next);
+    SettingsWindow& ensureSettings();
+    void scheduleSettingsRelease();
+    void releaseSettingsIfIdle();
     void updateClipboardMonitor();
     void restoreShortcuts(const GlobalShortcutSequences& previous);
     void refreshShortcutStatus();
@@ -84,10 +90,14 @@ private:
     ThemeManager themes_;
     std::array<std::optional<GlobalShortcut>, globalShortcutCount> shortcuts_;
     ClipboardHistory clipboardHistory_{
-        QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)).filePath(QStringLiteral("clipboard")),
+        !qEnvironmentVariable("ZISNAP_TEST_DATA_DIR").trimmed().isEmpty()
+            ? QDir(qEnvironmentVariable("ZISNAP_TEST_DATA_DIR").trimmed()).filePath(QStringLiteral("clipboard"))
+            : QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)).filePath(QStringLiteral("clipboard")),
         preferences_.clipboardEntryLimit, preferences_.clipboardDiskBudgetMiB * 1024LL * 1024};
     std::unique_ptr<QObject> clipboardMonitor_;
-    SettingsWindow settings_;
+    QuickTranslationSession quickTranslationSession_;
+    QPointer<SettingsWindow> settings_;
+    QTimer settingsReleaseTimer_;
     std::unique_ptr<ClipboardPopup> clipboardPopup_;
     std::unique_ptr<FloatingTip> clipboardTip_;
     ClipboardPasteTarget clipboardTarget_;

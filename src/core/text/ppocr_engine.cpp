@@ -2,6 +2,7 @@
 
 #include "config/app_logger.h"
 #include "config/capture_preferences.h"
+#include "idle_release_scheduler.h"
 #include "lw_infer.h"
 #include "model_manager.h"
 #include "offline_model_downloader.h"
@@ -113,6 +114,22 @@ RuntimeState& runtimeState()
 {
     static RuntimeState state;
     return state;
+}
+
+void unloadLocked(RuntimeState& state);
+
+IdleReleaseScheduler& idleScheduler()
+{
+    static IdleReleaseScheduler scheduler(90'000, [](quint64 expectedGeneration) {
+        auto& state = runtimeState();
+        std::lock_guard<std::mutex> lock(state.mutex);
+        if (!idleScheduler().isIdleAt(expectedGeneration)) return;
+        if (state.ocr || state.library) {
+            unloadLocked(state);
+            qCInfo(logText) << "Unloaded idle PP-OCRv6 model runtime";
+        }
+    });
+    return scheduler;
 }
 
 void unloadLocked(RuntimeState& state)
@@ -262,6 +279,7 @@ public:
             return {.error = QStringLiteral("未检测到可用的 PP-OCRv6 模型文件。")};
         }
 
+        const IdleReleaseScheduler::ActiveGuard activeGuard(idleScheduler());
         auto& state = runtimeState();
         std::lock_guard<std::mutex> lock(state.mutex);
         QString initError;
@@ -666,9 +684,20 @@ bool uninstall(PpOcrVariant variant)
 
 void release()
 {
+    idleScheduler().cancel();
     auto& state = runtimeState();
     std::lock_guard<std::mutex> lock(state.mutex);
     unloadLocked(state);
+}
+
+void setIdleUnloadTimeoutMs(int ms)
+{
+    idleScheduler().setTimeoutMs(ms);
+}
+
+int idleUnloadTimeoutMs()
+{
+    return idleScheduler().timeoutMs();
 }
 
 const OcrBackend& backend()

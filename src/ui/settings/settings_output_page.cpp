@@ -122,6 +122,25 @@ void SettingsWindow::buildFileOutput(QVBoxLayout& page, ThemeManager& themes)
     addRow(page, QStringLiteral("截图导出圆角"), screenshotRadius_);
     addRow(page, QStringLiteral("截图导出阴影"),
            preferenceToggle(themes, "screenshotExportShadow", &CapturePreferences::screenshotExportShadow));
+    const auto updateOutputToggles = [this] {
+        auto next = preferences_;
+        next.copyAutomatically = copy_->isChecked();
+        next.recordHistory = recordHistory_->isChecked();
+        next.screenshotCornerRadius = screenshotRadius_->value();
+        apply(next);
+    };
+    connect(copy_, &QCheckBox::toggled, this, updateOutputToggles);
+    connect(recordHistory_, &QCheckBox::toggled, this, updateOutputToggles);
+    connect(screenshotRadius_, &QSpinBox::valueChanged, this, updateOutputToggles);
+    refreshPreferences_.append([this] {
+        const QSignalBlocker copyGuard(copy_);
+        const QSignalBlocker historyGuard(recordHistory_);
+        const QSignalBlocker radiusGuard(screenshotRadius_);
+        copy_->setChecked(preferences_.copyAutomatically);
+        recordHistory_->setChecked(preferences_.recordHistory);
+        screenshotRadius_->setValue(preferences_.screenshotCornerRadius);
+        refreshFileOutput();
+    });
     page.addStretch();
 }
 

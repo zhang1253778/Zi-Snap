@@ -23,6 +23,7 @@
 #include <QVBoxLayout>
 
 #include <functional>
+#include <mutex>
 #include <utility>
 
 namespace {
@@ -137,8 +138,39 @@ private:
 
 namespace HistoryMedia {
 
+namespace {
+std::mutex& decodeHookMutex()
+{
+    static std::mutex mutex;
+    return mutex;
+}
+
+std::function<void(const QString&)>& decodeHookStorage()
+{
+    static std::function<void(const QString&)> hook;
+    return hook;
+}
+
+void invokeDecodeHook(const QString& path)
+{
+    std::function<void(const QString&)> hook;
+    {
+        std::lock_guard<std::mutex> lock(decodeHookMutex());
+        hook = decodeHookStorage();
+    }
+    if (hook) hook(path);
+}
+} // namespace
+
+void setThumbnailDecodeHookForTesting(std::function<void(const QString& path)> hook)
+{
+    std::lock_guard<std::mutex> lock(decodeHookMutex());
+    decodeHookStorage() = std::move(hook);
+}
+
 QImage readForDisplay(CaptureOutputKind kind, const QString& path, QSize bounds, qreal dpr)
 {
+    invokeDecodeHook(path);
     auto image = kind == CaptureOutputKind::Recording ? RecordingThumbnail::read(path, bounds * dpr)
                                                       : ImageIO::read(path, bounds * dpr);
     image.setDevicePixelRatio(dpr);
@@ -149,6 +181,7 @@ QImage readClipboardImage(const ClipboardHistoryEntry& entry, QSize bounds, qrea
 {
     if (entry.isImage()) {
         if (thumbnail) {
+            invokeDecodeHook(entry.path);
             auto image = ClipboardHistory::thumbnail(entry);
             if (!image.isNull()) {
                 image.setDevicePixelRatio(dpr);
@@ -289,6 +322,11 @@ CaptureHistoryPage::Card::Card(CaptureHistoryPage& page, Entry entry)
     });
 }
 
+bool CaptureHistoryPage::Card::supportsThumbnail() const
+{
+    return !entry_.clipboard || entry_.clipboard->isImage() || entry_.clipboard->hasImageFiles();
+}
+
 void CaptureHistoryPage::Card::setThumbnail(const QImage& image)
 {
     loaded_ = true;
@@ -302,6 +340,14 @@ void CaptureHistoryPage::Card::setThumbnail(const QImage& image)
     image_->setAlignment(Qt::AlignCenter);
     image_->setContentsMargins(0, 0, 0, 0);
     fitThumbnail();
+}
+
+void CaptureHistoryPage::Card::releaseThumbnail()
+{
+    if (!loaded_ || !supportsThumbnail()) return;
+    loaded_ = false;
+    thumb_ = {};
+    image_->clear();
 }
 
 void CaptureHistoryPage::Card::resizeEvent(QResizeEvent* event)
@@ -402,5 +448,9 @@ void CaptureHistoryPage::Card::fitThumbnail()
 {
     if (thumb_.isNull()) return;
     const auto limit = (image_->size() * thumb_.devicePixelRatio()).boundedTo(thumb_.size());
+    if (limit == thumb_.size()) {
+        image_->setPixmap(thumb_);
+        return;
+    }
     image_->setPixmap(thumb_.scaled(limit, Qt::KeepAspectRatio, Qt::SmoothTransformation));
 }

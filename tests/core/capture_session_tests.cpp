@@ -360,6 +360,10 @@ private slots:
         LongImage stripeStitcher;
         QCOMPARE(stripeStitcher.append(stripesA), LongImage::Append::Added);
         QCOMPARE(stripeStitcher.append(stripesB), LongImage::Append::NoOverlap);
+        QVERIFY(!stripeStitcher.isEmpty());
+        stripeStitcher.clear();
+        QVERIFY(stripeStitcher.isEmpty());
+        QVERIFY(stripeStitcher.image().isNull());
     }
     void savesRecordingAsynchronouslyAndDrivesNativeStream()
     {

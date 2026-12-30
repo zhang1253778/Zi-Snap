@@ -1,4 +1,5 @@
 #include "global_shortcut.h"
+#include "config/perf_trace.h"
 
 #include <QCoreApplication>
 
@@ -74,6 +75,7 @@ struct GlobalShortcut::Native
         if (type != "windows_dispatcher_MSG" && type != "windows_generic_MSG") return false;
         const auto* message = static_cast<MSG*>(event);
         if (message->message != WM_HOTKEY || !activeId || message->wParam != WPARAM(activeId)) return false;
+        PerfTrace::stashTrigger(PerfTrace::TriggerSource::GlobalHotkey);
         activated();
         return true;
     }
@@ -91,6 +93,7 @@ GlobalShortcut::GlobalShortcut(std::function<void()> activated) : native_(std::m
         if (GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID,
                               nullptr, sizeof(id), nullptr, &id) != noErr ||
             id.signature != shortcutSignature || id.id != self.activeId) return eventNotHandledErr;
+        PerfTrace::stashTrigger(PerfTrace::TriggerSource::GlobalHotkey);
         self.activated();
         return noErr;
     }, 1, &type, native_.get(), &native_->handler);

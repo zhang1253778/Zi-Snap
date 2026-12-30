@@ -6,6 +6,7 @@
 #include "common/popover_bubble.h"
 #include "common/prop_slider.h"
 #include "common/qr_result_card.h"
+#include "config/perf_trace.h"
 #include "overlay/capture_toolbar_widgets.h"
 #include "text/capture_ocr_view.h"
 #include "theme/snowair_icons.h"
@@ -178,14 +179,21 @@ bool RegionOverlay::dismissShadowColorPopover()
     return true;
 }
 
+void RegionOverlay::ensureSelectionInfo()
+{
+    if (demo_ || selectionInfo_) return;
+    buildSelectionInfo();
+}
+
 void RegionOverlay::placeSelectionInfo()
 {
-    if (!selectionInfo_) return;
+    if (demo_) return;
     dismissShadowColorPopover();
     if (confirmed_.isEmpty() || selectingNewRegion() || ocr_ || translation_) {
-        selectionInfo_->hide();
+        if (selectionInfo_) selectionInfo_->hide();
         return;
     }
+    ensureSelectionInfo();
     const auto pixels = pixelBounds(confirmed_);
     selectionOrigin_->setText(QStringLiteral("%1, %2").arg(pixels.x()).arg(pixels.y()));
     selectionSize_->setText(QStringLiteral("%1 × %2 px").arg(pixels.width()).arg(pixels.height()));
@@ -291,6 +299,7 @@ void RegionOverlay::updateDemoAutoHide(bool hovered)
 void RegionOverlay::toggleToolbar()
 {
     if (confirmed_.isEmpty() || pressed_ || translation_ || saveDialog_) return;
+    ensureToolbarBuilt();
     toolbarCollapsed_ = !toolbarCollapsed_;
     setFocus(Qt::OtherFocusReason);
     placeToolbar();
@@ -311,6 +320,10 @@ void RegionOverlay::hideToolbar()
 
 bool RegionOverlay::eventFilter(QObject* watched, QEvent* event)
 {
+    if (watched == toolbar_ && event->type() == QEvent::Paint && !perfToolbarPainted_ && toolbar_->isVisible()) {
+        perfToolbarPainted_ = true;
+        PerfTrace::record("T7.toolbar_first_paint", perfRequest_);
+    }
     if (watched == shadowToggle_) {
         if (event->type() == QEvent::Enter) {
             shadowPopoverHideTimer_.stop();
@@ -357,7 +370,7 @@ bool RegionOverlay::eventFilter(QObject* watched, QEvent* event)
         if (event->type() == QEvent::Enter) updateDemoAutoHide(true);
         else if (event->type() == QEvent::Leave) updateDemoAutoHide(false);
     }
-    if (toolPicker_ && !demo_ && toolbar_->isVisible()) {
+    if (!demo_ && toolbar_->isVisible()) {
         auto* button = qobject_cast<QToolButton*>(watched);
         if (button && button->parentWidget() == toolbar_) {
             const auto item = static_cast<CaptureToolbar::Item>(button->property("toolbarItem").toInt());
@@ -373,14 +386,14 @@ bool RegionOverlay::eventFilter(QObject* watched, QEvent* event)
                 }
                 if (!entries.isEmpty()) {
                     if (floatingTip_) floatingTip_->hideFor();
-                    toolPicker_->openFor(button, entries, toolbarWorkArea());
-                } else {
+                    ensureToolPicker().openFor(button, entries, toolbarWorkArea());
+                } else if (toolPicker_) {
                     toolPicker_->scheduleHide();
                 }
             } else if (event->type() == QEvent::Leave) {
-                if (toolPicker_->anchorWidget() == button) toolPicker_->scheduleHide();
+                if (toolPicker_ && toolPicker_->anchorWidget() == button) toolPicker_->scheduleHide();
             } else if (event->type() == QEvent::MouseButtonPress) {
-                toolPicker_->hide();
+                if (toolPicker_) toolPicker_->hide();
             }
         }
     }
@@ -390,6 +403,7 @@ bool RegionOverlay::eventFilter(QObject* watched, QEvent* event)
 void RegionOverlay::placeToolbar()
 {
     if (translation_ || confirmed_.isEmpty() || pressed_) return;
+    ensureToolbarBuilt();
     placeSelectionInfo();
     const auto workArea = toolbarWorkArea();
     CaptureToolbarWidgets::fit(*toolbarLayout_, workArea.width());
@@ -425,6 +439,10 @@ void RegionOverlay::placeToolbar()
         if (expandToolbar_) expandToolbar_->hide();
         toolbar_->show();
         toolbar_->raise();
+        if (!perfToolbarLogged_) {
+            perfToolbarLogged_ = true;
+            PerfTrace::record("T7.toolbar_visible", perfRequest_);
+        }
         placeAnnotationOptions(workArea);
     }
     if (ocr_) ocr_->placeControls();

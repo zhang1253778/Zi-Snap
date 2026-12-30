@@ -105,10 +105,7 @@ void PopoverBubble::placeForAnchor(const QRect& anchor, const QRect& workArea,
 void PopoverBubble::placeForWidget(QWidget* anchor, const QRect& workArea, bool preferBelow, int gap)
 {
     if (!anchor) return;
-    const QRect anchorRect = parentWidget()
-        ? QRect(anchor->mapTo(parentWidget(), QPoint(0, 0)), anchor->size())
-        : QRect(anchor->mapToGlobal(QPoint(0, 0)), anchor->size());
-    placeForAnchor(anchorRect, workArea, preferBelow, gap);
+    placeForAnchor(UiHelpers::anchorRectInSpace(*anchor, *this), workArea, preferBelow, gap);
 }
 
 QPainterPath PopoverBubble::bubblePath() const

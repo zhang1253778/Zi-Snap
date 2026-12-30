@@ -122,13 +122,13 @@ private slots:
         image.setPixelColor(end * 2, QColor("#0B1621"));
         showOverlay(image);
         QTRY_VERIFY(overlay_->isActiveWindow());
-        auto* lens = overlay_->findChild<QWidget*>(QStringLiteral("pixelMagnifier"));
-        QVERIFY(lens && !lens->isVisible());
+        QVERIFY(!overlay_->findChild<QWidget*>(QStringLiteral("pixelMagnifier")));
         QTest::mouseMove(overlay_, start);
         QTest::mousePress(overlay_, Qt::LeftButton, {}, start);
-        QVERIFY(!lens->isVisible());
+        QVERIFY(!overlay_->findChild<QWidget*>(QStringLiteral("pixelMagnifier")));
         QTest::mouseMove(overlay_, first);
-        QVERIFY(lens->isVisible());
+        auto* lens = overlay_->findChild<QWidget*>(QStringLiteral("pixelMagnifier"));
+        QVERIFY(lens && lens->isVisible());
         QCOMPARE(lens->pos(), first + QPoint(12, 12));
         QCOMPARE(lens->accessibleDescription(), QStringLiteral("320, 300 · #123456"));
         const auto preview = lens->grab();
@@ -164,14 +164,14 @@ private slots:
         image.setPixelColor(corner, QColor("#FBDE3A"));
         showOverlay(image);
         overlay_->selectRegion(QRectF(origin, original));
-        auto* lens = overlay_->findChild<QWidget*>(QStringLiteral("pixelMagnifier"));
-        QVERIFY(lens && !lens->isVisible());
+        QVERIFY(!overlay_->findChild<QWidget*>(QStringLiteral("pixelMagnifier")));
 
         const QPoint offset(3, 3);
         const auto grip = (QRectF(origin, original).bottomRight() - QPointF(offset)).toPoint();
         QTest::mousePress(overlay_, Qt::LeftButton, {}, grip);
         QTest::mouseMove(overlay_, corner - offset);
-        QVERIFY(lens->isVisible());
+        auto* lens = overlay_->findChild<QWidget*>(QStringLiteral("pixelMagnifier"));
+        QVERIFY(lens && lens->isVisible());
         QVERIFY(overlay_->rect().contains(lens->geometry()));
         QVERIFY(lens->geometry().right() < corner.x() - offset.x());
         QVERIFY(lens->geometry().bottom() < corner.y() - offset.y());
@@ -515,8 +515,7 @@ private slots:
         const QRect region(70, 30, 270, 265);
         drag(overlay_, region.topLeft(), QPoint(region.x() + region.width(), region.y() + region.height()));
 
-        const auto* card = overlay_->findChild<QWidget*>(QStringLiteral("qrResultBubble"));
-        QVERIFY(card);
+        QVERIFY(!overlay_->findChild<QWidget*>(QStringLiteral("qrResultBubble")));
         QTRY_COMPARE(overlay_->findChildren<QPushButton*>(QStringLiteral("qrBadge")).size(), 2);
         auto badges = overlay_->findChildren<QPushButton*>(QStringLiteral("qrBadge"));
         std::ranges::sort(badges, {}, &QWidget::x);
@@ -531,13 +530,14 @@ private slots:
             QVERIFY(badge->isVisible() && badge->text().isEmpty() && !badge->icon().isNull());
             QCOMPARE(badge->size(), QSize(36, 36));
         }
+        QTest::mouseClick(webBadge, Qt::LeftButton);
+        const auto* card = overlay_->findChild<QWidget*>(QStringLiteral("qrResultBubble"));
+        QVERIFY(card && card->isVisible());
         auto* text = card->findChild<QPlainTextEdit*>(QStringLiteral("qrResultText"));
         auto* link = card->findChild<QPushButton*>(QStringLiteral("qrOpenLink"));
         auto* copy = card->findChild<QPushButton*>(QStringLiteral("qrCopyContent"));
         QVERIFY(text && link && copy);
         QVERIFY(copy->text().isEmpty() && !copy->icon().isNull());
-        QTest::mouseClick(webBadge, Qt::LeftButton);
-        QVERIFY(card->isVisible());
         QCOMPARE(text->toPlainText(), QrFixtures::webText);
         QVERIFY(link->isVisible());
         QVERIFY(card->geometry().bottom() < webBadge->geometry().top());
@@ -666,12 +666,14 @@ private slots:
         showOverlay(image);
         QTRY_VERIFY(overlay_->isActiveWindow());
         overlay_->selectRegion(QRectF(20, 40, 140, 160));
+        QVERIFY(!overlay_->findChild<QWidget*>(QStringLiteral("qrResultBubble")));
+        QTest::keyClick(overlay_, Qt::Key_Q);
         auto* card = overlay_->findChild<QWidget*>(QStringLiteral("qrResultBubble"));
+        QVERIFY(card && card->isVisible());
         auto* text = card->findChild<QPlainTextEdit*>(QStringLiteral("qrResultText"));
         auto* copy = card->findChild<QPushButton*>(QStringLiteral("qrCopyContent"));
         auto* open = card->findChild<QPushButton*>(QStringLiteral("qrOpenLink"));
-        QTest::keyClick(overlay_, Qt::Key_Q);
-        QVERIFY(card->isVisible());
+        QVERIFY(text && copy && open);
         QTRY_COMPARE(text->toPlainText(), QStringLiteral("未识别到二维码"));
         QVERIFY(!copy->isVisible() && !open->isVisible());
         QTest::keyClick(overlay_, Qt::Key_Escape);

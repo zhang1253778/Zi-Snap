@@ -320,6 +320,7 @@ QImage CaptureSessionController::finishLongCapture()
     if (image.isNull()) {
         transition(State::Blocked, QStringLiteral("无法合成长图。"));
     } else {
+        longImage_.clear();
         transition(State::Finished, {});
     }
     return image;

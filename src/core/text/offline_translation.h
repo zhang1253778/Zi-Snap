@@ -52,6 +52,8 @@ bool installPackSync(const QString& packId, const std::atomic<bool>& cancelled,
                      QString* error = nullptr);
 bool uninstallPack(const QString& packId);
 void release();
+void setIdleUnloadTimeoutMs(int ms);
+int idleUnloadTimeoutMs();
 
 OfflineTranslationResult translateSync(const QString& sourceLang, const QString& targetLang,
                                        const QString& text, const QStringList& parts = {});

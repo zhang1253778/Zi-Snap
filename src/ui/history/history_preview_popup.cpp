@@ -2,6 +2,7 @@
 
 #include "common/ui_helpers.h"
 #include "history_entry_card.h"
+#include "theme/theme_manager.h"
 
 #include <QAbstractTextDocumentLayout>
 #include <QDialog>
@@ -29,6 +30,7 @@ HistoryPreviewPopup::HistoryPreviewPopup(QWidget* parent)
     : QFrame(parent, Qt::ToolTip | Qt::FramelessWindowHint | Qt::WindowTransparentForInput)
 {
     setObjectName(QStringLiteral("historyPreview"));
+    if (auto* themes = ThemeManager::active()) themes->attachScope(*this, ThemeManager::StyleScope::History);
     setAttribute(Qt::WA_ShowWithoutActivating);
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(previewMargin, previewMargin, previewMargin, previewMargin);

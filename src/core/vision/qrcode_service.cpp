@@ -5,12 +5,12 @@
 #include "imaging/coordinate_mapper.h"
 #include "quirc.h"
 
+#include <QPainter>
 #include <QStringDecoder>
 #include <QtConcurrentRun>
 
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <memory>
 #include <utility>
 
@@ -20,24 +20,24 @@ constexpr int maxScanSide = 4096;
 
 QList<QrCodeResult> decodeRegion(const QImage& image, QRect region)
 {
-    auto sample = region == image.rect() ? image : image.copy(region);
     const double scale = std::min({1.0, double(maxScanSide) / region.width(), double(maxScanSide) / region.height(),
                                    std::sqrt(8'000'000.0 / (double(region.width()) * region.height()))});
-    if (scale < 1) {
-        sample = sample.scaled(qMax(1, qRound(region.width() * scale)), qMax(1, qRound(region.height() * scale)),
-                               Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-    }
-    const auto gray = std::move(sample).convertToFormat(QImage::Format_Grayscale8);
+    const QSize size = (region.size() * scale).expandedTo(QSize(1, 1));
     const std::unique_ptr<quirc, decltype(&quirc_destroy)> scanner(quirc_new(), quirc_destroy);
-    if (gray.isNull() || !scanner || quirc_resize(scanner.get(), gray.width(), gray.height()) != 0) return {};
+    if (!scanner || quirc_resize(scanner.get(), size.width(), size.height()) != 0) return {};
 
-    auto* buffer = quirc_begin(scanner.get(), nullptr, nullptr);
-    for (int y = 0; y < gray.height(); ++y, buffer += gray.width()) {
-        std::memcpy(buffer, gray.constScanLine(y), gray.width());
+    const QRect target(QPoint(), size);
+    {
+        // quirc owns tightly packed rows, including when the width is odd.
+        QImage gray(quirc_begin(scanner.get(), nullptr, nullptr), size.width(), size.height(), size.width(), QImage::Format_Grayscale8);
+        QPainter painter(&gray);
+        painter.setCompositionMode(QPainter::CompositionMode_Source);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, scale < 1);
+        painter.drawImage(target, image, region);
     }
     quirc_end(scanner.get());
 
-    const auto toImage = CoordinateMapper::between(QRectF(gray.rect()), QRectF(region));
+    const auto toImage = CoordinateMapper::between(QRectF(target), QRectF(region));
     QList<QrCodeResult> results;
     const int count = quirc_count(scanner.get());
     for (int index = 0; index < count; ++index) {

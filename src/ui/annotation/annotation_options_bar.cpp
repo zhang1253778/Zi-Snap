@@ -235,6 +235,13 @@ void AnnotationCanvas::buildControls()
     annotationOptions_->setObjectName(QStringLiteral("annotationOptions"));
     annotationOptions_->setAccessibleName(QStringLiteral("标注属性"));
     annotationOptions_->setCursor(Qt::ArrowCursor);
+    annotationOptions_->hide();
+}
+
+void AnnotationCanvas::ensureOptionsBuilt()
+{
+    if (optionsBuilt_) return;
+    optionsBuilt_ = true;
     QWidget* optionsHost = annotationOptions_;
     if (auto* bubble = qobject_cast<PopoverBubble*>(annotationOptions_)) {
         optionsHost = bubble->contentWidget();
@@ -280,7 +287,6 @@ void AnnotationCanvas::buildControls()
     groupButton_->hide();
     annotationOptionsLayout_->addWidget(groupButton_);
     connect(groupButton_, &QToolButton::clicked, this, [this] { changeGroup(!document_.isGroup(selected_)); });
-    annotationOptions_->hide();
 }
 
 QRect AnnotationCanvas::popoverWorkArea() const
@@ -411,7 +417,11 @@ void AnnotationCanvas::buildShapeForms(QHBoxLayout& row)
     addFormButton(row, "formPolygon", SnowAirIcon::Polygon, QStringLiteral("多边形"), cur == AnnotationShape::Polygon, [this](QToolButton* btn) {
         const bool already = document_.style().shape == AnnotationShape::Polygon;
         document_.style().shape = AnnotationShape::Polygon;
-        if (!already) rebuildToolForms();
+        if (!already) {
+            rebuildToolForms();
+            if (auto* layout = formControls_->layout()) layout->activate();
+            if (auto* live = formControls_->findChild<QToolButton*>(QStringLiteral("formPolygon"))) btn = live;
+        }
         ensureNestedPopover()->openSlider(NestedPropPopover::Kind::ShapeSides, btn, popoverWorkArea(),
                                    3, 20, document_.style().sides, QStringLiteral("边"),
                                    [this](int v) { document_.style().sides = v; });
@@ -419,7 +429,11 @@ void AnnotationCanvas::buildShapeForms(QHBoxLayout& row)
     addFormButton(row, "formStar", SnowAirIcon::Star, QStringLiteral("星形"), cur == AnnotationShape::Star, [this](QToolButton* btn) {
         const bool already = document_.style().shape == AnnotationShape::Star;
         document_.style().shape = AnnotationShape::Star;
-        if (!already) rebuildToolForms();
+        if (!already) {
+            rebuildToolForms();
+            if (auto* layout = formControls_->layout()) layout->activate();
+            if (auto* live = formControls_->findChild<QToolButton*>(QStringLiteral("formStar"))) btn = live;
+        }
         ensureNestedPopover()->openSlider(NestedPropPopover::Kind::ShapeSides, btn, popoverWorkArea(),
                                    3, 20, document_.style().sides, QStringLiteral("角"),
                                    [this](int v) { document_.style().sides = v; });
@@ -495,7 +509,11 @@ void AnnotationCanvas::buildPenForms(QHBoxLayout& row)
     addFormButton(row, "penMarker", SnowAirIcon::Marker, QStringLiteral("荧光笔"), cur == PenForm::Marker, [this](QToolButton* btn) {
         const bool already = document_.style().penForm == PenForm::Marker;
         document_.style().penForm = PenForm::Marker;
-        if (!already) rebuildToolForms();
+        if (!already) {
+            rebuildToolForms();
+            if (auto* layout = formControls_->layout()) layout->activate();
+            if (auto* live = formControls_->findChild<QToolButton*>(QStringLiteral("penMarker"))) btn = live;
+        }
         ensureNestedPopover()->openSlider(NestedPropPopover::Kind::PenOpacity, btn, popoverWorkArea(),
                                    10, 100, document_.style().penOpacity, QStringLiteral("%"),
                                    [this](int v) { document_.style().penOpacity = v; });
@@ -568,7 +586,11 @@ void AnnotationCanvas::buildNumberForms(QHBoxLayout& row)
         const bool already = document_.style().effectiveNumberForm() == NumberForm::Emoji;
         document_.style().numberForm = NumberForm::Emoji;
         document_.style().letters = false;
-        if (!already) rebuildToolForms();
+        if (!already) {
+            rebuildToolForms();
+            if (auto* layout = formControls_->layout()) layout->activate();
+            if (auto* live = formControls_->findChild<QToolButton*>(QStringLiteral("numEmoji"))) btn = live;
+        }
         ensureNestedPopover()->openEmoji(btn, popoverWorkArea(), document_.style().numberEmoji,
                                   [this](const QString& emoji) {
             document_.style().numberEmoji = emoji;
@@ -627,11 +649,14 @@ void AnnotationCanvas::buildMosaicForms(QHBoxLayout& row)
 
 void AnnotationCanvas::rebuildToolForms()
 {
-    UiHelpers::clearLayout(formControls_, true, true);
     if (!tool_ || *tool_ == AnnotationTool::Eraser || *tool_ == AnnotationTool::Laser) {
+        if (!optionsBuilt_) return;
+        UiHelpers::clearLayout(formControls_, true, true);
         formControls_->hide();
         return;
     }
+    ensureOptionsBuilt();
+    UiHelpers::clearLayout(formControls_, true, true);
 
     auto* row = new QHBoxLayout(formControls_);
     row->setContentsMargins(0, 0, 2, 0);
@@ -661,6 +686,7 @@ void AnnotationCanvas::rebuildToolForms()
 
 void AnnotationCanvas::fitOptions(int availableWidth)
 {
+    ensureOptionsBuilt();
     const auto margins = annotationOptionsLayout_->contentsMargins();
     int horizontalWidth = margins.left() + margins.right() + 2 * annotationOptions_->frameWidth();
     for (int index = 0; index < annotationOptionsLayout_->count(); ++index) {
@@ -680,6 +706,15 @@ void AnnotationCanvas::syncOptions()
     if (nestedPopover_ && nestedPopover_->kind() == NestedPropPopover::Kind::TextStroke) nestedPopover_->closePopover();
     const bool multi = selected_.size() > 1;
     const auto target = styleTarget();
+    if (!multi && !target && !tool_) {
+        if (!optionsBuilt_) {
+            annotationOptions_->hide();
+            dismissPopovers();
+            return;
+        }
+    } else {
+        ensureOptionsBuilt();
+    }
     const auto* mark = target ? &document_.annotations().at(*target) : nullptr;
     const bool showToolStyle = !multi && tool_ && (!mark || tool_ == mark->tool);
     const bool watermark = showToolStyle && tool_ == AnnotationTool::Watermark;
@@ -711,7 +746,7 @@ void AnnotationCanvas::syncOptions()
 
 void AnnotationCanvas::updateTextStrokeButton()
 {
-    if (textStrokeButton_->isHidden()) return;
+    if (!optionsBuilt_ || textStrokeButton_->isHidden()) return;
     const bool enabled = document_.textStroke(textStrokeTarget()).enabled;
     const auto tokens = ThemeManager::resolvedTokens(*annotationOptions_);
     textStrokeButton_->setChecked(enabled);
@@ -757,6 +792,7 @@ void AnnotationCanvas::applyColor(const QColor& color)
 
 void AnnotationCanvas::updateColorButtons()
 {
+    if (!optionsBuilt_) return;
     const auto color = currentColor();
     if (!colorButton_->isHidden()) colorButton_->setIcon(ColorPopover::swatchIcon(color));
     if (laserColors_->isHidden()) return;
@@ -768,6 +804,7 @@ void AnnotationCanvas::updateColorButtons()
 void AnnotationCanvas::syncWatermark()
 {
     if (tool_ != AnnotationTool::Watermark) return;
+    ensureOptionsBuilt();
     if (const auto* watermark = document_.watermark()) {
         const QSignalBlocker sizeBlock(annotationSize_);
         const QSignalBlocker angleBlock(watermarkAngle_);
@@ -789,6 +826,7 @@ void AnnotationCanvas::syncWatermark()
 void AnnotationCanvas::applyWatermark()
 {
     if (tool_ != AnnotationTool::Watermark) return;
+    ensureOptionsBuilt();
     watermarkText_->setModified(false);
     if (document_.setWatermark(watermarkText_->text(), watermarkColor_,
                               document_.size(AnnotationTool::Watermark), watermarkAngle_->value(),
@@ -797,5 +835,5 @@ void AnnotationCanvas::applyWatermark()
 
 bool AnnotationCanvas::sizeControlHasFocus() const
 {
-    return annotationSize_->hasFocus() || watermarkText_->hasFocus() || watermarkAngle_->hasFocus();
+    return optionsBuilt_ && (annotationSize_->hasFocus() || watermarkText_->hasFocus() || watermarkAngle_->hasFocus());
 }

@@ -25,6 +25,7 @@ class QVBoxLayout;
 class QGridLayout;
 class ClipboardHistory;
 class QuickTranslationPage;
+struct QuickTranslationSession;
 class ThemeManager;
 class ToolbarAppearance;
 class UpdateChecker;
@@ -40,7 +41,8 @@ public:
     using ApplySettings = std::function<ApplyResult(const CapturePreferences&, Change)>;
 
     SettingsWindow(ThemeManager& themes, ClipboardHistory& clipboardHistory, CapturePreferences preferences, ApplySettings applySettings,
-                   std::function<void(ActionId)> runAction, std::function<void(bool)> suspendShortcuts);
+                   std::function<void(ActionId)> runAction, std::function<void(bool)> suspendShortcuts,
+                   QuickTranslationSession* quickTranslationSession = nullptr);
     ~SettingsWindow() override;
     void setShortcutAvailable(int row, bool available);
     void selectHistoryPage();
@@ -50,11 +52,14 @@ public:
     void selectTranslationPage();
     void selectTranslationSettings();
     bool apply(CapturePreferences preferences, Change change = Change::Preferences, int shortcutRow = -1);
+    void syncPreferences(const CapturePreferences& preferences);
+    bool hasActiveTasks() const;
 
 protected:
     bool event(QEvent* event) override;
     bool eventFilter(QObject* watched, QEvent* event) override;
     void showEvent(QShowEvent* event) override;
+    void closeEvent(QCloseEvent* event) override;
 
 private:
     struct ShortcutRow {
@@ -86,13 +91,16 @@ private:
 #endif
     void buildGlobalShortcuts();
     void buildClipboard(QVBoxLayout& page, ThemeManager& themes);
-    void buildSystemKeys();
-    void buildAppearance(ThemeManager& themes);
+    void buildSystemKeys(QWidget* page);
+    void buildAppearance(QWidget* page);
+    void buildFeatures(QWidget* page);
+    void ensureFeatureTabBuilt(int tab);
+    void syncFeatureHelpVisibility();
     QFrame* buildInitialToolPropsPanel(QPushButton& toggleButton);
     void buildToolbarThemeSection(QVBoxLayout& toolbarPage);
     void buildSoftwareAppearanceTab(QVBoxLayout& software, ThemeManager& themes);
     void buildFileOutput(QVBoxLayout& page, ThemeManager& themes);
-    void buildHistory(ThemeManager& themes, ClipboardHistory& clipboardHistory);
+    void buildHistory(QWidget* page, ClipboardHistory& clipboardHistory);
     void refreshFileOutput();
     void buildOcrSettings(QVBoxLayout& page);
     void buildTranslationSettings(QVBoxLayout& features);
@@ -101,7 +109,7 @@ private:
     void buildBasic(QVBoxLayout& page, ThemeManager& themes);
     void buildRecording(QVBoxLayout& page, ThemeManager& themes);
     void buildOther(QVBoxLayout& page, ThemeManager& themes);
-    void buildAbout();
+    void buildAbout(QWidget* page);
     void updateResetButtons();
     QCheckBox* preferenceToggle(ThemeManager& themes, const char* name, bool CapturePreferences::* member);
     QSpinBox* preferenceNumber(const char* name, int CapturePreferences::* member, int minimum, int maximum);
@@ -116,37 +124,40 @@ private:
     QButtonGroup* navigation_;
     std::array<ShortcutRow, globalShortcutCount> shortcutRows_;
     int recordingRow_ = -1;
-    QCheckBox* snap_;
-    QCheckBox* snapToElements_;
-    QCheckBox* copy_;
-    QCheckBox* recordHistory_;
-    QSpinBox* recordFps_;
-    QSpinBox* screenshotRadius_;
-    std::array<OutputControls, int(CaptureOutputKind::Count)> outputControls_;
-    QCheckBox* whiteboard_;
-    QComboBox* toolbarAlignment_;
-    ToolbarAppearance* toolbarAppearance_;
+    QCheckBox* snap_ = nullptr;
+    QCheckBox* snapToElements_ = nullptr;
+    QCheckBox* copy_ = nullptr;
+    QCheckBox* recordHistory_ = nullptr;
+    QSpinBox* recordFps_ = nullptr;
+    QSpinBox* screenshotRadius_ = nullptr;
+    std::array<OutputControls, int(CaptureOutputKind::Count)> outputControls_{};
+    QCheckBox* whiteboard_ = nullptr;
+    QComboBox* toolbarAlignment_ = nullptr;
+    ToolbarAppearance* toolbarAppearance_ = nullptr;
     CaptureToolbar::Kind toolbarKind_ = CaptureToolbar::Kind::Screenshot;
-    QPushButton* resetToolbar_;
-    QPushButton* resetFeatures_;
+    QPushButton* resetToolbar_ = nullptr;
+    QPushButton* resetFeatures_ = nullptr;
     QPushButton* resetSystemKeys_ = nullptr;
-    QTabBar* appearanceTabs_;
+    QTabBar* appearanceTabs_ = nullptr;
     QList<std::function<void()>> refreshPreferences_;
     QList<std::function<void()>> refreshVisualIcons_;
 #ifdef Q_OS_MACOS
     QList<QPushButton*> accessibilityPermissionButtons_;
 #endif
-    QComboBox* theme_;
-    QLabel* message_;
+    QComboBox* theme_ = nullptr;
+    QLabel* message_ = nullptr;
     int historyPage_ = 0;
-    QTabBar* historyTabs_;
-    int globalShortcutsPage_;
-    QStackedWidget* historyPages_;
+    QTabBar* historyTabs_ = nullptr;
+    int globalShortcutsPage_ = 0;
+    QStackedWidget* historyPages_ = nullptr;
     int featuresPage_ = 0;
-    QTabBar* featureTabs_;
-    QStackedWidget* featurePages_;
-    QuickTranslationPage* quickTranslation_;
-    QLabel* translationSettingsAnchor_;
+    QTabBar* featureTabs_ = nullptr;
+    QStackedWidget* featurePages_ = nullptr;
+    std::array<bool, 6> featureTabBuilt_{};
+    int translationPage_ = 0;
+    QuickTranslationSession* quickTranslationSession_ = nullptr;
+    QuickTranslationPage* quickTranslation_ = nullptr;
+    QLabel* translationSettingsAnchor_ = nullptr;
     std::function<void()> restoreTranslationControls_;
     std::function<void()> refreshOfflineModelCards_;
     std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
@@ -155,8 +166,8 @@ private:
     QFutureWatcher<std::pair<bool, QString>> ppOcrWatcher_;
     QFutureWatcher<std::pair<bool, QString>> offlineTranslationWatcher_;
     QFutureWatcher<std::pair<bool, QString>> modelMigrationWatcher_;
-    QComboBox* ocrEngine_;
-    QLabel* ocrStatus_;
+    QComboBox* ocrEngine_ = nullptr;
+    QLabel* ocrStatus_ = nullptr;
     QFutureWatcher<QList<OcrEngineStatus>> ocrEngines_;
     UpdateChecker* updateChecker_ = nullptr;
 };

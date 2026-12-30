@@ -79,6 +79,7 @@ bool ZiSnapApplication::eventFilter(QObject* watched, QEvent* event)
         return false;
     }
     if (type == QEvent::Show) {
+        if (widget == settings_.data()) settingsReleaseTimer_.stop();
         applyNativeWindowChrome(*widget, themes_.effectiveScheme() == Qt::ColorScheme::Dark);
 #ifdef Q_OS_MACOS
         regularWindowOwnsFocus_ = true;
@@ -91,8 +92,11 @@ bool ZiSnapApplication::eventFilter(QObject* watched, QEvent* event)
             if (wasHidden) applicationMenu_->setDockIconVisible(true);
             if (!presentingWindow_) applicationMenu_->bringWindowToFront(*widget);
         }
-    } else if (trayAvailable_) {
-        dockSyncTimer_.start();
+    } else {
+        if (widget == settings_.data() && (type == QEvent::Hide || type == QEvent::Close)) {
+            QTimer::singleShot(0, this, &ZiSnapApplication::scheduleSettingsRelease);
+        }
+        if (trayAvailable_) dockSyncTimer_.start();
     }
     return false;
 }
@@ -221,7 +225,7 @@ void ZiSnapApplication::requestQuit()
     if (overlay_) overlay_->close();
     QList<QPointer<QWidget>> closing;
     for (auto* top : QApplication::topLevelWidgets()) {
-        if (!top || top == &settings_ || !top->isVisible()) continue;
+        if (!top || top == settings_.data() || !top->isVisible()) continue;
         closing.append(top);
     }
     for (const auto& win : closing) {
@@ -232,7 +236,7 @@ void ZiSnapApplication::requestQuit()
 
 void ZiSnapApplication::presentSettings()
 {
-    presentWindow(settings_);
+    presentWindow(ensureSettings());
 }
 
 #ifdef Q_OS_MACOS

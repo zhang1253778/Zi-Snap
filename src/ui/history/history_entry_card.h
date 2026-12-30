@@ -8,6 +8,8 @@
 #include <QSize>
 #include <QString>
 
+#include <functional>
+
 class QHBoxLayout;
 class QLabel;
 class QToolButton;
@@ -19,6 +21,7 @@ inline constexpr QSize kThumbnailLimit(246, 108);
 
 QImage readForDisplay(CaptureOutputKind kind, const QString& path, QSize bounds, qreal dpr);
 QImage readClipboardImage(const ClipboardHistoryEntry& entry, QSize bounds, qreal dpr, bool thumbnail = false);
+void setThumbnailDecodeHookForTesting(std::function<void(const QString& path)> hook);
 QString clipboardDetails(const ClipboardHistoryEntry& entry);
 QLabel* secondaryLabel(const QString& text = {});
 
@@ -31,7 +34,9 @@ public:
 
     const Entry& entry() const { return entry_; }
     bool hasThumbnail() const { return loaded_; }
+    bool supportsThumbnail() const;
     void setThumbnail(const QImage& image);
+    void releaseThumbnail();
 
 protected:
     void resizeEvent(QResizeEvent* event) override;

@@ -1,6 +1,7 @@
 #include "support/ui_test_harness.h"
 #include "clipboard_paste.h"
 #include "clipboard/clipboard_popup.h"
+#include "history/history_entry_card.h"
 #include "config/clipboard_history.h"
 #include "common/floating_tip.h"
 #include "common/popup_menu.h"
@@ -23,6 +24,11 @@
 #include <QSignalSpy>
 #include <QTabBar>
 #include <QTest>
+#include <QThreadPool>
+
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
 #include <QtEndian>
 
 #include <algorithm>
@@ -468,6 +474,92 @@ private slots:
         QCOMPARE(closed, std::optional(ClipboardPopup::CloseAction::Paste));
         QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("你好世界"));
         QVERIFY(!popup.isVisible());
+    }
+
+    void rapidHideReopenAndDestructionDuringImageThumbnailLoadStaySafe()
+    {
+        ClipboardHistory history(temp_.filePath(QStringLiteral("quick-clipboard-rapid-reopen")));
+        QImage image(160, 120, QImage::Format_ARGB32);
+        image.fill(QColor(80, 140, 220));
+        history.recordImage(image);
+        QCOMPARE(history.entries().size(), 1);
+        const QString targetPath = history.entries().first().path;
+
+        std::mutex gateMutex;
+        std::condition_variable gateCv;
+        bool releaseFirst = false;
+        bool releaseSecond = false;
+        std::atomic<int> callsForPath{0};
+        std::atomic<bool> firstReturned{false};
+        std::atomic<bool> secondReturned{false};
+        const auto resetHook = qScopeGuard([&] {
+            {
+                std::lock_guard<std::mutex> lock(gateMutex);
+                releaseFirst = true;
+                releaseSecond = true;
+            }
+            gateCv.notify_all();
+            HistoryMedia::setThumbnailDecodeHookForTesting({});
+            QThreadPool::globalInstance()->waitForDone(2000);
+        });
+        HistoryMedia::setThumbnailDecodeHookForTesting([&](const QString& path) {
+            if (path != targetPath) return;
+            const int call = callsForPath.fetch_add(1) + 1;
+            std::unique_lock<std::mutex> lock(gateMutex);
+            if (call == 1) {
+                gateCv.wait(lock, [&] { return releaseFirst; });
+                firstReturned.store(true);
+            } else if (call == 2) {
+                gateCv.wait(lock, [&] { return releaseSecond; });
+                secondReturned.store(true);
+            }
+        });
+
+        auto popup = std::make_unique<ClipboardPopup>(history, ClipboardPopup::Actions{
+            .finished = [](ClipboardPopup::CloseAction, QString) {},
+        });
+
+        // 1. Open popup and start stale generation decode for targetPath.
+        popup->openAt(QPoint(40, 40));
+        popup->grab();
+        QTRY_COMPARE(callsForPath.load(), 1);
+
+        // 2. Hide (bumps generation_) and reopen to start a new-generation decode for the SAME path.
+        popup->dismissSilently();
+        popup->openAt(QPoint(40, 40));
+        popup->grab();
+        QTRY_COMPARE(callsForPath.load(), 2);
+
+        // 3. Let the stale generation task return while the new generation task is still running.
+        {
+            std::lock_guard<std::mutex> lock(gateMutex);
+            releaseFirst = true;
+        }
+        gateCv.notify_all();
+        QTRY_VERIFY(firstReturned.load());
+        QCoreApplication::processEvents();
+        QTest::qWait(30);
+
+        // 4. Stale task MUST NOT clear new generation's pendingPath_: repainting must not trigger a 3rd duplicate decode.
+        popup->grab();
+        QCoreApplication::processEvents();
+        QCOMPARE(callsForPath.load(), 2);
+
+        // 5. Release the new generation task; icon is cached and subsequent repaints do not decode again.
+        {
+            std::lock_guard<std::mutex> lock(gateMutex);
+            releaseSecond = true;
+        }
+        gateCv.notify_all();
+        QTRY_VERIFY(secondReturned.load());
+        QCoreApplication::processEvents();
+        QTest::qWait(30);
+        popup->grab();
+        QCOMPARE(callsForPath.load(), 2);
+
+        // 6. Destroying popup cleanly afterwards must not crash.
+        popup.reset();
+        QTest::qWait(30);
     }
 };
 

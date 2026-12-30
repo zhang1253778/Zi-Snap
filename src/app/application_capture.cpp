@@ -1,6 +1,7 @@
 #include "application.h"
 #include "capture/capture_session.h"
 #include "capture/long_capture.h"
+#include "config/perf_trace.h"
 #include "editor/image_workspace.h"
 #include "imaging/coordinate_mapper.h"
 #include "imaging/export_service.h"
@@ -82,9 +83,12 @@ void ZiSnapApplication::finishSilentCapture(QScreen& screen, QRectF initialRegio
 void ZiSnapApplication::openRegionOverlay(QScreen& screen, ScreenCapture capture, QRectF initialRegion,
                        std::optional<CaptureTool> nextTool)
 {
+    const quint64 req = captureRequest_;
+    PerfTrace::record("T5.open_begin", req);
     const QPointer<ZiSnapApplication> owner(this);
     auto* overlay = new RegionOverlay(themes_, screen, std::move(capture.image),
-        std::move(capture.windows), preferences_, [owner] {
+        std::move(capture.windows), preferences_, [owner, req] {
+            PerfTrace::record("T8.overlay_finished", req);
             if (!owner) return;
             owner->overlay_.clear();
             owner->capturing_ = false;
@@ -92,31 +96,48 @@ void ZiSnapApplication::openRegionOverlay(QScreen& screen, ScreenCapture capture
             owner->finishOverlayMacFocus();
 #endif
         }, std::move(capture.findElement));
+#ifdef Q_OS_MACOS
+    connect(overlay, &QObject::destroyed, this, [owner] {
+        QTimer::singleShot(0, owner.data(), [owner] {
+            if (owner && !owner->overlay_ && !owner->hasOpenRegularWindow()) {
+                flushClosedNativeWindows();
+            }
+        });
+    });
+#endif
+    PerfTrace::record("T5.construct_end", req);
     overlay_ = overlay;
     overlay->enableTools([owner](CaptureTool tool, QImage image, QRectF position) {
         if (owner) owner->openCaptureTool(tool, std::move(image), position);
     }, [owner] {
         if (!owner) return;
         owner->showSettings();
-        owner->settings_.selectTranslationSettings();
+        owner->ensureSettings().selectTranslationSettings();
     });
+    PerfTrace::record("T5.enable_tools_end", req);
     if (nextTool) overlay->selectForTool(*nextTool);
     if (!initialRegion.isEmpty()) overlay->selectRegion(initialRegion);
 #ifdef Q_OS_MACOS
     beginSuppressRegularActivation(650);
-    orderWindowsBelowRememberedApp(visibleRegularWindows());
-#endif
-    overlay->show();
-#ifdef Q_OS_MACOS
+    const auto regularWindows = visibleRegularWindows();
+    if (!regularWindows.isEmpty()) orderWindowsBelowRememberedApp(regularWindows);
     if (!nextTool) setScreenshotOverlayLevel(*overlay);
+    PerfTrace::record("T5.level_end", req);
 #endif
+    PerfTrace::record("T5.before_show", req);
+    overlay->show();
+    PerfTrace::record("T5.show_end", req);
+#ifdef Q_OS_MACOS
+    overlay->setFocus();
+    activateScreenshotOverlay(*overlay);
+    if (!regularWindows.isEmpty()) orderWindowsBelowRememberedApp(regularWindows);
+#else
     overlay->raise();
     overlay->activateWindow();
     overlay->setFocus();
-#ifdef Q_OS_MACOS
-    activateScreenshotOverlay(*overlay);
-    orderWindowsBelowRememberedApp(visibleRegularWindows());
 #endif
+    PerfTrace::record("T5.focus_end", req);
+    overlay->repaint();
 }
 
 void ZiSnapApplication::startCapture(ActionId mode, bool fromUi)
@@ -156,6 +177,11 @@ void ZiSnapApplication::startCapture(ActionId mode, bool fromUi)
         && !target.region.isEmpty();
     capturing_ = true;
     const auto request = ++captureRequest_;
+    PerfTrace::setActiveCaptureRequest(request);
+    const auto triggerSource = PerfTrace::consumeTrigger(
+        request, fromUi ? PerfTrace::TriggerSource::SettingsUi : PerfTrace::TriggerSource::Other);
+    PerfTrace::record("T1.start_capture", request, static_cast<std::int64_t>(mode),
+                      PerfTrace::triggerSourceName(triggerSource));
     captureTimeout_.start(12000);
     const bool needsDelay = fromUi;
     auto beginCapture = [this, screen, initialRegion = target.region, request, nextTool, silentDirect] {
@@ -185,7 +211,10 @@ void ZiSnapApplication::startCapture(ActionId mode, bool fromUi)
         }
         captureScreen(*screen, *this, !silentDirect && preferences_.snapToWindows,
             [this, screen, initialRegion, request, nextTool, silentDirect](ScreenCapture capture) {
-                if (request != captureRequest_) return;
+                if (request != captureRequest_) {
+                    PerfTrace::record("capture.stale_callback", request);
+                    return;
+                }
                 captureTimeout_.stop();
                 if (capture.image.isNull() || !screen) {
                     capturing_ = false;
@@ -224,6 +253,15 @@ void ZiSnapApplication::showDemo()
 #endif
         }
     }, {}, true);
+#ifdef Q_OS_MACOS
+    connect(demo, &QObject::destroyed, this, [owner] {
+        QTimer::singleShot(0, owner.data(), [owner] {
+            if (owner && !owner->overlay_ && !owner->hasOpenRegularWindow()) {
+                flushClosedNativeWindows();
+            }
+        });
+    });
+#endif
     overlay_ = demo;
 #ifdef Q_OS_MACOS
     beginSuppressRegularActivation(650);
@@ -276,7 +314,8 @@ void ZiSnapApplication::showCaptureError(const QString& error)
     clearRememberedForegroundApp();
 #endif
     auto* dialog = new QMessageBox(QMessageBox::Warning, QStringLiteral("Zi-Snap 截图失败"),
-                                   error, QMessageBox::Ok, settings_.isVisible() ? &settings_ : nullptr);
+                                   error, QMessageBox::Ok,
+                                   settings_ && settings_->isVisible() ? settings_.data() : nullptr);
     dialog->setTextFormat(Qt::PlainText);
     dialog->setWindowModality(Qt::ApplicationModal);
     dialog->setAttribute(Qt::WA_DeleteOnClose);

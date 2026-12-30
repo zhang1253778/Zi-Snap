@@ -1,6 +1,7 @@
 #include "offline_translation.h"
 
 #include "config/app_logger.h"
+#include "idle_release_scheduler.h"
 #include "model_manager.h"
 #include "offline_model_downloader.h"
 
@@ -401,6 +402,22 @@ LoadedBergamot& engineState()
 {
     static LoadedBergamot state;
     return state;
+}
+
+void unloadLocked(LoadedBergamot& state);
+
+IdleReleaseScheduler& idleScheduler()
+{
+    static IdleReleaseScheduler scheduler(120'000, [](quint64 expectedGeneration) {
+        auto& state = engineState();
+        std::lock_guard<std::mutex> lock(state.mutex);
+        if (!idleScheduler().isIdleAt(expectedGeneration)) return;
+        if (state.handle || state.library) {
+            unloadLocked(state);
+            qCInfo(logText) << "Unloaded idle offline translation runtime";
+        }
+    });
+    return scheduler;
 }
 
 void unloadLocked(LoadedBergamot& state)
@@ -900,9 +917,20 @@ bool uninstallPack(const QString& packId)
 
 void release()
 {
+    idleScheduler().cancel();
     auto& state = engineState();
     std::lock_guard<std::mutex> lock(state.mutex);
     unloadLocked(state);
+}
+
+void setIdleUnloadTimeoutMs(int ms)
+{
+    idleScheduler().setTimeoutMs(ms);
+}
+
+int idleUnloadTimeoutMs()
+{
+    return idleScheduler().timeoutMs();
 }
 
 OfflineTranslationResult translateSync(const QString& sourceLang, const QString& targetLang,
@@ -920,6 +948,7 @@ OfflineTranslationResult translateSync(const QString& sourceLang, const QString&
     }
     const QString key = pairs.join(u',');
 
+    const IdleReleaseScheduler::ActiveGuard activeGuard(idleScheduler());
     auto& state = engineState();
     std::lock_guard<std::mutex> lock(state.mutex);
     QString initError;

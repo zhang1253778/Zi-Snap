@@ -65,8 +65,10 @@ class LongImage
 public:
     enum class Append { Added, Unchanged, NoOverlap, Limit };
     Append append(const QImage& frame);
+    bool isEmpty() const { return strips_.isEmpty(); }
     bool canUndo() const { return undo_.has_value(); }
     void undo();
+    void clear();
     QImage image(QSize bounds = {}) const;
 
 private:

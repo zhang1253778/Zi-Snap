@@ -71,8 +71,9 @@ void fitBubble(QLabel& bubble, int pageWidth)
 } // namespace
 
 QuickTranslationPage::QuickTranslationPage(ThemeManager& themes, std::function<void()> openSettings,
-                                           std::function<void(bool)> onAutoNewSessionChanged, QWidget* parent)
-    : QWidget(parent), themes_(themes), onAutoNewSessionChanged_(std::move(onAutoNewSessionChanged)),
+                                           std::function<void(bool)> onAutoNewSessionChanged, QWidget* parent,
+                                           QuickTranslationSession* session)
+    : QWidget(parent), themes_(themes), onAutoNewSessionChanged_(std::move(onAutoNewSessionChanged)), session_(session),
       source_(new SettingsComboBox), target_(new SettingsComboBox), swap_(new QPushButton),
       autoNewSession_(new SettingsToggle(themes)), newSession_(new QPushButton(QStringLiteral("新建会话"))),
       scroll_(new QScrollArea), content_(new QStackedWidget), input_(new TranslationInput([this] { submit(); })),
@@ -203,7 +204,25 @@ QuickTranslationPage::QuickTranslationPage(ThemeManager& themes, std::function<v
     });
     connect(input_, &QPlainTextEdit::textChanged, this, &QuickTranslationPage::updateSend);
     connect(send_, &QPushButton::clicked, this, &QuickTranslationPage::submit);
+    restoreSession();
     refreshOptions();
+}
+
+void QuickTranslationPage::restoreSession()
+{
+    if (!session_) return;
+    if (!session_->messages.isEmpty()) {
+        content_->setCurrentWidget(scroll_);
+        for (const auto& message : session_->messages) {
+            const auto bubble = appendBubble(message.text, message.original);
+            if (!message.original && bubble.copy) bubble.copy->setVisible(message.copyable);
+        }
+    }
+    if (!session_->draft.isEmpty()) {
+        const QSignalBlocker blockInput(input_);
+        input_->setPlainText(session_->draft);
+    }
+    if (!session_->messages.isEmpty()) scrollToEnd();
 }
 
 void QuickTranslationPage::setInput(const QString& text)
@@ -215,6 +234,11 @@ void QuickTranslationPage::setInput(const QString& text)
 void QuickTranslationPage::focusInput()
 {
     input_->setFocus(Qt::OtherFocusReason);
+}
+
+bool QuickTranslationPage::hasActiveWork() const
+{
+    return busy_;
 }
 
 void QuickTranslationPage::showEvent(QShowEvent* event)
@@ -230,6 +254,7 @@ void QuickTranslationPage::showEvent(QShowEvent* event)
 void QuickTranslationPage::clearSession()
 {
     if (busy_) return;
+    if (session_) session_->clear();
     UiHelpers::clearLayout(messages_->parentWidget());
     bubbles_.clear();
     content_->setCurrentIndex(0);
@@ -289,22 +314,36 @@ void QuickTranslationPage::submit()
     content_->setCurrentWidget(scroll_);
     appendBubble(text, true);
     const auto reply = appendBubble(QStringLiteral("翻译中…"), false);
+    qsizetype replyIndex = -1;
+    if (session_) {
+        session_->messages.append({text, true, false});
+        replyIndex = session_->messages.size();
+        session_->messages.append({QStringLiteral("翻译中…"), false, false});
+    }
     input_->clear();
     focusInput();
     scrollToEnd();
     const auto endpoint = settings.activeEndpoint();
     const auto key = endpoint.isEmpty() ? QString{} : loadTranslationKey(endpoint);
-    translation_.requestQuick(settings, text, key, [this, reply, text](const QString& translated, const QString& error) {
-        reply.text->setText(error.isEmpty() ? translated : error);
+    translation_.requestQuick(settings, text, key, [this, reply, text, replyIndex](const QString& translated, const QString& error) {
+        const QString finalText = error.isEmpty() ? translated : error;
+        reply.text->setText(finalText);
         fitBubble(*reply.text, width());
         reply.copy->setVisible(error.isEmpty());
+        if (session_ && replyIndex >= 0 && replyIndex < session_->messages.size()) {
+            session_->messages[replyIndex].text = finalText;
+            session_->messages[replyIndex].copyable = error.isEmpty();
+        }
         if (!error.isEmpty() && input_->toPlainText().isEmpty()) input_->setPlainText(text);
         busy_ = false;
         updateSend();
         scrollToEnd();
-    }, [this, reply](const QString& status) {
+    }, [this, reply, replyIndex](const QString& status) {
         reply.text->setText(status);
         fitBubble(*reply.text, width());
+        if (session_ && replyIndex >= 0 && replyIndex < session_->messages.size()) {
+            session_->messages[replyIndex].text = status;
+        }
         scrollToEnd();
     });
 }
@@ -350,8 +389,10 @@ QuickTranslationPage::Bubble QuickTranslationPage::appendBubble(const QString& m
 
 void QuickTranslationPage::updateSend()
 {
-    const auto len = input_->toPlainText().size();
-    send_->setEnabled(!busy_ && !input_->toPlainText().trimmed().isEmpty());
+    const auto text = input_->toPlainText();
+    if (session_) session_->draft = text;
+    const auto len = text.size();
+    send_->setEnabled(!busy_ && !text.trimmed().isEmpty());
     newSession_->setEnabled(!busy_ && (!bubbles_.isEmpty() || len > 0));
     inputStatus_->setText(len > 0 ? QStringLiteral("%1 / 5000").arg(len)
                                   : QStringLiteral("回车发送 · Shift+回车换行"));

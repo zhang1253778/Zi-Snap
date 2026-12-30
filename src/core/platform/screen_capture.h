@@ -43,6 +43,7 @@ void captureScreen(QScreen& screen, QObject& context, bool findWindows,
                    const QList<QWidget*>& includedOwnWindows = {});
 
 #ifdef Q_OS_MACOS
+void prewarmScreenCaptureMetadata();
 void setScreenshotOverlayLevel(QWidget& overlay);
 void activateScreenshotOverlay(QWidget& overlay);
 bool hasWindowElementAccess();

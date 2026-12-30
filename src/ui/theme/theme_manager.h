@@ -3,7 +3,9 @@
 #include "snowair_icons.h"
 #include "actions/capture_toolbar.h"
 
+#include <QList>
 #include <QObject>
+#include <QPointer>
 
 class QApplication;
 class QWidget;
@@ -14,6 +16,7 @@ class ThemeManager final : public QObject
 
 public:
     enum class IconRole { Toolbar, Secondary, Confirm, Cancel, OnAccent, Active, Primary };
+    enum class StyleScope { Settings, Editor, History };
 
     struct Tokens
     {
@@ -83,6 +86,7 @@ public:
 
     void setPreference(Qt::ColorScheme preference);
     void setToolbarAppearance(const CaptureToolbar::Appearance& appearance);
+    void attachScope(QWidget& target, StyleScope scope);
     void notifyToolbarLayoutsChanged() { emit toolbarLayoutsChanged(); }
     const CaptureToolbar::Appearance& toolbarAppearance() const { return toolbarAppearance_; }
     const Tokens& tokens() const { return tokens_; }
@@ -120,7 +124,14 @@ signals:
     void toolbarLayoutsChanged();
 
 private:
+    struct ScopedTarget
+    {
+        QPointer<QWidget> widget;
+        StyleScope scope;
+    };
+
     void apply(bool force = false);
+    QString scopedStyleSheet(StyleScope scope, bool dark) const;
 
     QApplication& app_;
     Qt::ColorScheme preference_;
@@ -128,5 +139,6 @@ private:
     Qt::ColorScheme effective_ = Qt::ColorScheme::Unknown;
     CaptureToolbar::Appearance toolbarAppearance_;
     Tokens tokens_;
+    QList<ScopedTarget> scopedTargets_;
     ThemeManager* previousActive_ = nullptr;
 };

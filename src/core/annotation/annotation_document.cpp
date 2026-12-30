@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <utility>
 #include <vector>
 
@@ -33,15 +34,18 @@ std::array<int, 3> gaussianBoxRadii(qreal sigma)
     };
 }
 
-void boxBlurHorizontal(const QImage& src, QImage& dst, int radius)
+void boxBlurHorizontalInPlace(QImage& image, int radius, std::vector<uchar>& lineBuf)
 {
-    const int w = src.width();
-    const int h = src.height();
+    const int w = image.width();
+    const int h = image.height();
     const int div = 2 * radius + 1;
     const int half = div / 2;
+    const size_t rowBytes = size_t(w) * 4;
+    if (lineBuf.size() < rowBytes) lineBuf.resize(rowBytes);
+    const uchar* s = lineBuf.data();
     for (int y = 0; y < h; ++y) {
-        const uchar* s = src.constScanLine(y);
-        uchar* d = dst.scanLine(y);
+        uchar* d = image.scanLine(y);
+        std::memcpy(lineBuf.data(), d, rowBytes);
         std::array<int, 4> sum{0, 0, 0, 0};
         for (int c = 0; c < 4; ++c) sum[c] = int(s[c]) * (radius + 1);
         for (int i = 1; i <= radius; ++i) {
@@ -58,32 +62,34 @@ void boxBlurHorizontal(const QImage& src, QImage& dst, int radius)
     }
 }
 
-void boxBlurVertical(const QImage& src, QImage& dst, int radius)
+void boxBlurVerticalInPlace(QImage& image, int radius, std::vector<uchar>& colBuf, std::vector<uchar*>& rows)
 {
-    const int w = src.width();
-    const int h = src.height();
+    const int w = image.width();
+    const int h = image.height();
     const int div = 2 * radius + 1;
     const int half = div / 2;
-    std::vector<const uchar*> sRows(static_cast<size_t>(h));
-    std::vector<uchar*> dRows(static_cast<size_t>(h));
-    for (int y = 0; y < h; ++y) {
-        sRows[size_t(y)] = src.constScanLine(y);
-        dRows[size_t(y)] = dst.scanLine(y);
-    }
+    const size_t colBytes = size_t(h) * 4;
+    if (colBuf.size() < colBytes) colBuf.resize(colBytes);
+    rows.resize(size_t(h));
+    for (int y = 0; y < h; ++y) rows[size_t(y)] = image.scanLine(y);
+    const uchar* s = colBuf.data();
     for (int x = 0; x < w; ++x) {
         const int off = x * 4;
+        for (int y = 0; y < h; ++y) {
+            std::memcpy(&colBuf[size_t(y) * 4], rows[size_t(y)] + off, 4);
+        }
         std::array<int, 4> sum{0, 0, 0, 0};
-        for (int c = 0; c < 4; ++c) sum[c] = int(sRows[0][off + c]) * (radius + 1);
+        for (int c = 0; c < 4; ++c) sum[c] = int(s[c]) * (radius + 1);
         for (int i = 1; i <= radius; ++i) {
-            const uchar* row = sRows[size_t(qMin(i, h - 1))];
-            for (int c = 0; c < 4; ++c) sum[c] += int(row[off + c]);
+            const int sy = qMin(i, h - 1) * 4;
+            for (int c = 0; c < 4; ++c) sum[c] += int(s[sy + c]);
         }
         for (int y = 0; y < h; ++y) {
-            uchar* out = dRows[size_t(y)];
-            for (int c = 0; c < 4; ++c) out[off + c] = uchar((sum[c] + half) / div);
-            const uchar* addRow = sRows[size_t(qMin(y + radius + 1, h - 1))];
-            const uchar* subRow = sRows[size_t(qMax(y - radius, 0))];
-            for (int c = 0; c < 4; ++c) sum[c] += int(addRow[off + c]) - int(subRow[off + c]);
+            uchar* out = rows[size_t(y)] + off;
+            for (int c = 0; c < 4; ++c) out[c] = uchar((sum[c] + half) / div);
+            const int addY = qMin(y + radius + 1, h - 1) * 4;
+            const int subY = qMax(y - radius, 0) * 4;
+            for (int c = 0; c < 4; ++c) sum[c] += int(s[addY + c]) - int(s[subY + c]);
         }
     }
 }
@@ -103,12 +109,16 @@ QImage gaussianBlur(QImage source, qreal sigma, int* appliedDownscale = nullptr)
     }
     if (appliedDownscale) *appliedDownscale = factor;
 
-    QImage current = source.convertToFormat(QImage::Format_ARGB32_Premultiplied);
-    QImage scratch(current.size(), QImage::Format_ARGB32_Premultiplied);
+    QImage current = source.format() == QImage::Format_ARGB32_Premultiplied
+        ? std::move(source)
+        : source.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    std::vector<uchar> lineBuf;
+    std::vector<uchar> colBuf;
+    std::vector<uchar*> rows;
     for (const int radius : gaussianBoxRadii(sigma)) {
         if (radius <= 0) continue;
-        boxBlurHorizontal(current, scratch, radius);
-        boxBlurVertical(scratch, current, radius);
+        boxBlurHorizontalInPlace(current, radius, lineBuf);
+        boxBlurVerticalInPlace(current, radius, colBuf, rows);
     }
     return current;
 }
@@ -207,7 +217,12 @@ void AnnotationDocument::end(QPointF position, const QImage& baseImage)
     move(position);
     if (eraseGesture_) {
         auto gesture = std::exchange(eraseGesture_, std::nullopt);
-        if (!gesture->indices.isEmpty()) record({Step::Erase, std::move(gesture->indices), std::move(gesture->detached)});
+        if (!gesture->indices.isEmpty()) {
+            record({.type = Step::Erase,
+                    .indices = std::move(gesture->indices),
+                    .snapshots = std::move(gesture->detached),
+                    .erasedImages = std::move(gesture->erasedImages)});
+        }
         return;
     }
     auto annotation = std::exchange(draft_, std::nullopt);
@@ -325,6 +340,11 @@ bool AnnotationDocument::hasVisibleAnnotations() const
     });
 }
 
+bool AnnotationDocument::hasRenderableAnnotations() const
+{
+    return hasVisibleAnnotations() || watermark() != nullptr;
+}
+
 const CaptureAnnotation* AnnotationDocument::watermark() const
 {
     const auto mark = std::ranges::find_if(annotations_, [](const auto& annotation) {
@@ -349,13 +369,14 @@ bool AnnotationDocument::setWatermark(const QString& text, const QColor& color, 
     }
     if (existing->text == text && existing->color == color && existing->size == size
         && existing->watermarkAngle == angle && existing->watermarkOpacity == opacity) return false;
-    record({.type = Step::Edit, .snapshots = snapshot({index})});
+    auto before = snapshot({index});
     auto& mark = annotations_[index];
     mark.text = text;
     mark.color = color;
     mark.size = size;
     mark.watermarkAngle = angle;
     mark.watermarkOpacity = opacity;
+    record({.type = Step::Edit, .snapshots = std::move(before)});
     return true;
 }
 
@@ -640,8 +661,9 @@ bool AnnotationDocument::setAnnotationBlurred(qsizetype index, bool blurred, con
     auto updated = current;
     updated.blurred = blurred;
     if (!sampleMosaic(updated, baseImage)) return false;
-    record({.type = Step::Edit, .snapshots = snapshot({index})});
+    auto before = snapshot({index});
     annotations_[index] = std::move(updated);
+    record({.type = Step::Edit, .snapshots = std::move(before)});
     return true;
 }
 
@@ -655,8 +677,9 @@ bool AnnotationDocument::setTextStroke(std::optional<qsizetype> index, const Tex
 {
     if (textStroke(index) == stroke) return false;
     if (index) {
-        record({.type = Step::Edit, .snapshots = snapshot({*index})});
+        auto before = snapshot({*index});
         annotations_[*index].textStroke = stroke;
+        record({.type = Step::Edit, .snapshots = std::move(before)});
     } else if (editingText()) {
         draft_->textStroke = stroke;
     } else {
@@ -668,8 +691,9 @@ bool AnnotationDocument::setTextStroke(std::optional<qsizetype> index, const Tex
 void AnnotationDocument::replaceText(qsizetype index, const QString& text)
 {
     if (text.trimmed().isEmpty() || annotations_.at(index).text == text) return;
-    record({.type = Step::Edit, .snapshots = snapshot({index})});
+    auto before = snapshot({index});
     annotations_[index].text = text;
+    record({.type = Step::Edit, .snapshots = std::move(before)});
 }
 
 void AnnotationDocument::remove(qsizetype index)
@@ -680,11 +704,15 @@ void AnnotationDocument::remove(qsizetype index)
 void AnnotationDocument::remove(const QList<qsizetype>& indices)
 {
     QList<Snapshot> detached;
-    erase(indices, detached);
-    record({Step::Erase, indices, std::move(detached)});
+    QList<ErasedImage> erasedImages;
+    erase(indices, detached, erasedImages);
+    record({.type = Step::Erase,
+            .indices = indices,
+            .snapshots = std::move(detached),
+            .erasedImages = std::move(erasedImages)});
 }
 
-void AnnotationDocument::erase(const QList<qsizetype>& indices, QList<Snapshot>& detached)
+void AnnotationDocument::erase(const QList<qsizetype>& indices, QList<Snapshot>& detached, QList<ErasedImage>& erasedImages)
 {
     for (qsizetype index = 0; index < annotations_.size(); ++index) {
         auto& line = annotations_[index];
@@ -703,7 +731,14 @@ void AnnotationDocument::erase(const QList<qsizetype>& indices, QList<Snapshot>&
             line.endAnchor.reset();
         }
     }
-    for (const auto index : indices) annotations_[index].erased = true;
+    for (const auto index : indices) {
+        auto& target = annotations_[index];
+        if (target.erased) continue;
+        target.erased = true;
+        if (!target.mosaic.isNull()) {
+            erasedImages.append({index, std::exchange(target.mosaic, {})});
+        }
+    }
 }
 
 void AnnotationDocument::eraseTo(QPointF position)
@@ -729,14 +764,72 @@ void AnnotationDocument::eraseTo(QPointF position)
         if (!annotation.erased && resolved(annotation).hitArea(font_).intersects(sweep)) hits.append(index);
     }
     if (hits.isEmpty()) return;
-    erase(hits, eraseGesture_->detached);
+    erase(hits, eraseGesture_->detached, eraseGesture_->erasedImages);
     eraseGesture_->indices.append(hits);
+}
+
+qint64 AnnotationDocument::imageHistoryBytes() const
+{
+    QSet<const uchar*> seen;
+    for (const auto& annotation : annotations_) {
+        if (!annotation.erased && !annotation.mosaic.isNull()) seen.insert(annotation.mosaic.constBits());
+    }
+    qint64 total = 0;
+    const auto account = [&](const QImage& image) {
+        if (image.isNull()) return;
+        const uchar* bits = image.constBits();
+        if (!bits || seen.contains(bits)) return;
+        seen.insert(bits);
+        total += image.sizeInBytes();
+    };
+    const auto accountSteps = [&](const QList<Step>& steps) {
+        for (const auto& step : steps) {
+            account(step.addition.mosaic);
+            for (const auto& entry : step.snapshots) account(entry.annotation.mosaic);
+            for (const auto& erased : step.erasedImages) account(erased.image);
+        }
+    };
+    accountSteps(undo_);
+    accountSteps(redo_);
+    return total;
+}
+
+void AnnotationDocument::setImageHistoryMemoryBudget(qint64 bytes)
+{
+    imageHistoryBudgetBytes_ = qMax<qint64>(0, bytes);
+    trimImageHistory();
+}
+
+void AnnotationDocument::trimImageHistory(bool preserveLatestRedo)
+{
+    while (imageHistoryBytes() > imageHistoryBudgetBytes_) {
+        if (preserveLatestRedo) {
+            if (redo_.size() > 1) {
+                redo_.removeFirst();
+            } else if (undo_.size() > 1) {
+                undo_.removeFirst();
+            } else if (!undo_.isEmpty() && !redo_.isEmpty()) {
+                undo_.removeFirst();
+            } else {
+                break;
+            }
+        } else {
+            if (!redo_.isEmpty()) {
+                redo_.removeFirst();
+            } else if (undo_.size() > 1) {
+                undo_.removeFirst();
+            } else {
+                break;
+            }
+        }
+    }
 }
 
 void AnnotationDocument::record(Step step)
 {
     undo_.append(std::move(step));
     redo_.clear();
+    trimImageHistory(false);
 }
 
 bool AnnotationDocument::replay(bool forward)
@@ -752,6 +845,7 @@ bool AnnotationDocument::replay(bool forward)
         break;
     case Step::Erase:
         for (auto& [index, original] : step.snapshots) std::swap(annotations_[index], original);
+        for (auto& [index, image] : step.erasedImages) std::swap(annotations_[index].mosaic, image);
         for (const auto index : step.indices) annotations_[index].erased = forward;
         break;
     case Step::Edit:
@@ -759,6 +853,7 @@ bool AnnotationDocument::replay(bool forward)
         break;
     }
     destination.append(std::move(step));
+    trimImageHistory(!forward);
     return true;
 }
 
@@ -798,7 +893,7 @@ void AnnotationDocument::paint(QPainter& painter, const QImage& baseImage, bool 
 
 QImage AnnotationDocument::render(const QImage& baseImage) const
 {
-    if (annotations_.isEmpty()) return baseImage;
+    if (!hasRenderableAnnotations()) return baseImage;
     return render(baseImage, imageBounds_);
 }
 
@@ -807,7 +902,7 @@ QImage AnnotationDocument::render(const QImage& baseImage, QRectF region) const
     const auto crop = CoordinateMapper::toImagePixels(region, imageBounds_, baseImage.size());
     if (crop.isEmpty()) return {};
     auto image = crop == baseImage.rect() ? baseImage : baseImage.copy(crop);
-    if (annotations_.isEmpty()) return image;
+    if (!hasRenderableAnnotations()) return image;
     if (image.format() == QImage::Format_Grayscale16) {
         image.convertTo(QImage::Format_RGBA64_Premultiplied);
     } else if (image.depth() <= 8 || image.pixelFormat().colorModel() == QPixelFormat::CMYK) {

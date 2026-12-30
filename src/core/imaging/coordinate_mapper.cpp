@@ -30,6 +30,7 @@ QTransform CoordinateMapper::between(QRectF source, QRectF target)
 QImage CoordinateMapper::cropImage(const QImage& image, QRect selection, QRect sourceBounds)
 {
     const auto pixels = toImagePixels(selection, sourceBounds, image.size());
+    if (pixels == image.rect()) return image;
     return pixels.isEmpty() ? QImage{} : image.copy(pixels);
 }
 

@@ -42,47 +42,76 @@ void applyPalette(QApplication& app, const ThemeManager::Tokens& t, bool dark)
     app.setPalette(palette);
 }
 
-QString expandTokens(QString qss, const ThemeManager::Tokens& t, bool dark)
+QString expandTokens(const QString& qss, const ThemeManager::Tokens& t, bool dark)
 {
     const std::pair<QLatin1StringView, QString> table[] = {
-        {QLatin1StringView("{{canvas}}"), t.canvas.name()},
-        {QLatin1StringView("{{card}}"), t.card.name()},
-        {QLatin1StringView("{{surface}}"), t.surface.name()},
-        {QLatin1StringView("{{border}}"), t.border.name()},
-        {QLatin1StringView("{{subtleBorder}}"), t.sidebarBorder.name()},
-        {QLatin1StringView("{{foreground}}"), t.foreground.name()},
-        {QLatin1StringView("{{secondary}}"), t.secondary.name()},
-        {QLatin1StringView("{{faint}}"), t.faint.name()},
-        {QLatin1StringView("{{selected}}"), t.hover.name()},
-        {QLatin1StringView("{{outlineHover}}"), t.outlineHover.name()},
-        {QLatin1StringView("{{popoverBg}}"), t.popoverBg.name()},
-        {QLatin1StringView("{{popoverSel}}"), t.popoverSelected.name()},
-        {QLatin1StringView("{{primary}}"), t.primary.name()},
-        {QLatin1StringView("{{primaryFg}}"), t.primaryForeground.name()},
-        {QLatin1StringView("{{primaryHover}}"), t.primaryHover.name()},
-        {QLatin1StringView("{{accent}}"), t.accent.name()},
-        {QLatin1StringView("{{destructive}}"), t.destructive.name()},
-        {QLatin1StringView("{{destructiveHover}}"), t.destructiveHover.name()},
-        {QLatin1StringView("{{warning}}"), dark ? QStringLiteral("#f39a64") : QStringLiteral("#a94b18")},
-        {QLatin1StringView("{{successBg}}"), t.successBg.name()},
-        {QLatin1StringView("{{successFg}}"), t.successFg.name()},
-        {QLatin1StringView("{{successBorder}}"), t.successBorder.name()},
-        {QLatin1StringView("{{overlayBarBg}}"), cssRgba(withAlpha(t.toolbarBg, 180))},
-        {QLatin1StringView("{{editorFloatBg}}"), cssRgba(t.editorFloatBg)},
-        {QLatin1StringView("{{editorInputBg}}"), t.editorInputBg.name()},
-        {QLatin1StringView("{{editorSliderThumb}}"), t.editorSliderThumb.name()},
-        {QLatin1StringView("{{historyThumbBg}}"), dark ? QStringLiteral("#111111") : t.surface.name()},
-        {QLatin1StringView("{{toolbarBg}}"), t.toolbarBg.name()},
-        {QLatin1StringView("{{toolbarBorder}}"), cssRgba(t.toolbarBorder)},
-        {QLatin1StringView("{{toolbarHover}}"), t.toolbarHover.name()},
-        {QLatin1StringView("{{toolbarFg}}"), t.toolbarForeground.name()},
-        {QLatin1StringView("{{toolbarAccent}}"), t.toolbarAccent.name()},
-        {QLatin1StringView("{{infoHudBg}}"), cssRgba(t.infoHudBg)},
-        {QLatin1StringView("{{infoHudFg}}"), cssRgba(t.infoHudFg)},
-        {QLatin1StringView("{{hoverTipFg}}"), t.hoverTipFg.name()},
+        {QLatin1StringView("canvas"), t.canvas.name()},
+        {QLatin1StringView("card"), t.card.name()},
+        {QLatin1StringView("surface"), t.surface.name()},
+        {QLatin1StringView("border"), t.border.name()},
+        {QLatin1StringView("subtleBorder"), t.sidebarBorder.name()},
+        {QLatin1StringView("foreground"), t.foreground.name()},
+        {QLatin1StringView("secondary"), t.secondary.name()},
+        {QLatin1StringView("faint"), t.faint.name()},
+        {QLatin1StringView("selected"), t.hover.name()},
+        {QLatin1StringView("outlineHover"), t.outlineHover.name()},
+        {QLatin1StringView("popoverBg"), t.popoverBg.name()},
+        {QLatin1StringView("popoverSel"), t.popoverSelected.name()},
+        {QLatin1StringView("primary"), t.primary.name()},
+        {QLatin1StringView("primaryFg"), t.primaryForeground.name()},
+        {QLatin1StringView("primaryHover"), t.primaryHover.name()},
+        {QLatin1StringView("accent"), t.accent.name()},
+        {QLatin1StringView("destructive"), t.destructive.name()},
+        {QLatin1StringView("destructiveHover"), t.destructiveHover.name()},
+        {QLatin1StringView("warning"), dark ? QStringLiteral("#f39a64") : QStringLiteral("#a94b18")},
+        {QLatin1StringView("successBg"), t.successBg.name()},
+        {QLatin1StringView("successFg"), t.successFg.name()},
+        {QLatin1StringView("successBorder"), t.successBorder.name()},
+        {QLatin1StringView("overlayBarBg"), cssRgba(withAlpha(t.toolbarBg, 180))},
+        {QLatin1StringView("editorFloatBg"), cssRgba(t.editorFloatBg)},
+        {QLatin1StringView("editorInputBg"), t.editorInputBg.name()},
+        {QLatin1StringView("editorSliderThumb"), t.editorSliderThumb.name()},
+        {QLatin1StringView("historyThumbBg"), dark ? QStringLiteral("#111111") : t.surface.name()},
+        {QLatin1StringView("toolbarBg"), t.toolbarBg.name()},
+        {QLatin1StringView("toolbarBorder"), cssRgba(t.toolbarBorder)},
+        {QLatin1StringView("toolbarHover"), t.toolbarHover.name()},
+        {QLatin1StringView("toolbarFg"), t.toolbarForeground.name()},
+        {QLatin1StringView("toolbarAccent"), t.toolbarAccent.name()},
+        {QLatin1StringView("infoHudBg"), cssRgba(t.infoHudBg)},
+        {QLatin1StringView("infoHudFg"), cssRgba(t.infoHudFg)},
+        {QLatin1StringView("hoverTipFg"), t.hoverTipFg.name()},
     };
-    for (const auto& [key, value] : table) qss.replace(key, value);
-    return qss;
+    QString out;
+    out.reserve(qss.size() + 256);
+    qsizetype pos = 0;
+    const qsizetype len = qss.size();
+    while (pos < len) {
+        const qsizetype open = qss.indexOf(QLatin1StringView("{{"), pos);
+        if (open < 0) {
+            out.append(QStringView(qss).sliced(pos));
+            break;
+        }
+        out.append(QStringView(qss).sliced(pos, open - pos));
+        const qsizetype close = qss.indexOf(QLatin1StringView("}}"), open + 2);
+        if (close < 0) {
+            out.append(QStringView(qss).sliced(open));
+            break;
+        }
+        const QStringView token = QStringView(qss).sliced(open + 2, close - open - 2);
+        bool replaced = false;
+        for (const auto& [key, value] : table) {
+            if (token == key) {
+                out.append(value);
+                replaced = true;
+                break;
+            }
+        }
+        if (!replaced) {
+            out.append(QStringView(qss).sliced(open, close + 2 - open));
+        }
+        pos = close + 2;
+    }
+    return out;
 }
 
 QString buildBaseQss()
@@ -143,9 +172,18 @@ QString buildBaseQss()
             border: 0; selection-background-color: #1890ff; selection-color: white;
         }
         QCheckBox, QLabel { color: {{foreground}}; }
+        QLabel#settingHelpText { color: {{hoverTipFg}}; font-size: 12px; }
         QComboBox QAbstractItemView { background: {{popoverBg}}; color: {{foreground}}; selection-background-color: {{popoverSel}}; }
-        QComboBox[settingsCombo="true"]::drop-down { width: 24px; border: 0; }
+        QComboBox[settingsCombo="true"]::drop-down { width: 0; border: 0; }
         QComboBox[settingsCombo="true"]::down-arrow { width: 0; height: 0; }
+        QMenu#settingsComboPopup {
+            background: {{popoverBg}}; border: 1px solid {{border}}; border-radius: 8px; padding: 2px; font-size: 13px;
+        }
+        QMenu#settingsComboPopup QPushButton#settingsComboPopupCurrent {
+            background: {{popoverSel}}; border: 0; border-radius: 6px; padding: 0;
+        }
+        QMenu#settingsComboPopup::item { margin: 2px; padding: 6px 6px; border-radius: 6px; }
+        QMenu#settingsComboPopup::item:selected { background: {{popoverSel}}; color: {{foreground}}; }
         QTabBar[segmentedTabs="true"]::tab {
             background: transparent; color: {{secondary}}; border: 0; border-radius: 10px;
             min-height: 32px; padding: 0 12px; font-size: 13px;
@@ -637,6 +675,29 @@ QColor ThemeManager::iconColor(IconRole role) const
     Q_UNREACHABLE();
 }
 
+QString ThemeManager::scopedStyleSheet(StyleScope scope, bool dark) const
+{
+    switch (scope) {
+    case StyleScope::Settings:
+        return expandTokens(buildSettingsQss() + buildHistoryQss() + buildTranslationQss(), tokens_, dark);
+    case StyleScope::Editor:
+        return expandTokens(buildEditorQss(), tokens_, dark);
+    case StyleScope::History:
+        return expandTokens(buildHistoryQss(), tokens_, dark);
+    }
+    return {};
+}
+
+void ThemeManager::attachScope(QWidget& target, StyleScope scope)
+{
+    scopedTargets_.removeIf([&target](const ScopedTarget& entry) {
+        return entry.widget.isNull() || entry.widget.data() == &target;
+    });
+    scopedTargets_.append(ScopedTarget{QPointer<QWidget>(&target), scope});
+    const bool dark = effective_ == Qt::ColorScheme::Dark;
+    target.setStyleSheet(scopedStyleSheet(scope, dark));
+}
+
 void ThemeManager::apply(bool force)
 {
     const auto requested = preference_ == Qt::ColorScheme::Unknown ? system_ : preference_;
@@ -647,10 +708,14 @@ void ThemeManager::apply(bool force)
     tokens_ = tokensFor(effective_, toolbarAppearance_);
 
     applyPalette(app_, tokens_, dark);
-    const QString stylesheet = expandTokens(
-        buildBaseQss() + buildEditorQss() + buildHistoryQss()
-        + buildSettingsQss() + buildCaptureQss() + buildTranslationQss(),
-        tokens_, dark);
-    app_.setStyleSheet(stylesheet);
+    // Keep global app stylesheet minimal (Base + Capture) so idle memory stays low and
+    // RegionOverlay polish never pays for Settings/Editor/History/Translation rules.
+    const QString globalSheet = expandTokens(buildBaseQss() + buildCaptureQss(), tokens_, dark);
+    app_.setStyleSheet(globalSheet);
+
+    scopedTargets_.removeIf([](const ScopedTarget& entry) { return entry.widget.isNull(); });
+    for (const auto& entry : scopedTargets_) {
+        entry.widget->setStyleSheet(scopedStyleSheet(entry.scope, dark));
+    }
     emit themeChanged();
 }

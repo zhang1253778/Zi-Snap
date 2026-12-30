@@ -15,5 +15,6 @@ QIcon trayLightIcon();
 QIcon trayDarkIcon();
 QIcon trayLightAccentIcon();
 QIcon trayDarkAccentIcon();
+void releaseCaches();
 
 } // namespace BrandIcons

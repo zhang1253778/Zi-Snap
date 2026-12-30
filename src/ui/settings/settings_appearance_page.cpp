@@ -327,10 +327,9 @@ void SettingsWindow::buildSoftwareAppearanceTab(QVBoxLayout& software, ThemeMana
     software.addStretch();
 }
 
-void SettingsWindow::buildAppearance(ThemeManager& themes)
+void SettingsWindow::buildAppearance(QWidget* page)
 {
-    auto* page = new QWidget;
-    pages_->addWidget(page);
+    auto& themes = themes_;
     auto* layout = new QVBoxLayout(page);
     layout->setContentsMargins(contentInset, contentInset, contentInset, contentInset);
     layout->setSpacing(16);
@@ -407,12 +406,27 @@ void SettingsWindow::buildAppearance(ThemeManager& themes)
 
     buildSoftwareAppearanceTab(*addScrollPage(*content, {}), themes);
 
-    connect(appearanceTabs_, &QTabBar::currentChanged, this, [this, content](int index) {
+    connect(theme_, &QComboBox::currentIndexChanged, this, [this] {
+        auto next = preferences_;
+        next.theme = static_cast<Qt::ColorScheme>(theme_->currentData().toInt());
+        apply(next);
+    });
+    const auto refreshReset = [this] {
+        resetToolbar_->setEnabled(!preferences_.atDefaults(appearanceTabs_->currentIndex() == 0
+            ? CapturePreferences::Section::Toolbar : CapturePreferences::Section::Appearance));
+    };
+    refreshPreferences_.append([this, refreshReset] {
+        const QSignalBlocker guard(theme_);
+        theme_->setCurrentIndex(theme_->findData(int(preferences_.theme)));
+        toolbarAppearance_->setItems(preferences_.toolbarLayout(toolbarKind_), toolbarKind_);
+        refreshReset();
+    });
+    connect(appearanceTabs_, &QTabBar::currentChanged, this, [this, content, refreshReset](int index) {
         content->setCurrentIndex(index);
         resetToolbar_->setToolTip(index == 0
             ? QStringLiteral("恢复所有工具栏布局、初始属性与主题默认设置")
             : QStringLiteral("恢复软件主题与贴图边框默认设置"));
-        updateResetButtons();
+        refreshReset();
     });
     connect(resetToolbar_, &QPushButton::clicked, this, [this] {
         auto next = preferences_;

@@ -123,8 +123,7 @@ void FloatingTip::showAbove(QWidget* anchor, const QString& text)
         hideFor();
         return;
     }
-    const QPoint position = isWindow() ? anchor->mapToGlobal(QPoint()) : anchor->mapTo(parentWidget(), QPoint());
-    scheduleShow(anchor, QRect(position, anchor->size()), text);
+    scheduleShow(anchor, UiHelpers::anchorRectInSpace(*anchor, *this), text);
 }
 
 void FloatingTip::showAt(QWidget* owner, QPoint globalAnchor, const QString& text)

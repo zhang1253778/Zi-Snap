@@ -3,6 +3,7 @@
 #include "common/prop_slider.h"
 #include "config/capture_history.h"
 #include "editor/image_workspace.h"
+#include "text/quick_translation_session.h"
 #include "text/text_tools.h"
 #include "translation_key.h"
 #include "overlay/region_overlay.h"
@@ -30,6 +31,7 @@
 #include <QListWidget>
 #include <QMenu>
 #include <QMouseEvent>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QScreen>
@@ -602,6 +604,7 @@ private slots:
         SettingsWindow window(themes_, clipboardHistory_, {}, [](const CapturePreferences&, SettingsWindow::Change) {
             return SettingsWindow::ApplyResult{QStringLiteral("保存失败")};
         }, [](ActionId) {}, [](bool) {});
+        window.selectClipboardSettings();
         auto* wheel = window.findChild<QComboBox*>(QStringLiteral("pinWheelAction"));
         wheel->setCurrentIndex(2);
         QCOMPARE(wheel->currentIndex(), 0);
@@ -713,20 +716,24 @@ private slots:
         QCOMPARE(tabs->currentIndex(), 0);
         tabs->setCurrentIndex(tab);
 
-        auto* options = window.findChild<QWidget*>(QStringLiteral("customTranslationOptions"));
-        auto* service = window.findChild<QComboBox*>(QStringLiteral("translationProvider"));
-        QVERIFY(options && service);
         if (tab == 3) {
+            auto* options = window.findChild<QWidget*>(QStringLiteral("customTranslationOptions"));
+            auto* service = window.findChild<QComboBox*>(QStringLiteral("translationProvider"));
+            QVERIFY(options && service);
             QVERIFY(options->isVisible());
             QCOMPARE(service->currentData().toInt(), int(Provider::LibreTranslate));
             service->setCurrentIndex(service->findData(int(Provider::Online)));
             QVERIFY(!options->isVisible());
             service->setCurrentIndex(service->findData(int(Provider::LibreTranslate)));
             QVERIFY(options->isVisible());
+            reset->click();
+            QCOMPARE(tabs->currentIndex(), tab);
+            QVERIFY(!options->isVisible());
+        } else {
+            QVERIFY(!window.findChild<QWidget*>(QStringLiteral("customTranslationOptions")));
+            reset->click();
+            QCOMPARE(tabs->currentIndex(), tab);
         }
-        reset->click();
-        QCOMPARE(tabs->currentIndex(), tab);
-        QVERIFY(!options->isVisible());
 
         const auto actual = CapturePreferences::load();
         QCOMPARE(actual.snapToWindows, tab == 0 ? defaults.snapToWindows : custom.snapToWindows);
@@ -1007,19 +1014,7 @@ private slots:
         SettingsWindow window(themes_, clipboardHistory_, prefs, [](const CapturePreferences&, SettingsWindow::Change) {
             return SettingsWindow::ApplyResult{};
         }, [](ActionId) {}, [](bool) {});
-        const auto marks = window.findChildren<QLabel*>(QStringLiteral("brandMark"));
-        QCOMPARE(marks.size(), 2);
-        QSet<QSize> markSizes;
-        for (const auto* mark : marks) {
-            QVERIFY(mark->text().isEmpty());
-            const QPixmap pixmap = mark->pixmap();
-            const QSize size = pixmap.deviceIndependentSize().toSize();
-            markSizes.insert(size);
-            const QImage image = pixmap.toImage();
-            QCOMPARE(image.pixelColor(0, 0).alpha(), 0);
-            QCOMPARE(image.pixelColor(image.width() / 2, image.height() / 2).alpha(), 255);
-        }
-        QCOMPARE(markSizes, (QSet<QSize>{QSize(40, 40), QSize(72, 72)}));
+        QCOMPARE(window.findChildren<QLabel*>(QStringLiteral("brandMark")).size(), 1);
 
         QPushButton* about = nullptr;
         for (auto* button : window.findChildren<QPushButton*>(QStringLiteral("navigationItem"))) {
@@ -1036,11 +1031,132 @@ private slots:
         QVERIFY(lightIdle != darkIdle);
         about->click();
         QVERIFY(about->isChecked());
+        const auto marks = window.findChildren<QLabel*>(QStringLiteral("brandMark"));
+        QCOMPARE(marks.size(), 2);
+        QSet<QSize> markSizes;
+        for (const auto* mark : marks) {
+            QVERIFY(mark->text().isEmpty());
+            const QPixmap pixmap = mark->pixmap();
+            const QSize size = pixmap.deviceIndependentSize().toSize();
+            markSizes.insert(size);
+            const QImage image = pixmap.toImage();
+            QCOMPARE(image.pixelColor(0, 0).alpha(), 0);
+            QCOMPARE(image.pixelColor(image.width() / 2, image.height() / 2).alpha(), 255);
+        }
+        QCOMPARE(markSizes, (QSet<QSize>{QSize(40, 40), QSize(72, 72)}));
         const QImage darkSelected = aboutIcon();
         themes_.setPreference(Qt::ColorScheme::Light);
         const QImage lightSelected = aboutIcon();
         QVERIFY(darkIdle != darkSelected);
         QVERIFY(lightIdle != lightSelected);
+    }
+
+    void lazyLoadsPagesAndTracksActiveTasks()
+    {
+        QuickTranslationSession session;
+        {
+            SettingsWindow window(themes_, clipboardHistory_, {}, [](const CapturePreferences&, SettingsWindow::Change) {
+                return SettingsWindow::ApplyResult{};
+            }, [](ActionId) {}, [](bool) {}, &session);
+            QVERIFY(!window.hasActiveTasks());
+            QVERIFY(!window.findChild<QWidget*>(QStringLiteral("resetSystemKeys")));
+            QVERIFY(!window.findChild<QWidget*>(QStringLiteral("featureTabs")));
+            QVERIFY(!window.findChild<QWidget*>(QStringLiteral("aboutCheckUpdate")));
+            QVERIFY(!window.findChild<QWidget*>(QStringLiteral("historyTabs")));
+
+            for (auto* button : window.findChildren<QPushButton*>(QStringLiteral("navigationItem"))) {
+                if (button->text() == QStringLiteral("功能设置")) button->click();
+            }
+            QVERIFY(window.findChild<QWidget*>(QStringLiteral("snapToWindows")));
+            QVERIFY(!window.findChild<QWidget*>(QStringLiteral("recordingFrameRate")));
+            QVERIFY(!window.findChild<QWidget*>(QStringLiteral("screenshotOutputDirectory")));
+            QVERIFY(!window.findChild<QWidget*>(QStringLiteral("translationProvider")));
+            QVERIFY(!window.findChild<QWidget*>(QStringLiteral("clipboardHistoryEnabled")));
+            QVERIFY(!window.findChild<QWidget*>(QStringLiteral("toolbarAlignment")));
+
+            // Unsent draft is persisted to QuickTranslationSession and must NOT pin SettingsWindow in memory.
+            window.selectTranslationPage(QStringLiteral("草稿内容"));
+            QVERIFY(!window.hasActiveTasks());
+            QCOMPARE(session.draft, QStringLiteral("草稿内容"));
+        }
+
+        // Re-creating SettingsWindow restores the unsent draft from QuickTranslationSession.
+        SettingsWindow reopened(themes_, clipboardHistory_, {}, [](const CapturePreferences&, SettingsWindow::Change) {
+            return SettingsWindow::ApplyResult{};
+        }, [](ActionId) {}, [](bool) {}, &session);
+        reopened.show();
+        reopened.selectTranslationPage();
+        auto* input = reopened.findChild<QPlainTextEdit*>(QStringLiteral("quickTranslationInput"));
+        QVERIFY(input);
+        QCOMPARE(input->toPlainText(), QStringLiteral("草稿内容"));
+    }
+
+    void segmentedTabBarsKeepFullPillHeightAndDemoComboFitsFullText()
+    {
+        SettingsWindow window(themes_, clipboardHistory_, {}, [](const CapturePreferences& next, SettingsWindow::Change) {
+            return SettingsWindow::ApplyResult{next.save() ? QString{} : QStringLiteral("save failed")};
+        }, [](ActionId) {}, [](bool) {});
+        window.resize(880, 600);
+        window.show();
+        QCoreApplication::processEvents();
+
+        const auto clickNav = [&](const QString& name) {
+            for (auto* button : window.findChildren<QPushButton*>(QStringLiteral("navigationItem"))) {
+                if (button->text() == name) {
+                    button->click();
+                    break;
+                }
+            }
+            QCoreApplication::processEvents();
+        };
+
+        const auto verifyTabBar = [](SegmentedTabBar* tabs) {
+            QVERIFY(tabs && tabs->isVisible());
+            QVERIFY2(tabs->height() >= 32, qPrintable(QStringLiteral("height=%1").arg(tabs->height())));
+            const QRectF pill = tabs->indicatorRect();
+            QVERIFY(!pill.isEmpty());
+            QVERIFY(pill.top() >= 0.0);
+            QVERIFY(pill.bottom() <= tabs->height() + 0.5);
+            QVERIFY(qAbs(pill.height() - tabs->height()) <= 0.5);
+        };
+
+        clickNav(QStringLiteral("功能设置"));
+        auto* fTabs = window.findChild<SegmentedTabBar*>(QStringLiteral("featureTabs"));
+        verifyTabBar(fTabs);
+
+        // UI-02: demoDefaultTool displays "渐隐画笔（激光笔）" without truncation and syncs tooltip under QSignalBlocker.
+        auto* demoTool = window.findChild<SettingsComboBox*>(QStringLiteral("demoDefaultTool"));
+        QVERIFY(demoTool && demoTool->isVisible());
+        QCOMPARE(demoTool->currentText(), QStringLiteral("渐隐画笔（激光笔）"));
+        const int textAdv = QFontMetrics(demoTool->font()).horizontalAdvance(demoTool->currentText());
+        QVERIFY2(demoTool->width() >= textAdv + 38,
+                 qPrintable(QStringLiteral("combo width=%1 textAdv=%2").arg(demoTool->width()).arg(textAdv)));
+        {
+            const QSignalBlocker blocker(demoTool);
+            demoTool->setCurrentIndex(1);
+        }
+        QHelpEvent tipEvent(QEvent::ToolTip, demoTool->rect().center(), demoTool->mapToGlobal(demoTool->rect().center()));
+        QApplication::sendEvent(demoTool, &tipEvent);
+        QCOMPARE(demoTool->toolTip(), QStringLiteral("常规画笔"));
+        demoTool->setCurrentIndex(0);
+
+        // Minimum window width 856px keeps both columns equal width and tab bar unclipped.
+        window.resize(856, 600);
+        QCoreApplication::processEvents();
+        verifyTabBar(fTabs);
+        QVERIFY(demoTool->width() >= textAdv + 38);
+
+        // Rapid switching + Appearance & History tab bars keep full pill height.
+        fTabs->setCurrentIndex(2);
+        fTabs->setCurrentIndex(0);
+        QCoreApplication::processEvents();
+        verifyTabBar(fTabs);
+
+        clickNav(QStringLiteral("外观设置"));
+        verifyTabBar(window.findChild<SegmentedTabBar*>(QStringLiteral("appearanceTabs")));
+
+        clickNav(QStringLiteral("历史记录"));
+        verifyTabBar(window.findChild<SegmentedTabBar*>(QStringLiteral("historyTabs")));
     }
 };
 

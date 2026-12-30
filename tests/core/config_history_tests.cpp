@@ -997,6 +997,42 @@ private slots:
         QVERIFY(ordered.at(0).isPinned());
         QVERIFY(!ordered.at(1).isPinned());
     }
+
+    void loadsThousandClipboardEntriesAndCleansOrphanSidecars()
+    {
+        const auto directory = temp_.filePath(QStringLiteral("clipboard-1000"));
+        QVERIFY(QDir().mkpath(directory));
+        constexpr int kEntries = 1000;
+        {
+            ClipboardHistory seed(directory, kEntries, 64LL * 1024 * 1024);
+            for (int i = 0; i < kEntries; ++i) {
+                seed.recordText(QStringLiteral("item-%1-payload").arg(i, 4, 10, QLatin1Char('0')));
+            }
+            const auto entries = seed.entries();
+            QCOMPARE(entries.size(), kEntries);
+            QVERIFY(seed.setFavorite(entries.first().path, true));
+            QVERIFY(seed.setTags(entries.first().path, {QStringLiteral("perf")}));
+            QVERIFY(seed.setPinned(entries.at(1).path, true));
+        }
+
+        // Plant an orphan sidecar for a nonexistent 64-hex entry.
+        const QString orphanBase = QDir(directory).filePath(QString(64, QLatin1Char('a')) + QStringLiteral(".txt"));
+        QFile orphanTags(orphanBase + QStringLiteral(".tags"));
+        QVERIFY(orphanTags.open(QIODevice::WriteOnly));
+        orphanTags.write("[\"stale\"]");
+        orphanTags.close();
+
+        ClipboardHistory reloaded(directory, kEntries, 64LL * 1024 * 1024);
+        const auto entries = reloaded.entries();
+        QCOMPARE(entries.size(), kEntries);
+        QVERIFY(!QFileInfo::exists(orphanBase + QStringLiteral(".tags")));
+        QVERIFY(reloaded.totalStoredBytes() > 0);
+        const auto tagged = reloaded.entries({.tag = QStringLiteral("perf")});
+        QCOMPARE(tagged.size(), 1);
+        QVERIFY(tagged.first().favorite);
+        const auto pinned = reloaded.entries({.pinnedFirst = true});
+        QVERIFY(pinned.first().isPinned());
+    }
 };
 
 } // namespace

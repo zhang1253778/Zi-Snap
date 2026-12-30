@@ -50,7 +50,7 @@ template <typename Operation>
 bool ImageEditDocument::transform(Operation operation)
 {
     if (image_.isNull() || annotations_.editingText() || annotations_.dragging()) return false;
-    const bool bake = annotations_.canUndo();
+    const bool bake = annotations_.hasRenderableAnnotations();
     const QImage baked = bake ? renderedImage() : image_;
     auto transformed = operation(baked);
     if (transformed.isNull()) return false;

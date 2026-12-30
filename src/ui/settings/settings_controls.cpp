@@ -27,6 +27,8 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QScreen>
+#include <QStyleOptionComboBox>
+#include <QStylePainter>
 #include <QVariantAnimation>
 #include <QVBoxLayout>
 #include <QWidgetAction>
@@ -272,7 +274,11 @@ QFrame* settingsOption(const QString& name, QWidget* control, const QString& hel
     }
     control->setAccessibleName(name);
     if (!isToggle) {
-        control->setFixedWidth(140);
+        if (auto* combo = qobject_cast<SettingsComboBox*>(control)) {
+            combo->setOptionWidthBounds(140, 176);
+        } else {
+            control->setFixedWidth(140);
+        }
         control->setMinimumHeight(32);
     }
     row->addWidget(control);
@@ -327,6 +333,83 @@ SettingsComboBox::SettingsComboBox(QWidget* parent) : QComboBox(parent), popup_(
     popup_->setObjectName(QStringLiteral("settingsComboPopup"));
     connect(popup_, &QMenu::aboutToHide, this, [this] { QComboBox::hidePopup(); });
     addDownChevron(*this);
+}
+
+void SettingsComboBox::setOptionWidthBounds(int minWidth, int maxWidth)
+{
+    optionMinWidth_ = qMax(0, minWidth);
+    optionMaxWidth_ = qMax(optionMinWidth_, maxWidth);
+    setMinimumWidth(optionMinWidth_);
+    setMaximumWidth(optionMaxWidth_);
+    setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    updateGeometry();
+}
+
+int SettingsComboBox::contentWidthHint() const
+{
+    const QFontMetrics fm(font());
+    int maxText = 0;
+    for (int i = 0; i < count(); ++i) {
+        maxText = qMax(maxText, fm.horizontalAdvance(itemText(i)));
+    }
+    // 10px left padding + 28px right chevron zone + 6px border/breathing room
+    return maxText + 44;
+}
+
+QSize SettingsComboBox::sizeHint() const
+{
+    QSize base = QComboBox::sizeHint();
+    const int h = qMax(32, base.height());
+    if (optionMaxWidth_ > 0) {
+        return QSize(qBound(optionMinWidth_, contentWidthHint(), optionMaxWidth_), h);
+    }
+    return QSize(base.width(), h);
+}
+
+QSize SettingsComboBox::minimumSizeHint() const
+{
+    QSize base = QComboBox::minimumSizeHint();
+    const int h = qMax(32, base.height());
+    if (optionMinWidth_ > 0) {
+        return QSize(optionMinWidth_, h);
+    }
+    return QSize(base.width(), h);
+}
+
+void SettingsComboBox::syncToolTip()
+{
+    const QString text = currentText();
+    if (toolTip() != text) setToolTip(text);
+}
+
+bool SettingsComboBox::event(QEvent* event)
+{
+    if (event->type() == QEvent::ToolTip) {
+        syncToolTip();
+    }
+    return QComboBox::event(event);
+}
+
+void SettingsComboBox::showEvent(QShowEvent* event)
+{
+    syncToolTip();
+    QComboBox::showEvent(event);
+}
+
+void SettingsComboBox::paintEvent(QPaintEvent*)
+{
+    syncToolTip();
+    QStylePainter painter(this);
+    painter.setPen(palette().color(QPalette::Text));
+
+    QStyleOptionComboBox opt;
+    initStyleOption(&opt);
+    painter.drawComplexControl(QStyle::CC_ComboBox, opt);
+
+    const QRect editRect = style()->subControlRect(QStyle::CC_ComboBox, &opt, QStyle::SC_ComboBoxEditField, this);
+    const int availW = qMax(0, editRect.width());
+    opt.currentText = opt.fontMetrics.elidedText(opt.currentText, Qt::ElideRight, availW);
+    painter.drawControl(QStyle::CE_ComboBoxLabel, opt);
 }
 
 SettingsDateEdit::SettingsDateEdit(QDate date, QWidget* parent) : QDateEdit(date, parent)
@@ -551,6 +634,8 @@ SegmentedTabBar::SegmentedTabBar(TrackStyle trackStyle, QWidget* parent)
     setElideMode(Qt::ElideNone);
     setMouseTracking(true);
     setCursor(Qt::PointingHandCursor);
+    setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    syncHeightConstraint();
 
     slide_->setDuration(160);
     slide_->setEasingCurve(QEasingCurve::OutCubic);
@@ -562,14 +647,71 @@ SegmentedTabBar::SegmentedTabBar(TrackStyle trackStyle, QWidget* parent)
         animateToCurrent(!isVisible() || pillRect_.isEmpty());
     });
     if (auto* manager = ThemeManager::active()) {
-        connect(manager, &ThemeManager::themeChanged, this, [this] { update(); });
+        connect(manager, &ThemeManager::themeChanged, this, [this] {
+            syncHeightConstraint();
+            animateToCurrent(slide_->state() != QAbstractAnimation::Running);
+            update();
+        });
     }
+}
+
+QFont SegmentedTabBar::tabFont() const
+{
+    auto f = font();
+    f.setPixelSize(13);
+    return f;
+}
+
+int SegmentedTabBar::preferredHeight() const
+{
+    return qMax(32, QFontMetrics(tabFont()).height() + 14);
+}
+
+void SegmentedTabBar::syncHeightConstraint()
+{
+    const int h = preferredHeight();
+    if (minimumHeight() != h) {
+        setMinimumHeight(h);
+        updateGeometry();
+    }
+}
+
+QSize SegmentedTabBar::tabSizeHint(int index) const
+{
+    const QFontMetrics metrics(tabFont());
+    const int textW = metrics.horizontalAdvance(tabText(index));
+    const int extra = dropdownTabs_.contains(index) ? 16 : 0;
+    return QSize(textW + 24 + extra, preferredHeight());
+}
+
+QSize SegmentedTabBar::sizeHint() const
+{
+    int totalW = 0;
+    for (int i = 0; i < count(); ++i) {
+        totalW += tabSizeHint(i).width();
+    }
+    return QSize(qMax(totalW, QTabBar::sizeHint().width()), preferredHeight());
+}
+
+QSize SegmentedTabBar::minimumSizeHint() const
+{
+    return sizeHint();
+}
+
+QRectF SegmentedTabBar::tabPillRect(int index) const
+{
+    if (index < 0 || index >= count()) return {};
+    const QRect r = tabRect(index);
+    if (r.isEmpty()) return {};
+    const int h = height() > 0 ? height() : preferredHeight();
+    return QRectF(r.left(), 0.0, r.width(), h);
 }
 
 void SegmentedTabBar::setTabDropdown(int index, bool enabled)
 {
     if (enabled) dropdownTabs_.insert(index);
     else dropdownTabs_.remove(index);
+    updateGeometry();
     update();
 }
 
@@ -587,22 +729,21 @@ void SegmentedTabBar::paintEvent(QPaintEvent*)
 
     if (hoveredTab_ >= 0 && hoveredTab_ < count() && hoveredTab_ != currentIndex()) {
         painter.setBrush(tokens.hover);
-        painter.drawRoundedRect(QRectF(tabRect(hoveredTab_)), 10, 10);
+        painter.drawRoundedRect(tabPillRect(hoveredTab_), 10, 10);
     }
 
     if (currentIndex() >= 0 && currentIndex() < count()) {
-        const QRectF target = pillRect_.isEmpty() ? QRectF(tabRect(currentIndex())) : pillRect_;
+        const QRectF target = pillRect_.isEmpty() ? tabPillRect(currentIndex()) : pillRect_;
         painter.setBrush(tokens.primary);
         painter.drawRoundedRect(target, 10, 10);
     }
 
-    auto textFont = font();
-    textFont.setPixelSize(13);
+    const QFont textFont = tabFont();
     painter.setFont(textFont);
     const QFontMetrics metrics(textFont);
 
     for (int i = 0; i < count(); ++i) {
-        const QRect r = tabRect(i);
+        const QRect r = tabPillRect(i).toAlignedRect();
         const bool active = i == currentIndex();
         const bool hovered = i == hoveredTab_;
         const QColor fg = active ? tokens.primaryForeground
@@ -661,6 +802,23 @@ void SegmentedTabBar::leaveEvent(QEvent* event)
     QTabBar::leaveEvent(event);
 }
 
+void SegmentedTabBar::showEvent(QShowEvent* event)
+{
+    syncHeightConstraint();
+    QTabBar::showEvent(event);
+    animateToCurrent(slide_->state() != QAbstractAnimation::Running);
+}
+
+void SegmentedTabBar::changeEvent(QEvent* event)
+{
+    QTabBar::changeEvent(event);
+    if (event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange
+        || event->type() == QEvent::Polish) {
+        syncHeightConstraint();
+        animateToCurrent(slide_->state() != QAbstractAnimation::Running);
+    }
+}
+
 void SegmentedTabBar::resizeEvent(QResizeEvent* event)
 {
     QTabBar::resizeEvent(event);
@@ -669,6 +827,7 @@ void SegmentedTabBar::resizeEvent(QResizeEvent* event)
 
 void SegmentedTabBar::tabLayoutChange()
 {
+    syncHeightConstraint();
     QTabBar::tabLayoutChange();
     animateToCurrent(slide_->state() != QAbstractAnimation::Running);
 }
@@ -680,7 +839,7 @@ void SegmentedTabBar::animateToCurrent(bool immediate)
         update();
         return;
     }
-    const QRectF target(tabRect(currentIndex()));
+    const QRectF target = tabPillRect(currentIndex());
     if (target.isEmpty()) return;
     if (immediate || pillRect_.isEmpty()) {
         slide_->stop();

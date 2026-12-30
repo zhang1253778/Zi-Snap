@@ -214,6 +214,8 @@ void CaptureTranslationView::clearSelection()
 void CaptureTranslationView::dismiss()
 {
     service_.reset();
+    recognition_.reset();
+    image_ = {};
     setBusy(false);
     if (dictPopover_) dictPopover_->hide();
     if (copyFeedback_) copyFeedback_->reset();

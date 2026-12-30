@@ -13,6 +13,7 @@
 #include "theme/theme_manager.h"
 
 #include <QCheckBox>
+#include <QCoreApplication>
 #include <QDateEdit>
 #include <QDesktopServices>
 #include <QFileInfo>
@@ -22,14 +23,15 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
+#include <QMetaObject>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSignalBlocker>
 #include <QStackedWidget>
+#include <QThreadPool>
 #include <QUrl>
 #include <QVBoxLayout>
-#include <QtConcurrentRun>
 
 #include <algorithm>
 #include <array>
@@ -144,21 +146,6 @@ CaptureHistoryPage::CaptureHistoryPage(ThemeManager& themes, ClipboardHistory& c
     connect(&searchTimer_, &QTimer::timeout, this, &CaptureHistoryPage::refresh);
     fileName_->installEventFilter(this);
 
-    for (auto& worker : thumbnailWorkers_) {
-        worker.watcher = new QFutureWatcher<QImage>(this);
-        connect(worker.watcher, &QFutureWatcher<QImage>::finished, this, [this, &worker] {
-            const auto image = worker.watcher->result();
-            if (isVisible() && !image.isNull() && !worker.cacheKey.isEmpty()) cacheThumbnail(worker.cacheKey, image);
-            if (worker.target) {
-                inFlightThumbnails_.remove(worker.target.data());
-                worker.target->setThumbnail(image);
-            }
-            worker.target.clear();
-            worker.cacheKey.clear();
-            worker.busy = false;
-            if (isVisible()) loadThumbnail();
-        });
-    }
     connect(fileName_, &QLineEdit::textChanged, this, [this] {
         if (std::exchange(debounceSearch_, false)) {
             searchTimer_.start();
@@ -264,8 +251,8 @@ void CaptureHistoryPage::refresh()
 
     clearPreview();
     status_->hide();
+    ++thumbnailGeneration_;
     inFlightThumbnails_.clear();
-    for (auto& worker : thumbnailWorkers_) worker.target.clear();
     while (auto* item = grid_->takeAt(0)) delete item;
     qDeleteAll(cards_);
     cards_.clear();
@@ -288,26 +275,71 @@ void CaptureHistoryPage::arrangeCards()
     }
 }
 
+void CaptureHistoryPage::clearThumbnailCache()
+{
+    thumbnailCache_.clear();
+    thumbnailCacheOrder_.clear();
+    thumbnailCacheBytes_ = 0;
+}
+
+bool CaptureHistoryPage::isCardNearViewport(const Card& card) const
+{
+    if (!scroll_ || !scroll_->isVisible()) return false;
+    auto* viewport = scroll_->viewport();
+    const int margin = qMax(viewport->height(), 240);
+    const QRect retainRect = viewport->rect().adjusted(0, -margin, 0, margin);
+    const QRect bounds(card.mapTo(viewport, QPoint()), card.size());
+    return retainRect.intersects(bounds);
+}
+
+qsizetype CaptureHistoryPage::loadedThumbnailCardCount() const
+{
+    qsizetype count = 0;
+    for (const auto* card : cards_) {
+        if (card->supportsThumbnail() && card->hasThumbnail()) ++count;
+    }
+    return count;
+}
+
 void CaptureHistoryPage::cacheThumbnail(const QString& key, const QImage& image)
 {
-    if (thumbnailCache_.contains(key)) {
+    const qint64 nextBytes = image.sizeInBytes();
+    if (nextBytes > kMaxThumbnailCacheBytes) return;
+    if (const auto existing = thumbnailCache_.find(key); existing != thumbnailCache_.end()) {
+        thumbnailCacheBytes_ -= existing->sizeInBytes();
+        *existing = image;
+        thumbnailCacheBytes_ += nextBytes;
+        thumbnailCacheOrder_.removeOne(key);
+        thumbnailCacheOrder_.append(key);
+    } else {
         thumbnailCache_.insert(key, image);
-        return;
+        thumbnailCacheOrder_.append(key);
+        thumbnailCacheBytes_ += nextBytes;
     }
-    if (thumbnailCacheOrder_.size() >= kMaxThumbnailCache) {
-        thumbnailCache_.remove(thumbnailCacheOrder_.takeFirst());
+    while ((thumbnailCacheOrder_.size() > kMaxThumbnailCache || thumbnailCacheBytes_ > kMaxThumbnailCacheBytes)
+           && thumbnailCacheOrder_.size() > 1) {
+        const QString evicted = thumbnailCacheOrder_.takeFirst();
+        if (const auto it = thumbnailCache_.find(evicted); it != thumbnailCache_.end()) {
+            thumbnailCacheBytes_ -= it->sizeInBytes();
+            thumbnailCache_.erase(it);
+        }
     }
-    thumbnailCache_.insert(key, image);
-    thumbnailCacheOrder_.append(key);
 }
 
 void CaptureHistoryPage::loadThumbnail()
 {
     if (!scroll_->isVisible()) return;
     auto* viewport = scroll_->viewport();
+    const int margin = qMax(viewport->height(), 240);
+    const QRect retainRect = viewport->rect().adjusted(0, -margin, 0, margin);
     for (auto* card : cards_) {
-        if (card->hasThumbnail() || inFlightThumbnails_.contains(card)) continue;
+        if (!card->supportsThumbnail()) continue;
         const QRect bounds(card->mapTo(viewport, QPoint()), card->size());
+        if (card->hasThumbnail()) {
+            if (!retainRect.intersects(bounds)) card->releaseThumbnail();
+            continue;
+        }
+        if (inFlightThumbnails_.contains(card)) continue;
         if (!viewport->rect().intersects(bounds)) continue;
         const auto dpr = card->devicePixelRatioF();
         const auto& entry = card->entry();
@@ -315,18 +347,35 @@ void CaptureHistoryPage::loadThumbnail()
             .arg(int(entry.media.kind)).arg(entry.media.path)
             .arg(entry.media.savedAt.toMSecsSinceEpoch()).arg(qRound(dpr * 100));
         if (const auto cached = thumbnailCache_.constFind(cacheKey); cached != thumbnailCache_.constEnd()) {
+            thumbnailCacheOrder_.removeOne(cacheKey);
+            thumbnailCacheOrder_.append(cacheKey);
             card->setThumbnail(*cached);
             continue;
         }
-        auto slot = std::ranges::find_if(thumbnailWorkers_, [](const auto& worker) { return !worker.busy; });
-        if (slot == thumbnailWorkers_.end()) return;
-        slot->busy = true;
-        slot->target = card;
-        slot->cacheKey = cacheKey;
+        if (activeThumbnailWorkers_ >= kMaxThumbnailWorkers) continue;
+        ++activeThumbnailWorkers_;
         inFlightThumbnails_.insert(card);
-        slot->watcher->setFuture(entry.clipboard
-            ? QtConcurrent::run(HistoryMedia::readClipboardImage, *entry.clipboard, HistoryMedia::kThumbnailLimit, dpr, true)
-            : QtConcurrent::run(HistoryMedia::readForDisplay, entry.media.kind, entry.media.path, HistoryMedia::kThumbnailLimit, dpr));
+        const QPointer<CaptureHistoryPage> self(this);
+        const QPointer<Card> target(card);
+        const quint64 generation = thumbnailGeneration_;
+        const auto entryCopy = entry;
+        QThreadPool::globalInstance()->start([self, target, generation, cacheKey, entryCopy, dpr] {
+            QImage image = entryCopy.clipboard
+                ? HistoryMedia::readClipboardImage(*entryCopy.clipboard, HistoryMedia::kThumbnailLimit, dpr, true)
+                : HistoryMedia::readForDisplay(entryCopy.media.kind, entryCopy.media.path, HistoryMedia::kThumbnailLimit, dpr);
+            auto* app = QCoreApplication::instance();
+            if (!app) return;
+            QMetaObject::invokeMethod(app, [self, target, generation, cacheKey, image = std::move(image)]() mutable {
+                if (!self) return;
+                if (self->activeThumbnailWorkers_ > 0) --self->activeThumbnailWorkers_;
+                if (target) self->inFlightThumbnails_.remove(target.data());
+                if (generation == self->thumbnailGeneration_ && self->isVisible()) {
+                    if (!image.isNull() && !cacheKey.isEmpty()) self->cacheThumbnail(cacheKey, image);
+                    if (target && self->isCardNearViewport(*target)) target->setThumbnail(image);
+                }
+                if (self->isVisible()) self->loadThumbnail();
+            }, Qt::QueuedConnection);
+        });
     }
 }
 
@@ -435,8 +484,7 @@ void CaptureHistoryPage::confirmRemoval(const QString& question, std::function<b
     connect(confirm, &QMessageBox::finished, this, [this, confirm, erase, remove = std::move(remove)] {
         if (confirm->clickedButton() != erase) return;
         const bool removed = remove();
-        thumbnailCache_.clear();
-        thumbnailCacheOrder_.clear();
+        clearThumbnailCache();
         reload();
         status_->setText(removed ? QStringLiteral("历史记录已更新") : QStringLiteral("有记录未能删除，请检查文件权限"));
         status_->show();
@@ -521,13 +569,9 @@ void CaptureHistoryPage::hideEvent(QHideEvent* event)
     clearPreview();
     layoutTimer_.stop();
     searchTimer_.stop();
-    for (auto& worker : thumbnailWorkers_) {
-        worker.target.clear();
-        worker.cacheKey.clear();
-    }
+    ++thumbnailGeneration_;
     inFlightThumbnails_.clear();
-    thumbnailCache_.clear();
-    thumbnailCacheOrder_.clear();
+    clearThumbnailCache();
     while (auto* item = grid_->takeAt(0)) delete item;
     qDeleteAll(cards_);
     cards_.clear();

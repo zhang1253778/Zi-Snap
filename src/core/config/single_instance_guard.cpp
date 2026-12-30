@@ -5,6 +5,7 @@
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QLockFile>
+#include <QPointer>
 #include <QStandardPaths>
 
 namespace {
@@ -78,10 +79,11 @@ SingleInstanceGuard::SingleInstanceGuard(const QString& instanceKey, const QStri
 {
     connect(&impl_->server, &QLocalServer::newConnection, this, [this] {
         while (auto* client = impl_->server.nextPendingConnection()) {
-            connect(client, &QLocalSocket::readyRead, this, [this, client] {
-                const QByteArray payload = client->read(4096);
+            connect(client, &QLocalSocket::readyRead, this, [this, guarded = QPointer<QLocalSocket>(client)] {
+                if (!guarded) return;
+                const QByteArray payload = guarded->read(4096);
+                guarded->disconnectFromServer();
                 if (!payload.isEmpty()) emit activationRequested(payload);
-                client->disconnectFromServer();
             });
             connect(client, &QLocalSocket::disconnected, client, &QObject::deleteLater);
         }

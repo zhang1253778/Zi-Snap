@@ -25,10 +25,8 @@
 
 using namespace SettingsUi;
 
-void SettingsWindow::buildAbout()
+void SettingsWindow::buildAbout(QWidget* wrapper)
 {
-    auto* wrapper = new QWidget;
-    pages_->addWidget(wrapper);
     auto* page = new QVBoxLayout(wrapper);
     page->setContentsMargins(contentInset, contentInset, contentInset, contentInset);
     page->setSpacing(0);

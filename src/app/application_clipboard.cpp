@@ -42,11 +42,11 @@ void ZiSnapApplication::showClipboard()
                     pasteClipboardWhenFocused(request, sequence, target, path, promote, 10);
                 });
             },
-            .settings = [this] { settings_.selectClipboardSettings(); presentSettings(); },
-            .history = [this] { settings_.selectClipboardHistory(); presentSettings(); },
-            .translate = [this](const QString& text) { presentSettings(); settings_.selectTranslationPage(text); },
+            .settings = [this] { ensureSettings().selectClipboardSettings(); presentSettings(); },
+            .history = [this] { ensureSettings().selectClipboardHistory(); presentSettings(); },
+            .translate = [this](const QString& text) { presentSettings(); ensureSettings().selectTranslationPage(text); },
             .edit = [this](QImage image) { openImageEditor(std::move(image)); },
-            .applyPreferences = [this](const CapturePreferences& next) { return settings_.apply(next); },
+            .applyPreferences = [this](const CapturePreferences& next) { return applyExternalPreferences(next); },
 #ifdef Q_OS_MACOS
             .prepareFocusHandoff = [this] {
                 if (!clipboardTarget_.restore || overlay_ || capturing_) return;

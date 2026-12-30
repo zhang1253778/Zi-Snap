@@ -28,6 +28,18 @@ inline QRect screenWorkAreaFor(const QWidget* widget)
     return screen ? screen->availableGeometry() : QRect(0, 0, 1920, 1080);
 }
 
+inline QRect anchorRectInSpace(const QWidget& anchor, const QWidget& popup)
+{
+    if (popup.isWindow() || !popup.parentWidget()) {
+        return QRect(anchor.mapToGlobal(QPoint(0, 0)), anchor.size());
+    }
+    const QWidget* parent = popup.parentWidget();
+    const QPoint pos = parent->isAncestorOf(&anchor)
+        ? anchor.mapTo(parent, QPoint(0, 0))
+        : parent->mapFromGlobal(anchor.mapToGlobal(QPoint(0, 0)));
+    return QRect(pos, anchor.size());
+}
+
 inline void configureFloatingToolWindow(QWidget& widget, bool showWithoutActivating = false)
 {
     widget.setWindowFlags(Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint);

@@ -79,12 +79,12 @@ void SettingsWindow::buildGlobalShortcuts()
     });
 }
 
-void SettingsWindow::buildSystemKeys()
+void SettingsWindow::buildSystemKeys(QWidget* page)
 {
     resetSystemKeys_ = new QPushButton(QStringLiteral("恢复默认"));
     resetSystemKeys_->setObjectName(QStringLiteral("resetSystemKeys"));
-    auto* keys = addPage(*pages_, QStringLiteral("系统按键"),
-                         QStringLiteral("仅在截图窗口内生效。点击按键框即可自定义改绑，立即保存生效。"), resetSystemKeys_);
+    auto* keys = addPageIn(*page, QStringLiteral("系统按键"),
+                           QStringLiteral("仅在截图窗口内生效。点击按键框即可自定义改绑，立即保存生效。"), resetSystemKeys_);
     auto* keyGrid = optionGrid(*keys, QStringLiteral("截图与标注"));
     const auto& overlayInfos = ActionRegistry::overlayShortcuts();
     for (int idx = 0; idx < int(OverlayShortcut::Count); ++idx) {

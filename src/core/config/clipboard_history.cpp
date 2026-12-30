@@ -279,12 +279,32 @@ QStringList ClipboardHistoryEntry::fileNames() const
 ClipboardHistory::ClipboardHistory(QString directory, qsizetype entryLimit, qint64 diskBudget)
     : directory_(std::move(directory)), entryLimit_(qMax<qsizetype>(1, entryLimit)), diskByteBudget_(qMax<qint64>(1, diskBudget))
 {
-    const auto files = QDir(directory_).entryInfoList({QStringLiteral("*.txt"), QStringLiteral("*.png"), QStringLiteral("*.files")},
-                                                      QDir::Files, QDir::Time);
-    for (const auto& file : files) {
-        if (!isStoredEntryName(file.fileName())) continue;
+    const auto allFiles = QDir(directory_).entryInfoList(QDir::Files, QDir::Time);
+    QList<QFileInfo> primaryFiles;
+    QHash<QString, qint64> sidecarSizes;
+    QList<QString> sidecarPaths;
+    primaryFiles.reserve(allFiles.size());
+    sidecarSizes.reserve(allFiles.size());
+
+    for (const auto& info : allFiles) {
+        const QString name = info.fileName();
+        if (isStoredEntryName(name)) {
+            primaryFiles.append(info);
+        } else if (name.endsWith(thumbnailSuffix) || name.endsWith(tagsSuffix)
+                   || name.endsWith(favoriteSuffix) || name.endsWith(pinnedSuffix)
+                   || name.endsWith(usageSuffix)) {
+            const QString fullPath = info.absoluteFilePath();
+            sidecarSizes.insert(fullPath, info.size());
+            sidecarPaths.append(fullPath);
+        }
+    }
+
+    entries_.reserve(primaryFiles.size());
+    entryBytes_.reserve(primaryFiles.size());
+    for (const auto& file : primaryFiles) {
         ClipboardHistoryEntry entry{.path = file.absoluteFilePath(), .copiedAt = file.lastModified()};
-        if (file.suffix() != QStringLiteral("png")) {
+        const bool isPng = file.suffix() == QStringLiteral("png");
+        if (!isPng) {
             QFile source(entry.path);
             if (!source.open(QIODevice::ReadOnly) || source.size() > metadataLimit) continue;
             if (file.suffix() == QStringLiteral("txt")) {
@@ -311,32 +331,51 @@ ClipboardHistory::ClipboardHistory(QString directory, qsizetype entryLimit, qint
             }
             if (entry.text.isEmpty() && entry.files.isEmpty()) continue;
         }
-        entry.tags = readTags(entry.path);
-        entry.favorite = QFileInfo::exists(entry.path + favoriteSuffix);
-        QFile pinnedFile(entry.path + pinnedSuffix);
-        if (pinnedFile.open(QIODevice::ReadOnly)) {
-            bool ok = false;
-            const qint64 rank = QString::fromLatin1(pinnedFile.read(32).trimmed()).toLongLong(&ok);
-            if (ok && rank > 0) entry.pinnedRank = rank;
+        qint64 bytes = file.size();
+        const QString thumbPath = entry.path + thumbnailSuffix;
+        if (isPng) {
+            if (const auto it = sidecarSizes.constFind(thumbPath); it != sidecarSizes.constEnd()) {
+                bytes += it.value();
+            }
         }
-        QFile usage(entry.path + usageSuffix);
-        if (usage.open(QIODevice::ReadOnly)) {
-            const auto value = usage.read(64);
-            entry.promotedAt = QDateTime::fromString(QString::fromLatin1(value), Qt::ISODateWithMs);
-            if (value == "unused") entry.usage = ClipboardHistoryEntry::Usage::Unused;
-            if (value == "used" || entry.promotedAt.isValid()) entry.usage = ClipboardHistoryEntry::Usage::Used;
+        const QString tagsPath = entry.path + tagsSuffix;
+        if (const auto it = sidecarSizes.constFind(tagsPath); it != sidecarSizes.constEnd()) {
+            entry.tags = readTags(entry.path);
+            bytes += it.value();
         }
-        updateBytes(entry);
+        entry.favorite = sidecarSizes.contains(entry.path + favoriteSuffix);
+        const QString pinnedPath = entry.path + pinnedSuffix;
+        if (const auto it = sidecarSizes.constFind(pinnedPath); it != sidecarSizes.constEnd()) {
+            bytes += it.value();
+            QFile pinnedFile(pinnedPath);
+            if (pinnedFile.open(QIODevice::ReadOnly)) {
+                bool ok = false;
+                const qint64 rank = QString::fromLatin1(pinnedFile.read(32).trimmed()).toLongLong(&ok);
+                if (ok && rank > 0) entry.pinnedRank = rank;
+            }
+        }
+        const QString usagePath = entry.path + usageSuffix;
+        if (const auto it = sidecarSizes.constFind(usagePath); it != sidecarSizes.constEnd()) {
+            bytes += it.value();
+            QFile usage(usagePath);
+            if (usage.open(QIODevice::ReadOnly)) {
+                const auto value = usage.read(64);
+                entry.promotedAt = QDateTime::fromString(QString::fromLatin1(value), Qt::ISODateWithMs);
+                if (value == "unused") entry.usage = ClipboardHistoryEntry::Usage::Unused;
+                if (value == "used" || entry.promotedAt.isValid()) entry.usage = ClipboardHistoryEntry::Usage::Used;
+            }
+        }
+        entryBytes_.insert(entry.path, bytes);
+        storedBytes_ += bytes;
         entries_.append(std::move(entry));
     }
     if (!entries_.isEmpty()) lastCopy_ = entries_.first().copiedAt;
     enforceLimits();
     // Clean up sidecar files whose primary entry no longer exists.
     QSet<QString> keptPaths;
+    keptPaths.reserve(entries_.size());
     for (const auto& entry : entries_) keptPaths.insert(entry.path);
-    for (const auto& sidecar : QDir(directory_).entryInfoList({QStringLiteral("*.thumb"), QStringLiteral("*.tags"),
-            QStringLiteral("*.favorite"), QStringLiteral("*.pinned"), QStringLiteral("*.usage")}, QDir::Files)) {
-        const QString fullPath = sidecar.absoluteFilePath();
+    for (const QString& fullPath : sidecarPaths) {
         QString ownerPath = fullPath;
         if (ownerPath.endsWith(thumbnailSuffix)) ownerPath.chop(thumbnailSuffix.size());
         else if (ownerPath.endsWith(tagsSuffix)) ownerPath.chop(tagsSuffix.size());

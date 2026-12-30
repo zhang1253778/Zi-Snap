@@ -154,19 +154,15 @@ void applyCorners(QImage& image, const ExportContext& context)
     const qreal pixelRadius = context.cornerRadius * image.devicePixelRatio();
     const qreal radiusX = qMin(image.width() / 2.0, pixelRadius);
     const qreal radiusY = qMin(image.height() / 2.0, pixelRadius);
-    QImage mask(image.size(), QImage::Format_ARGB32_Premultiplied);
-    mask.fill(Qt::transparent);
-    {
-        QPainter painter(&mask);
-        painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(Qt::white);
-        painter.drawRoundedRect(QRectF(mask.rect()), radiusX, radiusY);
-    }
+    QPainterPath corners;
+    corners.addRect(image.rect());
+    corners.addRoundedRect(image.rect(), radiusX, radiusY);
     image.convertTo(QImage::Format_ARGB32_Premultiplied);
     QPainter painter(&image);
-    painter.setCompositionMode(QPainter::CompositionMode_DestinationIn);
-    painter.drawImage(QRectF(QPointF(), image.deviceIndependentSize()), mask);
+    painter.scale(1 / image.devicePixelRatio(), 1 / image.devicePixelRatio());
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setCompositionMode(QPainter::CompositionMode_Clear);
+    painter.fillPath(corners, Qt::black);
 }
 
 void applyEffects(QImage& image, const ExportContext& context)

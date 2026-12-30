@@ -106,6 +106,7 @@ AnnotationCanvas::AnnotationCanvas(QWidget& surface, const QImage& baseImage, An
 
     if (auto* themes = ThemeManager::active()) {
         connect(themes, &ThemeManager::themeChanged, this, [this] {
+            if (!optionsBuilt_) return;
             rebuildToolForms();
             updateTextStrokeButton();
         });
@@ -517,7 +518,7 @@ bool AnnotationCanvas::release(QPointF position, Qt::KeyboardModifiers modifiers
 
 void AnnotationCanvas::finishText(bool commit)
 {
-    if (commit && tool_ == AnnotationTool::Watermark && watermarkText_->isModified()) applyWatermark();
+    if (commit && tool_ == AnnotationTool::Watermark && watermarkText_ && watermarkText_->isModified()) applyWatermark();
     if (!editingText()) return;
     if (const auto index = std::exchange(editingIndex_, std::nullopt)) {
         if (commit) document_.replaceText(*index, textEditor_->text());

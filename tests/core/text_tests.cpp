@@ -1,3 +1,4 @@
+#include "text/idle_release_scheduler.h"
 #include "text/model_manager.h"
 #include "text/ocr_service.h"
 #include "text/offline_model_downloader.h"
@@ -27,6 +28,8 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <thread>
+#include <vector>
 
 namespace {
 
@@ -1192,6 +1195,77 @@ private slots:
         const QRectF innerRect(20, 20, preparedHuge.image.width() - 40, preparedHuge.image.height() - 40);
         const QRectF mappedHuge = preparedHuge.toOriginal.mapRect(innerRect);
         QCOMPARE(mappedHuge.toRect(), QRect(0, 0, 3200, 1600));
+    }
+
+    void schedulesIdleModelUnloadWithoutInterruptingActiveUse()
+    {
+        QCOMPARE(PpOcrEngine::idleUnloadTimeoutMs(), 90'000);
+        QCOMPARE(OfflineTranslation::idleUnloadTimeoutMs(), 120'000);
+
+        std::atomic<int> releases{0};
+        IdleReleaseScheduler scheduler(40, [&](quint64 generation) {
+            if (scheduler.isIdleAt(generation)) releases.fetch_add(1);
+        });
+
+        // While active guard is held, idle unload must never run.
+        {
+            IdleReleaseScheduler::ActiveGuard guard(scheduler);
+            QTest::qWait(80);
+            QCOMPARE(releases.load(), 0);
+        }
+        // Once idle for >40ms, background unload fires once.
+        QTRY_COMPARE(releases.load(), 1);
+
+        // Cancelling before timeout suppresses unload.
+        {
+            IdleReleaseScheduler::ActiveGuard guard(scheduler);
+        }
+        scheduler.cancel();
+        QTest::qWait(80);
+        QCOMPARE(releases.load(), 1);
+
+        // Concurrent tasks finishing together must reliably schedule exactly one unload per round.
+        for (int round = 0; round < 5; ++round) {
+            const int before = releases.load();
+            std::atomic<int> ready{0};
+            std::atomic<bool> go{false};
+            constexpr int kThreads = 10;
+            std::vector<std::thread> workers;
+            workers.reserve(kThreads);
+            for (int t = 0; t < kThreads; ++t) {
+                workers.emplace_back([&] {
+                    IdleReleaseScheduler::ActiveGuard guard(scheduler);
+                    ready.fetch_add(1, std::memory_order_release);
+                    while (!go.load(std::memory_order_acquire)) std::this_thread::yield();
+                });
+            }
+            while (ready.load(std::memory_order_acquire) < kThreads) std::this_thread::yield();
+            go.store(true, std::memory_order_release);
+            for (auto& w : workers) w.join();
+            QTRY_COMPARE(releases.load(), before + 1);
+        }
+
+        // Re-entering before timeout invalidates the previous idle timer.
+        const int beforeRenew = releases.load();
+        {
+            IdleReleaseScheduler::ActiveGuard first(scheduler);
+        }
+        QTest::qWait(20);
+        {
+            IdleReleaseScheduler::ActiveGuard second(scheduler);
+            QTest::qWait(40);
+            QCOMPARE(releases.load(), beforeRenew);
+        }
+        QTRY_COMPARE(releases.load(), beforeRenew + 1);
+
+        // Short-lived scheduler destroyed while timer is pending must not invoke callback or crash.
+        std::atomic<int> deadReleases{0};
+        {
+            IdleReleaseScheduler shortLived(25, [&](quint64) { deadReleases.fetch_add(1); });
+            IdleReleaseScheduler::ActiveGuard guard(shortLived);
+        }
+        QTest::qWait(70);
+        QCOMPARE(deadReleases.load(), 0);
     }
 };
 

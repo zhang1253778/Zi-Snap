@@ -5,6 +5,7 @@
 
 #include <functional>
 #include <memory>
+#include <utility>
 
 class QMenu;
 class QWidget;
@@ -20,6 +21,7 @@ public:
         QIcon lightAccent;
         QIcon darkAccent;
         QIcon macTemplate;
+        std::function<std::pair<QIcon, QIcon>()> loadAccentIcons;
     };
 
     ApplicationMenu(TrayIcons icons, const std::function<void(QMenu&)>& populate,
@@ -41,4 +43,5 @@ private:
 void configureBundlePluginPath();
 void configurePlatformApplication();
 void applyNativeWindowChrome(QWidget& window, bool darkTitleBar);
+void flushClosedNativeWindows();
 QString deployedPlatformPlugin();

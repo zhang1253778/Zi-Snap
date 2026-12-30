@@ -48,6 +48,8 @@ bool installSync(PpOcrVariant variant, const std::atomic<bool>& cancelled,
                  QString* error = nullptr);
 bool uninstall(PpOcrVariant variant);
 void release();
+void setIdleUnloadTimeoutMs(int ms);
+int idleUnloadTimeoutMs();
 
 const OcrBackend& backend();
 

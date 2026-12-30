@@ -17,11 +17,11 @@
 #include "theme/theme_manager.h"
 
 #include <QCache>
+#include <QCoreApplication>
 #include <QCursor>
 #include <QDesktopServices>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QFutureWatcher>
 #include <QHideEvent>
 #include <QHBoxLayout>
 #include <QInputMethodEvent>
@@ -29,6 +29,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMetaObject>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPushButton>
@@ -37,9 +38,9 @@
 #include <QStyle>
 #include <QStyledItemDelegate>
 #include <QTextLayout>
+#include <QThreadPool>
 #include <QTimer>
 #include <QVBoxLayout>
-#include <QtConcurrentRun>
 #include <QtMath>
 
 #include <utility>
@@ -76,16 +77,13 @@ class ClipboardDelegate final : public QStyledItemDelegate
 public:
     ClipboardDelegate(QListWidget& list, const QList<ClipboardHistoryEntry>& entries)
         : QStyledItemDelegate(&list), list_(list), entries_(entries)
+    {}
+    void clear()
     {
-        connect(&thumbnail_, &QFutureWatcher<QImage>::finished, this, [this] {
-            const auto path = std::exchange(pendingPath_, {});
-            if (!list_.isVisible()) return;
-            const auto image = thumbnail_.result();
-            icons_.insert(path, new QIcon(image.isNull() ? QIcon{} : QIcon(QPixmap::fromImage(image))));
-            list_.viewport()->update();
-        });
+        ++generation_;
+        icons_.clear();
+        pendingPath_.clear();
     }
-    void clear() { icons_.clear(); }
 
     QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override
     {
@@ -170,17 +168,33 @@ private:
         if (const auto* icon = icons_.object(entry.path)) return *icon;
         if (pendingPath_.isEmpty() && list_.isVisible()) {
             pendingPath_ = entry.path;
-            thumbnail_.setFuture(QtConcurrent::run(HistoryMedia::readClipboardImage, entry, thumbnailSize,
-                                                   list_.devicePixelRatioF(), true));
+            const QPointer<ClipboardDelegate> self(const_cast<ClipboardDelegate*>(this));
+            const quint64 generation = generation_;
+            const QString path = entry.path;
+            const qreal dpr = list_.devicePixelRatioF();
+            QThreadPool::globalInstance()->start([self, generation, entry, path, dpr] {
+                QImage image = HistoryMedia::readClipboardImage(entry, thumbnailSize, dpr, true);
+                auto* app = QCoreApplication::instance();
+                if (!app) return;
+                QMetaObject::invokeMethod(app, [self, generation, path, image = std::move(image)]() mutable {
+                    if (!self || generation != self->generation_) return;
+                    if (self->pendingPath_ != path) return;
+                    self->pendingPath_.clear();
+                    if (!self->list_.isVisible() || path.isEmpty()) return;
+                    const int cost = qMax(1, int(qMin<qint64>(image.sizeInBytes(), 6LL * 1024 * 1024)));
+                    self->icons_.insert(path, new QIcon(image.isNull() ? QIcon{} : QIcon(QPixmap::fromImage(image))), cost);
+                    self->list_.viewport()->update();
+                }, Qt::QueuedConnection);
+            });
         }
         return {};
     }
 
     QListWidget& list_;
     const QList<ClipboardHistoryEntry>& entries_;
-    mutable QFutureWatcher<QImage> thumbnail_;
+    mutable quint64 generation_ = 0;
     mutable QString pendingPath_;
-    mutable QCache<QString, QIcon> icons_{24};
+    mutable QCache<QString, QIcon> icons_{6 * 1024 * 1024};
 };
 
 QString excerpt(const ClipboardHistoryEntry& entry, int lines)
@@ -212,6 +226,7 @@ ClipboardPopup::ClipboardPopup(ClipboardHistory& history, Actions actions)
       status_(new QLabel(this)), preview_(new HistoryPreviewPopup(this))
 {
     setObjectName(QStringLiteral("clipboardPopup"));
+    if (auto* themes = ThemeManager::active()) themes->attachScope(*this, ThemeManager::StyleScope::History);
     setWindowTitle(QStringLiteral("快捷剪贴板"));
     UiHelpers::configureFloatingToolWindow(*this);
     auto* layout = new QVBoxLayout(this);

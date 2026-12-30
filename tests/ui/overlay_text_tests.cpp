@@ -16,6 +16,7 @@
 #include "overlay/region_overlay.h"
 #include "platform/screen_capture.h"
 #include "settings/settings_window.h"
+#include "text/quick_translation_session.h"
 #include "text/text_tools.h"
 #include "theme/theme_manager.h"
 #include "text/translation_service.h"
@@ -998,6 +999,76 @@ private slots:
         QTest::mouseClick(overlay_, Qt::RightButton, {}, outside);
         QTRY_VERIFY(!overlay_->findChild<QScrollArea*>(QStringLiteral("captureTranslationView")));
         QVERIFY(overlay_->findChild<QWidget*>(QStringLiteral("captureToolbar"))->isVisible());
+    }
+
+    void quickTranslationPreservesSessionAcrossSettingsRecreationAndRespectsAutoNewSession()
+    {
+        using Provider = TranslationService::Provider;
+        const auto result = QStringLiteral("你好，世界！");
+        TranslationFixture server(result);
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+
+        TranslationService::Settings settings;
+        settings.provider = Provider::LibreTranslate;
+        settings.endpoint = server.endpoint();
+        settings.quickSource = QStringLiteral("en");
+        settings.quickTarget = QStringLiteral("zh");
+        QVERIFY(TranslationService::saveSettings(settings));
+
+        QuickTranslationSession session;
+        {
+            SettingsWindow first(themes_, clipboardHistory_, {}, [](const CapturePreferences& next, SettingsWindow::Change) {
+                return SettingsWindow::ApplyResult{next.save() ? QString{} : QStringLiteral("save failed")};
+            }, [](ActionId) {}, [](bool) {}, &session);
+            first.show();
+            first.selectTranslationPage();
+            auto* input = first.findChild<QPlainTextEdit*>(QStringLiteral("quickTranslationInput"));
+            QVERIFY(input);
+            input->setPlainText(QStringLiteral("Hello world"));
+            QTest::keyClick(input, Qt::Key_Return);
+            auto* incoming = first.findChild<QLabel*>(QStringLiteral("quickTranslationBubble"));
+            QVERIFY(incoming);
+            QTRY_COMPARE(incoming->text(), result);
+            input->setPlainText(QStringLiteral("follow up draft"));
+            QVERIFY(!first.hasActiveTasks());
+        }
+
+        // Default quickTranslateNewSession=false restores both completed bubbles and unsent draft.
+        QCOMPARE(session.messages.size(), 2);
+        QCOMPARE(session.draft, QStringLiteral("follow up draft"));
+        {
+            SettingsWindow second(themes_, clipboardHistory_, CapturePreferences::load(), [](const CapturePreferences& next, SettingsWindow::Change) {
+                return SettingsWindow::ApplyResult{next.save() ? QString{} : QStringLiteral("save failed")};
+            }, [](ActionId) {}, [](bool) {}, &session);
+            second.show();
+            second.selectTranslationPage();
+            auto* outgoing = second.findChild<QLabel*>(QStringLiteral("quickOriginalBubble"));
+            auto* incoming = second.findChild<QLabel*>(QStringLiteral("quickTranslationBubble"));
+            auto* copy = second.findChild<QPushButton*>(QStringLiteral("quickCopyTranslation"));
+            auto* input = second.findChild<QPlainTextEdit*>(QStringLiteral("quickTranslationInput"));
+            QVERIFY(outgoing && incoming && copy && input);
+            QCOMPARE(outgoing->text(), QStringLiteral("Hello world"));
+            QCOMPARE(incoming->text(), result);
+            QVERIFY(copy->isVisible());
+            QCOMPARE(input->toPlainText(), QStringLiteral("follow up draft"));
+
+            // Enabling quickTranslateNewSession clears restored session on next reopen.
+            auto* autoNew = second.findChild<QCheckBox*>(QStringLiteral("quickTranslateNewSession"));
+            QVERIFY(autoNew);
+            autoNew->click();
+            QVERIFY(CapturePreferences::load().quickTranslateNewSession);
+        }
+
+        {
+            SettingsWindow third(themes_, clipboardHistory_, CapturePreferences::load(), [](const CapturePreferences& next, SettingsWindow::Change) {
+                return SettingsWindow::ApplyResult{next.save() ? QString{} : QStringLiteral("save failed")};
+            }, [](ActionId) {}, [](bool) {}, &session);
+            third.show();
+            third.selectTranslationPage();
+            QVERIFY(!third.findChild<QLabel*>(QStringLiteral("quickOriginalBubble")));
+            QVERIFY(third.findChild<QPlainTextEdit*>(QStringLiteral("quickTranslationInput"))->toPlainText().isEmpty());
+            QVERIFY(session.isEmpty());
+        }
     }
 };
 

@@ -45,7 +45,9 @@ const QColor kDefaultPinShadowColor{0, 0, 0, 96};
 
 void PinnedImageWindow::open(QImage image, QRectF screenRegion)
 {
-    auto* pin = new PinnedImageWindow(ImageEditDocument(std::move(image)), screenRegion);
+    ImageEditDocument document(std::move(image));
+    document.setHistoryMemoryBudget(64LL * 1024 * 1024);
+    auto* pin = new PinnedImageWindow(std::move(document), screenRegion);
     pin->show();
 #ifdef Q_OS_WIN
     // Complete the handoff from the capture overlay before the first drag.
@@ -138,6 +140,8 @@ void PinnedImageWindow::closeEvent(QCloseEvent* event)
     dismissPinOcr();
     setPinEditing(false, false);
     leavePinFocus();
+    document_.setImage({});
+    if (picture_) picture_->clear();
     QWidget::closeEvent(event);
 }
 
@@ -420,8 +424,10 @@ void PinnedImageWindow::setPinEditing(bool editing, bool commit)
             canvas_->finishText(commit);
             if (!commit) {
                 canvas_->clear();
-            } else if (document_.annotations().canUndo()) {
+            } else if (document_.annotations().hasRenderableAnnotations()) {
                 document_.setImage(document_.renderedImage());
+            } else {
+                canvas_->clear();
             }
             canvas_->setTool(std::nullopt);
         }

@@ -40,13 +40,27 @@ private:
 
 class SettingsComboBox final : public QComboBox
 {
+    Q_OBJECT
 public:
     explicit SettingsComboBox(QWidget* parent = nullptr);
+    void setOptionWidthBounds(int minWidth, int maxWidth);
+    QSize sizeHint() const override;
+    QSize minimumSizeHint() const override;
     void showPopup() override;
     void hidePopup() override;
 
+protected:
+    bool event(QEvent* event) override;
+    void showEvent(QShowEvent* event) override;
+    void paintEvent(QPaintEvent* event) override;
+
 private:
+    int contentWidthHint() const;
+    void syncToolTip();
+
     QMenu* popup_;
+    int optionMinWidth_ = 0;
+    int optionMaxWidth_ = 0;
 };
 
 class SettingsDateEdit final : public QDateEdit
@@ -101,19 +115,28 @@ public:
 
     void setTabDropdown(int index, bool enabled);
     QRectF indicatorRect() const { return pillRect_; }
+    QSize sizeHint() const override;
+    QSize minimumSizeHint() const override;
 
 signals:
     void dropdownRequested(int index);
 
 protected:
+    QSize tabSizeHint(int index) const override;
     void paintEvent(QPaintEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void leaveEvent(QEvent* event) override;
+    void showEvent(QShowEvent* event) override;
+    void changeEvent(QEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
     void tabLayoutChange() override;
 
 private:
+    QFont tabFont() const;
+    int preferredHeight() const;
+    QRectF tabPillRect(int index) const;
+    void syncHeightConstraint();
     void animateToCurrent(bool immediate);
 
     TrackStyle trackStyle_;

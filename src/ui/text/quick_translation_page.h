@@ -1,5 +1,6 @@
 #pragma once
 
+#include "text/quick_translation_session.h"
 #include "text/translation_service.h"
 
 #include <QWidget>
@@ -20,9 +21,11 @@ class QuickTranslationPage final : public QWidget
 {
 public:
     QuickTranslationPage(ThemeManager& themes, std::function<void()> openSettings,
-                         std::function<void(bool)> onAutoNewSessionChanged, QWidget* parent);
+                         std::function<void(bool)> onAutoNewSessionChanged, QWidget* parent,
+                         QuickTranslationSession* session = nullptr);
     void focusInput();
     void setInput(const QString& text);
+    bool hasActiveWork() const;
 
 protected:
     void showEvent(QShowEvent* event) override;
@@ -32,6 +35,7 @@ private:
     struct Bubble { QLabel* text; QPushButton* copy; };
 
     void clearSession();
+    void restoreSession();
     void refreshOptions();
     void saveLanguages();
     void submit();
@@ -42,6 +46,7 @@ private:
     ThemeManager& themes_;
     TranslationService translation_;
     std::function<void(bool)> onAutoNewSessionChanged_;
+    QuickTranslationSession* session_ = nullptr;
     QComboBox* source_;
     QComboBox* target_;
     QPushButton* swap_;

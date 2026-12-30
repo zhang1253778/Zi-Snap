@@ -45,6 +45,25 @@ void SettingsWindow::buildBasic(QVBoxLayout& page, ThemeManager& themes)
         {QStringLiteral("渐隐画笔（激光笔）"), QStringLiteral("常规画笔"), QStringLiteral("无")}));
     option(*demo, QStringLiteral("贴边行为"), preferenceChoice("demoEdgeBehavior", &CapturePreferences::demoEdgeBehavior,
         {QStringLiteral("贴边吸附"), QStringLiteral("贴边自动收起"), QStringLiteral("关闭")}));
+    const auto updateBasic = [this] {
+        auto next = preferences_;
+        next.snapToWindows = snap_->isChecked();
+        next.snapToElements = snapToElements_->isChecked();
+        next.whiteboard = whiteboard_->isChecked();
+        apply(next);
+    };
+    connect(snap_, &QCheckBox::toggled, this, updateBasic);
+    connect(snapToElements_, &QCheckBox::toggled, this, updateBasic);
+    connect(whiteboard_, &QCheckBox::toggled, this, updateBasic);
+    refreshPreferences_.append([this] {
+        const QSignalBlocker snapGuard(snap_);
+        const QSignalBlocker snapToElementsGuard(snapToElements_);
+        const QSignalBlocker whiteboardGuard(whiteboard_);
+        snap_->setChecked(preferences_.snapToWindows);
+        snapToElements_->setChecked(preferences_.snapToElements);
+        snapToElements_->setEnabled(preferences_.snapToWindows);
+        whiteboard_->setChecked(preferences_.whiteboard);
+    });
     page.addStretch();
 }
 
@@ -79,6 +98,15 @@ void SettingsWindow::buildRecording(QVBoxLayout& page, ThemeManager& themes)
     option(*video, QStringLiteral("录制帧率"), recordFps_,
            QStringLiteral("支持 2–30 帧/秒；定时采集自动上限为 15 帧/秒。"));
 #endif
+    connect(recordFps_, &QSpinBox::valueChanged, this, [this](int value) {
+        auto next = preferences_;
+        next.recordFramesPerSecond = value;
+        apply(next);
+    });
+    refreshPreferences_.append([this] {
+        const QSignalBlocker fpsGuard(recordFps_);
+        recordFps_->setValue(preferences_.recordFramesPerSecond);
+    });
 #ifdef Q_OS_MACOS
     auto* audio = optionGrid(page, QStringLiteral("音频"));
     auto* system = preferenceToggle(themes, "defaultSystemAudio", &CapturePreferences::recordSystemAudio);
@@ -115,6 +143,15 @@ void SettingsWindow::buildOther(QVBoxLayout& page, ThemeManager& themes)
     toolbarAlignment_->addItem(QStringLiteral("右对齐"), int(CapturePreferences::ToolbarAlignment::Right));
     toolbarAlignment_->addItem(QStringLiteral("居中"), int(CapturePreferences::ToolbarAlignment::Center));
     option(*grid, QStringLiteral("工具栏对齐"), toolbarAlignment_);
+    connect(toolbarAlignment_, &QComboBox::currentIndexChanged, this, [this] {
+        auto next = preferences_;
+        next.toolbarAlignment = static_cast<CapturePreferences::ToolbarAlignment>(toolbarAlignment_->currentData().toInt());
+        apply(next);
+    });
+    refreshPreferences_.append([this] {
+        const QSignalBlocker alignmentGuard(toolbarAlignment_);
+        toolbarAlignment_->setCurrentIndex(toolbarAlignment_->findData(int(preferences_.toolbarAlignment)));
+    });
     page.addStretch();
 }
 
@@ -132,7 +169,7 @@ void SettingsWindow::restoreFeatureDefaults()
     translationDefaults.model = saved.model;
     translationDefaults.prompt = saved.prompt;
     if (TranslationService::saveSettings(translationDefaults)) {
-        restoreTranslationControls_();
+        if (restoreTranslationControls_) restoreTranslationControls_();
         updateResetButtons();
     }
     else showMessage(QStringLiteral("无法恢复翻译默认设置。"));

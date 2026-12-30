@@ -26,6 +26,7 @@ public:
     bool hasImages() const { return !document_.layers().isEmpty(); }
     void addImage(QImage image, const QString& name = QStringLiteral("导入图片"));
     QImage renderedImage() const;
+    AnnotationDocument& annotations() { return annotations_; }
     void showStatus(const QString& text);
     void undo();
     void redo();

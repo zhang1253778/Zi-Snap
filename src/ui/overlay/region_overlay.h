@@ -87,6 +87,11 @@ private:
     void updateMagnifier();
     void confirmSelection();
     void buildSelectionInfo();
+    void ensureSelectionInfo();
+    void ensureToolbarBuilt();
+    void addEnabledToolButtons();
+    QrResultCard& ensureQrCard();
+    ToolPickerPopover& ensureToolPicker();
     void updateShadowToggleTip();
     void openShadowColorPopover(bool hoverTriggered);
     void scheduleHideShadowColorPopover();
@@ -138,6 +143,10 @@ private:
     ElementLookup findElement_;
     std::function<void()> finished_;
     ToolHandler toolHandler_;
+    std::function<void()> openTranslationSettings_;
+    bool toolsEnabled_ = false;
+    bool toolbarBuilt_ = false;
+    bool enabledButtonsAdded_ = false;
     std::optional<CaptureTool> nextTool_;
     QTimer hoverTimer_;
     QFutureWatcher<QRectF> hoverProbe_;
@@ -202,4 +211,10 @@ private:
     qreal wheelSteps_ = 0;
     bool pressed_ = false;
     bool dragging_ = false;
+    quint64 perfRequest_ = 0;
+    bool perfFirstPaintLogged_ = false;
+    bool perfFirstPressLogged_ = false;
+    bool perfToolbarLogged_ = false;
+    bool perfToolbarPainted_ = false;
+    bool perfFirstToolEffective_ = false;
 };

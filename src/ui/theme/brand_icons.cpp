@@ -185,4 +185,15 @@ QIcon trayDarkAccentIcon()
     return *slot;
 }
 
+void releaseCaches()
+{
+    auto& state = cache();
+    state.app.reset();
+    state.trayMacTemplate.reset();
+    state.trayLight.reset();
+    state.trayDark.reset();
+    state.trayLightAccent.reset();
+    state.trayDarkAccent.reset();
+}
+
 } // namespace BrandIcons

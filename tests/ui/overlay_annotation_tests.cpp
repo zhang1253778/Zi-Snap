@@ -1136,6 +1136,21 @@ private slots:
 
     void opensHoverToolPickerAndNestedAnnotationPopovers()
     {
+        QStringList mapToWarnings;
+        static QStringList* activeWarnings = nullptr;
+        activeWarnings = &mapToWarnings;
+        const auto prevHandler = qInstallMessageHandler([](QtMsgType type, const QMessageLogContext& ctx, const QString& msg) {
+            if (activeWarnings && msg.contains(QStringLiteral("QWidget::mapTo"))) {
+                activeWarnings->append(msg);
+            }
+            if (type == QtFatalMsg) abort();
+            fprintf(stderr, "%s\n", qPrintable(msg));
+        });
+        const auto restoreHandler = qScopeGuard([prevHandler] {
+            activeWarnings = nullptr;
+            qInstallMessageHandler(prevHandler);
+        });
+
         startCapture();
         overlay_->selectRegion(QRectF(80, 80, 320, 240));
         QTRY_VERIFY(overlay_->isActiveWindow());
@@ -1196,13 +1211,29 @@ private slots:
         QTest::keyClick(overlay_, Qt::Key_Escape);
         QVERIFY(!colorPop->isVisible());
 
-        // Number tool -> Emoji popover with 28 SnowAir emojis
+        // Number tool -> Emoji popover with 28 SnowAir emojis (must anchor without mapTo warning)
         clickTool(QStringLiteral("编号"));
         auto* emojiBtn = overlay_->findChild<QToolButton*>(QStringLiteral("numEmoji"));
         QVERIFY(emojiBtn && emojiBtn->isVisible());
         emojiBtn->click();
         QVERIFY(nested->isVisible());
         QCOMPARE(nested->findChildren<QToolButton*>().size(), 28);
+        QVERIFY(nested->x() > 0 && nested->y() > 0);
+
+        // Polygon & Marker first-click nested popovers also rebuild buttons cleanly without warnings
+        clickTool(QStringLiteral("矩形"));
+        auto* polyBtn = overlay_->findChild<QToolButton*>(QStringLiteral("formPolygon"));
+        QVERIFY(polyBtn && polyBtn->isVisible());
+        polyBtn->click();
+        QVERIFY(nested->isVisible());
+
+        clickTool(QStringLiteral("画笔"));
+        auto* markerBtn = overlay_->findChild<QToolButton*>(QStringLiteral("penMarker"));
+        QVERIFY(markerBtn && markerBtn->isVisible());
+        markerBtn->click();
+        QVERIFY(nested->isVisible());
+
+        QVERIFY2(mapToWarnings.isEmpty(), qPrintable(mapToWarnings.join(QStringLiteral(" | "))));
     }
 
     void sizesTextEditorToFourCjkCharsAndGrowsWithInput()

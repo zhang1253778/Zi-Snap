@@ -51,6 +51,23 @@ inline QLabel* label(const QString& text, const char* role)
     return widget;
 }
 
+inline QVBoxLayout* addScrollPageIn(QWidget& host, QMargins margins)
+{
+    auto* outer = new QVBoxLayout(&host);
+    outer->setContentsMargins(0, 0, 0, 0);
+    outer->setSpacing(0);
+    auto* scroll = new QScrollArea(&host);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidgetResizable(true);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scroll->setWidget(new QWidget);
+    auto* layout = new QVBoxLayout(scroll->widget());
+    layout->setContentsMargins(margins);
+    layout->setSpacing(12);
+    outer->addWidget(scroll);
+    return layout;
+}
+
 inline QVBoxLayout* addScrollPage(QStackedWidget& pages, QMargins margins)
 {
     auto* scroll = new QScrollArea(&pages);
@@ -62,6 +79,25 @@ inline QVBoxLayout* addScrollPage(QStackedWidget& pages, QMargins margins)
     layout->setContentsMargins(margins);
     layout->setSpacing(12);
     pages.addWidget(scroll);
+    return layout;
+}
+
+inline QVBoxLayout* addPageIn(QWidget& host, const QString& title, const QString& description = {},
+                              QPushButton* headerAction = nullptr)
+{
+    auto* layout = addScrollPageIn(host, {contentInset, contentInset, contentInset, contentInset});
+    auto* header = new QHBoxLayout;
+    header->addWidget(label(title, "pageTitle"));
+    header->addStretch();
+    if (headerAction) {
+        headerAction->setMinimumHeight(32);
+        header->addWidget(headerAction);
+    }
+    layout->addLayout(header);
+    if (!description.isEmpty()) {
+        layout->addWidget(label(description, "secondary"));
+    }
+    layout->addSpacing(12);
     return layout;
 }
 

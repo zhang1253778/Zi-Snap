@@ -2,6 +2,7 @@
 
 #include "annotation/annotation_canvas.h"
 #include "common/qr_result_card.h"
+#include "config/perf_trace.h"
 #include "editor/editor_image_files.h"
 #include "imaging/coordinate_mapper.h"
 #include "imaging/export_service.h"
@@ -28,6 +29,18 @@ constexpr int qrBadgeSize = 36;
 void RegionOverlay::enableTools(ToolHandler handler, std::function<void()> openTranslationSettings)
 {
     toolHandler_ = std::move(handler);
+    openTranslationSettings_ = std::move(openTranslationSettings);
+    toolsEnabled_ = true;
+    if (toolbarBuilt_ && !enabledButtonsAdded_) {
+        addEnabledToolButtons();
+        if (toolbar_->isVisible()) placeToolbar();
+    }
+}
+
+void RegionOverlay::addEnabledToolButtons()
+{
+    if (enabledButtonsAdded_ || demo_) return;
+    enabledButtonsAdded_ = true;
     using CaptureToolbar::Item;
     const auto add = [this](Item item, auto callback) {
         if (preferences_.captureToolbar.contains(item)) {
@@ -39,11 +52,16 @@ void RegionOverlay::enableTools(ToolHandler handler, std::function<void()> openT
     add(Item::Pin, dispatch(CaptureTool::Pin));
     add(Item::Ocr, [this] { startOcr(); });
     if (auto* ocrButton = static_cast<QToolButton*>(toolbarItems_.value(Item::Ocr))) ocrButton->setCheckable(true);
-    add(Item::Translate, [this, openSettings = std::move(openTranslationSettings)] { startTranslation(openSettings); });
+    add(Item::Translate, [this] { startTranslation(openTranslationSettings_); });
     add(Item::Long, dispatch(CaptureTool::Long));
     add(Item::Editor, dispatch(CaptureTool::Editor));
     orderToolbar();
-    if (toolbar_->isVisible()) placeToolbar();
+}
+
+QrResultCard& RegionOverlay::ensureQrCard()
+{
+    if (!qrCard_) qrCard_ = new QrResultCard(this);
+    return *qrCard_;
 }
 
 void RegionOverlay::useTool(CaptureTool tool)
@@ -101,7 +119,7 @@ void RegionOverlay::scanQrManually()
     if (canvas_->tool()) canvas_->setTool(std::nullopt);
     invalidateQr();
     manualQrPending_ = true;
-    qrCard_->showStatusAt(QRect(confirmed_.center().toPoint(), QSize(1, 1)), QStringLiteral("正在识别二维码…"));
+    ensureQrCard().showStatusAt(QRect(confirmed_.center().toPoint(), QSize(1, 1)), QStringLiteral("正在识别二维码…"));
     qrScanner_.scan(screenImage_, pixelBounds(confirmed_));
 }
 
@@ -130,7 +148,7 @@ void RegionOverlay::showQrResults(const QList<QrCodeResult>& results)
     }
     if (!manual) return;
     if (results.isEmpty()) {
-        qrCard_->showStatusAt(QRect(confirmed_.center().toPoint(), QSize(1, 1)), QStringLiteral("未识别到二维码"));
+        ensureQrCard().showStatusAt(QRect(confirmed_.center().toPoint(), QSize(1, 1)), QStringLiteral("未识别到二维码"));
         return;
     }
     const auto largest = std::ranges::max_element(results, {}, [](const QrCodeResult& result) {
@@ -147,7 +165,7 @@ void RegionOverlay::toggleQrCard(QPushButton* badge, const QrCodeResult& result)
     activeQrBadge_ = badge;
     badge->setChecked(true);
     activeQrCorners_ = pixelsToView().map(result.corners);
-    qrCard_->showAt(badge->geometry(), result);
+    ensureQrCard().showAt(badge->geometry(), result);
     update();
 }
 
@@ -264,7 +282,14 @@ void RegionOverlay::copySelection()
 {
     if (!saveDialog_ && !confirmed_.isEmpty() && !pressed_ && !canvas_->dragging()) {
         canvas_->finishText();
-        if (ExportService::finishCapture(selectionImage(), preferences_, exportContext())) close();
+        if (ExportService::finishCapture(selectionImage(), preferences_, exportContext())) {
+            if (!perfFirstToolEffective_) {
+                perfFirstToolEffective_ = true;
+                PerfTrace::record("T7.first_tool_effective", perfRequest_, 0, "copy");
+            }
+            PerfTrace::record("T8.export_done", perfRequest_, static_cast<std::int64_t>(preferences_.finishAction));
+            close();
+        }
         else {
             QMessageBox::warning(this, QStringLiteral("完成截图"), QStringLiteral("保存或复制失败，请检查输出目录，或使用保存按钮另选位置。"));
         }
@@ -307,6 +332,9 @@ void RegionOverlay::writeSelection(const QString& path)
 
 void RegionOverlay::closeEvent(QCloseEvent* event)
 {
+    PerfTrace::record("T8.close_begin", perfRequest_);
+    hoverTimer_.stop();
+    hoverProbe_.disconnect(this);
     invalidateQr();
     dismissOcr();
     dismissTranslation();
@@ -315,6 +343,11 @@ void RegionOverlay::closeEvent(QCloseEvent* event)
         dialog->reject();
     }
     canvas_->clear();
+    ocrCache_.reset();
+    windows_.clear();
+    findElement_ = {};
+    screenImage_ = {};
+    PerfTrace::record("T8.image_released", perfRequest_);
     auto finished = std::exchange(finished_, {});
     if (finished) {
         finished();

@@ -4,6 +4,8 @@
 #include "config/capture_history.h"
 #include "config/clipboard_history.h"
 #include "editor/image_workspace.h"
+#include "history/capture_history_page.h"
+#include "history/history_entry_card.h"
 #include "imaging/image_io.h"
 #include "settings/settings_controls.h"
 #include "settings/settings_window.h"
@@ -30,17 +32,23 @@
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QScreen>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QSet>
 #include <QSettings>
 #include <QTabBar>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThreadPool>
 #include <QToolButton>
 #include <QUrl>
 #include <QtEndian>
 
 #include <algorithm>
+#include <atomic>
+#include <condition_variable>
 #include <memory>
+#include <mutex>
 #include <utility>
 
 namespace {
@@ -743,6 +751,114 @@ private slots:
         window.show();
         QTRY_COMPARE(cards().size(), 1);
         QTRY_VERIFY(!cards().first()->findChild<QLabel*>(QStringLiteral("historyThumbnail"))->pixmap().isNull());
+    }
+
+    void evictsOffscreenCardThumbnailsWhenScrolledFarAway()
+    {
+        ClipboardHistory history(temp_.filePath(QStringLiteral("history-viewport-evict")));
+        for (int i = 0; i < 40; ++i) {
+            QImage image(80, 60, QImage::Format_ARGB32);
+            image.fill(QColor((i * 37) % 255, (i * 73) % 255, (i * 19) % 255));
+            history.recordImage(image);
+        }
+
+        SettingsWindow window(themes_, history, {}, [](const CapturePreferences&, SettingsWindow::Change) {
+            return SettingsWindow::ApplyResult{};
+        }, [](ActionId) {}, [](bool) {});
+        window.resize(880, 520);
+        window.show();
+        window.selectHistoryPage();
+        window.findChild<QTabBar*>(QStringLiteral("historyTabs"))->setCurrentIndex(1);
+        auto* page = static_cast<CaptureHistoryPage*>(window.findChild<QWidget*>(QStringLiteral("clipboardHistory")));
+        QVERIFY(page);
+        auto* scroll = page->findChild<QScrollArea*>();
+        QVERIFY(scroll);
+        QTRY_VERIFY(page->loadedThumbnailCardCount() > 0);
+        const auto cards = page->findChildren<QFrame*>(QStringLiteral("captureHistoryCard"));
+        QCOMPARE(cards.size(), 40);
+        QTRY_VERIFY(!cards.first()->findChild<QLabel*>(QStringLiteral("historyThumbnail"))->pixmap().isNull());
+
+        scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum());
+        QCoreApplication::processEvents();
+        QTRY_VERIFY(cards.first()->findChild<QLabel*>(QStringLiteral("historyThumbnail"))->pixmap().isNull());
+        QTRY_VERIFY(!cards.last()->findChild<QLabel*>(QStringLiteral("historyThumbnail"))->pixmap().isNull());
+        QVERIFY(page->thumbnailCacheBytes() <= 16LL * 1024 * 1024);
+    }
+
+    void resumesThumbnailLoadingAfterStaleGenerationWorkersFinish()
+    {
+        ClipboardHistory history(temp_.filePath(QStringLiteral("history-stale-workers")));
+        // First 4 entries are favorites (older); next 8 are non-favorites (newer, appear at top first).
+        for (int i = 0; i < 12; ++i) {
+            QImage image(160, 120, QImage::Format_ARGB32);
+            image.fill(QColor((i * 29) % 255, (i * 53) % 255, (i * 89) % 255));
+            history.recordImage(image);
+            if (i < 4) QVERIFY(history.setFavorite(history.entries().first().path, true));
+        }
+
+        std::mutex gateMutex;
+        std::condition_variable gateCv;
+        bool releaseOldWorkers = false;
+        std::atomic<int> blockedOld{0};
+        std::atomic<int> inFlight{0};
+        std::atomic<int> peakInFlight{0};
+        const auto resetHook = qScopeGuard([&] {
+            {
+                std::lock_guard<std::mutex> lock(gateMutex);
+                releaseOldWorkers = true;
+            }
+            gateCv.notify_all();
+            HistoryMedia::setThumbnailDecodeHookForTesting({});
+            QThreadPool::globalInstance()->waitForDone(2000);
+        });
+        HistoryMedia::setThumbnailDecodeHookForTesting([&](const QString&) {
+            const int active = inFlight.fetch_add(1) + 1;
+            int prevPeak = peakInFlight.load();
+            while (active > prevPeak && !peakInFlight.compare_exchange_weak(prevPeak, active)) {}
+            const auto leave = qScopeGuard([&] { inFlight.fetch_sub(1); });
+
+            std::unique_lock<std::mutex> lock(gateMutex);
+            if (!releaseOldWorkers) {
+                blockedOld.fetch_add(1);
+                gateCv.wait(lock, [&] { return releaseOldWorkers; });
+            }
+        });
+
+        SettingsWindow window(themes_, history, {}, [](const CapturePreferences&, SettingsWindow::Change) {
+            return SettingsWindow::ApplyResult{};
+        }, [](ActionId) {}, [](bool) {});
+        window.resize(880, 520);
+        window.show();
+        window.selectHistoryPage();
+        window.findChild<QTabBar*>(QStringLiteral("historyTabs"))->setCurrentIndex(1);
+        auto* page = static_cast<CaptureHistoryPage*>(window.findChild<QWidget*>(QStringLiteral("clipboardHistory")));
+        auto* fav = page->findChild<QCheckBox*>(QStringLiteral("clipboardFavoritesOnly"));
+        QVERIFY(page && fav);
+
+        // Deterministically verify all 4 worker slots are occupied by the old generation.
+        QTRY_COMPARE(blockedOld.load(), 4);
+        QCOMPARE(page->activeThumbnailWorkerCount(), 4);
+
+        // Switch filter while all 4 slots are still saturated by stale tasks.
+        fav->setChecked(true);
+        QCoreApplication::processEvents();
+        QCOMPARE(page->findChildren<QFrame*>(QStringLiteral("captureHistoryCard")).size(), 4);
+        QCOMPARE(page->loadedThumbnailCardCount(), 0);
+        QCOMPARE(page->activeThumbnailWorkerCount(), 4);
+
+        // Release the 4 stale workers; the current page must resume loading automatically without scrolling.
+        {
+            std::lock_guard<std::mutex> lock(gateMutex);
+            releaseOldWorkers = true;
+        }
+        gateCv.notify_all();
+
+        QTRY_COMPARE(page->loadedThumbnailCardCount(), 4);
+        for (auto* card : page->findChildren<QFrame*>(QStringLiteral("captureHistoryCard"))) {
+            auto* thumb = card->findChild<QLabel*>(QStringLiteral("historyThumbnail"));
+            QVERIFY(thumb && !thumb->pixmap().isNull());
+        }
+        QVERIFY(peakInFlight.load() <= 4);
     }
 };
 

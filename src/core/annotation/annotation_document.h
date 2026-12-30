@@ -10,6 +10,8 @@
 class AnnotationDocument
 {
 public:
+    static constexpr qint64 kDefaultImageHistoryMemoryBudget = 48LL * 1024 * 1024;
+
     void setGeometry(QRectF imageBounds, QRectF clip);
     void setFont(const QFont& font) { font_ = font; }
 
@@ -20,7 +22,11 @@ public:
     bool dragging() const { return edit_ || eraseGesture_ || (draft_ && !editingText()); }
     bool canUndo() const { return !undo_.isEmpty(); }
     bool canRedo() const { return !redo_.isEmpty(); }
+    qsizetype undoCount() const { return undo_.size(); }
+    qint64 imageHistoryBytes() const;
+    void setImageHistoryMemoryBudget(qint64 bytes);
     bool hasVisibleAnnotations() const;
+    bool hasRenderableAnnotations() const;
     CaptureAnnotation resolvedAnnotation(qsizetype index) const;
     std::optional<QPointF> linkAnchorAt(QPointF position) const;
     std::optional<qsizetype> linkDeleteHandleAt(QPointF position) const;
@@ -72,28 +78,32 @@ public:
 
 private:
     struct Snapshot { qsizetype index; CaptureAnnotation annotation; };
+    struct ErasedImage { qsizetype index; QImage image; };
     struct Step {
         enum Type { Add, Erase, Edit } type;
         QList<qsizetype> indices;
         QList<Snapshot> snapshots;
         CaptureAnnotation addition;
+        QList<ErasedImage> erasedImages;
     };
     QList<Snapshot> snapshot(const QList<qsizetype>& indices) const;
     std::optional<qsizetype> hitTestPoint(QPointF position, const QTransform* textFrameView) const;
     std::optional<qsizetype> linkTarget(QPointF position, bool edgeOnly, std::optional<qsizetype> except = {}) const;
     CaptureAnnotation resolved(CaptureAnnotation annotation) const;
-    void erase(const QList<qsizetype>& indices, QList<Snapshot>& detached);
+    void erase(const QList<qsizetype>& indices, QList<Snapshot>& detached, QList<ErasedImage>& erasedImages);
     void append(CaptureAnnotation annotation);
     bool sampleMosaic(CaptureAnnotation& annotation, const QImage& baseImage) const;
     void eraseTo(QPointF position);
     void record(Step step);
+    void trimImageHistory(bool preserveLatestRedo = false);
     bool replay(bool forward);
     template <typename T>
     bool updateAnnotationField(qsizetype index, T CaptureAnnotation::* member, const T& value)
     {
         if (annotations_.at(index).*member == value) return false;
-        record({.type = Step::Edit, .snapshots = snapshot({index})});
+        auto before = snapshot({index});
         annotations_[index].*member = value;
+        record({.type = Step::Edit, .snapshots = std::move(before)});
         return true;
     }
 
@@ -110,6 +120,7 @@ private:
     QList<CaptureAnnotation> annotations_;
     QList<Step> undo_;
     QList<Step> redo_;
+    qint64 imageHistoryBudgetBytes_ = kDefaultImageHistoryMemoryBudget;
     std::optional<QList<Snapshot>> edit_;
     quint64 nextGroup_ = 1;
     std::optional<CaptureAnnotation> draft_;
@@ -118,6 +129,7 @@ private:
         QPointF position;
         QList<qsizetype> indices;
         QList<Snapshot> detached;
+        QList<ErasedImage> erasedImages;
     };
     std::optional<EraseGesture> eraseGesture_;
 };

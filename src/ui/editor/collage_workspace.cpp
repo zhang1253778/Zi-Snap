@@ -382,7 +382,7 @@ QImage CollageWorkspace::renderedImage() const
 {
     if (annotationCanvas_) annotationCanvas_->finishText();
     QImage base = document_.render();
-    if (base.isNull() || !annotations_.canUndo()) return base;
+    if (base.isNull() || !annotations_.hasRenderableAnnotations()) return base;
     return annotations_.render(base);
 }
 

@@ -21,6 +21,7 @@ ImageEditorWindow::ImageEditorWindow(QImage initialImage)
     setAttribute(Qt::WA_DeleteOnClose);
     setWindowTitle(QStringLiteral("Zi-Snap · 图片编辑"));
     setObjectName(QStringLiteral("imageEditor"));
+    if (auto* themes = ThemeManager::active()) themes->attachScope(*this, ThemeManager::StyleScope::Editor);
 
     auto* outer = new QVBoxLayout(this);
     outer->setContentsMargins(16, 16, 16, 16);

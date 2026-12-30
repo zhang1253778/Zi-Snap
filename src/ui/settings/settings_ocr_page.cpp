@@ -354,6 +354,11 @@ void SettingsWindow::buildOcrSettings(QVBoxLayout& page)
         apply(next);
         refreshOcrContext();
     });
+    refreshPreferences_.append([this, refreshOcrContext] {
+        const QSignalBlocker ocrEngineGuard(ocrEngine_);
+        ocrEngine_->setCurrentIndex(ocrEngine_->findData(int(preferences_.ocrEngine)));
+        refreshOcrContext();
+    });
 
     connect(jumpToPpOcr, &QPushButton::clicked, this, [this] {
         const int idx = ocrEngine_->findData(int(OcrEngine::PpOcr));
@@ -541,7 +546,7 @@ void SettingsWindow::buildOfflineModelStorage(QVBoxLayout& page)
 
 void SettingsWindow::refreshOcrEngines()
 {
-    if (ocrEngines_.isRunning()) return;
+    if (!ocrEngine_ || !ocrStatus_ || ocrEngines_.isRunning()) return;
     ocrStatus_->setText(QStringLiteral("正在检测…"));
     ocrEngines_.setFuture(QtConcurrent::run([] { return OcrService(nativeOcrBackend()).engines(); }));
 }
